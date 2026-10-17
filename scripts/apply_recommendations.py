@@ -11,8 +11,8 @@ prints the affected ClassificationEntry hierarchy, including existing ancestor e
 and proposed creations and updates, grouped by Article. ``--apply`` performs both
 post-apply cleanup and manual-review editing by default. Cleanup first runs
 noninteractive lint with autofixes across affected objects and mapped Names until
-no fixes are applied (up to 10 passes), retrying only objects with issues, applied
-fixes, or new save events. It then interactively
+no fixes are applied (up to 10 passes), retrying only objects with applied
+fixes or new save events. Lint caches are retained between passes. It then interactively
 resolves the objects with remaining issues;
 use ``--no-edit-applied`` or ``--no-edit-manual`` to skip either phase. Use
 ``--edit-each`` to call ``edit()`` on every affected object during post-apply
@@ -331,7 +331,6 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
     # Structured lint may create related models (notably CE materialization). Keep
     # recording during cleanup and append those models in deterministic event order.
     with AppliedObjectRecorder() as recorder:
-        cleared_models: set[type[BaseModel]] = set()
 
         def collect_discovered(extra: Iterable[BaseModel] = ()) -> None:
             for discovered in _deduplicate_objects((*recorder.objects, *extra)):
@@ -339,16 +338,6 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                 if key not in seen:
                     seen.add(key)
                     objects.append(discovered)
-                    model = type(discovered)
-                    if model not in cleared_models:
-                        model.clear_lint_caches()
-                        cleared_models.add(model)
-
-        def clear_caches() -> None:
-            cleared_models.clear()
-            for model in dict.fromkeys(type(obj) for obj in objects):
-                model.clear_lint_caches()
-                cleared_models.add(model)
 
         index = 0
         while index < len(objects):
@@ -356,11 +345,9 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
             failed: set[int] = set()
             retry = set(range(batch_start, len(objects)))
             latest_messages: dict[int, list[LintResult]] = {}
-            # A later object's fixes can resolve an earlier object's findings.
-            # Retry objects with issues or fixes, and objects saved by another
-            # object's lint. Leave clean, unchanged objects out of later passes.
+            # Retry only objects with fixes or saves during the previous pass.
+            # Keep unchanged objects' findings for the interactive phase.
             for pass_index in range(MAX_POST_APPLY_LINT_PASSES + 1):
-                clear_caches()
                 final_check = pass_index == MAX_POST_APPLY_LINT_PASSES
                 if final_check:
                     print(
@@ -403,8 +390,7 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                         )
                         latest_messages[current_index] = messages
                         if (
-                            messages
-                            or len(fixes) != object_fix_count
+                            len(fixes) != object_fix_count
                             or recorder.event_count != object_event_count
                         ):
                             next_retry.add(current_index)
@@ -2517,7 +2503,7 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "after successful --apply or accepted --review-each selections, run noninteractive lint with autofixes across created or modified objects and mapped Names, retrying only objects with issues or changes until no fixes are applied (up to 10 passes), then interactively resolve objects with remaining issues, including related objects created by structured lint autofixes; enabled by default with --apply"
+            "after successful --apply or accepted --review-each selections, run noninteractive lint with autofixes across created or modified objects and mapped Names, retrying only objects with applied fixes or new save events until no fixes are applied (up to 10 passes), retaining lint caches between passes, then interactively resolve objects with remaining issues, including related objects created by structured lint autofixes; enabled by default with --apply"
         ),
     )
     parser.add_argument(

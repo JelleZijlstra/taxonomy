@@ -25,14 +25,34 @@ pages when columns, typography, tables, or printed pages matter. Use the exact A
 name/ref and preserve source spelling. Do not add unprinted higher taxa merely to make
 the hierarchy complete.
 
+By default, ingest the paper's main classification, including its taxonomic accounts and
+synonymies, rather than every name mentioned in discussion, legends, plates, indexes, or
+comparative tables. Read those other sections for evidence relevant to the main
+classification; ingest their additional name usages only when the requested scope calls
+for them. State the selected scope in the coverage report.
+
 Each ClassificationEntry must have:
 
 - one source name and Rank;
-- one printed page number, never a range or list;
+- a precise source-page locator, using the repository's page syntax;
 - its Article ref;
 - a typed source-local parent ref only when supported by the source;
 - a source-only `raw_data` snapshot; and
 - source-page evidence.
+
+Within one Article, combine repeated usages of the same name and treatment into one CE,
+preserving their locators and source snapshots. Page lists and ranges are allowed when
+supported, but generally prefer using a single page pointing to the main place where the
+name is discussed. Keep different synonym citations, attributions, qualified
+identifications, and publication installments separate. When supplementary usages are in
+scope, combine matching text, legend, and table usages instead of creating redundant
+CEs. Use the parser in `taxonomy/db/models/name/page.py` for Roman numerals, plates, and
+raw locators.
+
+Supply verified `PageLink` tags for each retained locator when a page URL is available,
+including legends and foldouts within scope. Preserve each quotation's own `page` and,
+where available, `page_link`, which may differ from the CE's naming page. Record an
+unavailable link explicitly in the review rather than adding an unexplained ignore.
 
 Source evidence is quotation-sensitive. Every tag whose name ends in `Detail` must be a
 direct quotation from the cited source, with only transcription-level normalization. CE
@@ -42,13 +62,35 @@ corresponding arguments are deliberately named `type_locality_quote`,
 `type_specimen_data_quote`, and `etymology_detail_quote`. Put paraphrase or inference in
 recommendation evidence, structured data, or a non-Detail comment instead.
 
-Give the full classification used in the article, including higher taxa used in headers.
-If a species is given, create an entry for the genus even if there is no explicit
-header, and if a subspecies is given, create an entry for the species too.
+For each original nomenclatural act, inspect the whole account, distribution section,
+and relevant legends before completing its source data. Transcribe locality, material,
+and stated etymology wherever they occur. `TypeSpecimenData` includes the described
+fossils or other material, collectors, and repositories even without an explicit type
+designation; do not infer a holotype or other type fixation from that alone.
+
+If the source provides no relevant information after that review, add the argument-free
+CE tag `NoLocation`, `NoSpecimen`, or `NoEtymology` as appropriate. These tags are only
+needed when the CE represents an original citation; this is an authoring recommendation,
+not a lint requirement. They describe absence of information in this source, not an
+unread passage, missing scan pages, or lack of a formal type designation. Lint transfers
+them to the Name with the CE Article as `source`, and transfers matching Name absence
+tags back to the CE.
+
+Give the full main classification within the selected scope, including higher taxa used
+in headers. If a species is given, create an entry for the genus even if there is no
+explicit header, and if a subspecies is given, create an entry for the species too.
+These parents are implicit in the source combination; do not import a modern higher
+classification.
 
 Use `normalized_name` concepts only for abbreviations or nonstandard presentation, not
 to correct spelling, modernize a combination, or choose synonymy. Database
 reconciliation belongs in `mapped_name`, not the source snapshot.
+
+When a source uses an incidental mistaken spelling for the same treatment, use
+`AuxiliaryName` if appropriate: its parent is the principal CE of the same rank, and its
+mapped Name represents the misspelling. For example, a plate's mistaken spelling can be
+auxiliary to the text account. Preserve the printed spelling; do not use this tag to
+collapse a distinct nominal name or a different attribution.
 
 Nested occurrences are convenient in the draft builder but lower to separate
 OccurrenceRecord `create_object` rows. Preserve verbatim locality in `locality_text`.
@@ -104,11 +146,11 @@ evidence.
 - Use `check_coverage` to report complete/partial source scope. It never deletes.
 
 The builder validates same-Article parents, cycles, duplicates, species/genus agreement,
-one-page values, duplicate occurrence identities, and explicit Location resolution.
-Treat failures as transcription problems, not invitations to weaken the checks. Lower
-drafts deterministically: keep stable refs and source order, and require the same drafts
-plus reconciliation snapshot to produce byte-identical JSONL. An existing exact match
-with equivalent complete values is already applied; partial, conflicting, or ambiguous
+page syntax, duplicate occurrence identities, and explicit Location resolution. Treat
+failures as transcription problems, not invitations to weaken the checks. Lower drafts
+deterministically: keep stable refs and source order, and require the same drafts plus
+reconciliation snapshot to produce byte-identical JSONL. An existing exact match with
+equivalent complete values is already applied; partial, conflicting, or ambiguous
 matches require an explicit guarded update or manual review rather than implicit
 enrichment.
 
@@ -120,7 +162,7 @@ Run without database writes:
 CLIRM_READONLY=1 \
 /Users/jelle/py/venvs/taxonomy314/bin/python \
   scripts/apply_recommendations.py MANIFEST \
-  --review-classification --review-reconciliation \
+  --review-classification --review-reconciliation --review-manual \
   --virtual-lint-issues-only --dry-run
 ```
 
@@ -133,9 +175,39 @@ the rendered PDF, not OCR alone. In particular, search every emitted `*Detail`, 
 locality, and `TypeSpecimenData` back to the source page before handoff. Review
 ambiguous and unrecognized reconciliation candidates explicitly. Autofixable lint
 findings may remain for the optional post-apply cleanup; unresolved non-autofixable
-findings need correction or review.
+findings need correction or review. Account for every remaining finding as expected
+automatic cleanup, a demonstrated virtual-state limitation, a justified exemption, or an
+explicit unresolved decision with evidence and a next step. Verify the projected final
+objects before calling a finding a simulation artifact. A successful dry run does not by
+itself establish clean lint; report unavailable resource checks separately.
 
 Never run `--apply` without explicit authorization. If authorized, the generalized
 `--edit-applied` option performs formatting and `edit_until_clean()` after the entire
 selected plan succeeds. It is required for `Materialize` tags because persistent object
 creation is deliberately a deferred, non-virtual-safe structured lint fix.
+
+The database has high coverage only for some groups. Check the relevant Taxon's
+inherited coverage (`get_coverage()` / `is_high_coverage()`) and existing Name
+candidates instead of inferring coverage from broad labels such as "not a mammal".
+Outside covered groups, where no appropriate Name exists and expansion is outside scope,
+add an `IgnoreLint("mapped_name", comment="...")` explaining why the mapping is
+intentionally unresolved. Missing mappings inside covered groups need reconciliation or
+explicit review, not a blanket exemption.
+
+When adding names with authorities in the original source, the default lint autofix will
+often not fill in mapped names if the author is not spelled exactly as in the source. In
+those cases, include the mapped name in the proposal if the correspondence is clear,
+with evidence for the match. Preserve the source authority rather than rewriting it to
+satisfy inference. Identical spelling alone does not establish identity when
+attribution, date, or nomenclatural history differs.
+
+When adding entries from synonymies, sometimes the source will cite later usages of a
+name. It is fine to map those to an earlier usage of the same nominal name in the same
+combination. Prefer a `ReferencedUsage` tag when the cited usage already has a CE;
+otherwise add an explained `IgnoreLint("needs_referenced_usage")` when necessary.
+Preserve the printed citation and date in either case. Do not collapse homonyms,
+misidentifications, or distinct label attributions merely because the combinations
+match.
+
+When adding an informal taxon (e.g., a vernacular-language group, or a name of the form
+`Genus sp.`), add the `Informal` tag to indicate that no mapped name is necessary.

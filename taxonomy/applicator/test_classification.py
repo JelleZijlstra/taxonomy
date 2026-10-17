@@ -49,14 +49,29 @@ def test_bundle_builder_lowers_entries_occurrences_and_coverage() -> None:
     assert "mapped_name" not in rows[2]["values"]["raw_data"]
 
 
-def test_bundle_builder_rejects_page_ranges() -> None:
+@pytest.mark.parametrize(
+    "page", ["12-13", "12, 15", "xii", "pl. 2", "12, @legend to pl. II"]
+)
+def test_bundle_builder_preserves_source_page_locators(page: str) -> None:
     bundle = ClassificationBundleBuilder()
     with bundle.article(
         "source", evidence=[DraftEvidence("source_page", "PDF page 12")]
     ) as source:
-        source.add_entry("Endodontidae", Rank.family, page="12-13")
+        source.add_entry("Endodontidae", Rank.family, page=page)
 
-    with pytest.raises(ClassificationDraftError, match="one page number"):
+    (row,) = bundle.to_rows()
+    assert row["values"]["page"] == page
+
+
+@pytest.mark.parametrize("page", ["", " ", "twelve", "12,", "12 (fig. 2", "12,,13"])
+def test_bundle_builder_rejects_invalid_page_locators(page: str) -> None:
+    bundle = ClassificationBundleBuilder()
+    with bundle.article(
+        "source", evidence=[DraftEvidence("source_page", "PDF page 12")]
+    ) as source:
+        source.add_entry("Endodontidae", Rank.family, page=page)
+
+    with pytest.raises(ClassificationDraftError, match="invalid page locator"):
         bundle.to_rows()
 
 

@@ -2163,8 +2163,6 @@ def test_cleanup_includes_objects_created_by_autofix(
     if not discover_on_edit:
         expected.extend(["reload:child", "automatic:child"])
         expected.extend(["reload:parent", "automatic:parent"])
-        if has_issues:
-            expected.extend(["reload:child", "automatic:child"])
     if has_issues or edit_each:
         for label in ("parent", "child"):
             if label == "child" and discover_on_edit:
@@ -2190,6 +2188,7 @@ def test_cleanup_repeats_lint_until_stable_or_limit(
     unresolved: bool,
 ) -> None:
     calls: list[str] = []
+    cache_clears = 0
 
     class CleanupObject:
         label_field = "id"
@@ -2198,7 +2197,8 @@ def test_cleanup_repeats_lint_until_stable_or_limit(
 
         @classmethod
         def clear_lint_caches(cls) -> None:
-            pass
+            nonlocal cache_clears
+            cache_clears += 1
 
         def __init__(self) -> None:
             self.fixes_applied = 0
@@ -2245,6 +2245,7 @@ def test_cleanup_repeats_lint_until_stable_or_limit(
     if unresolved or fix_count > 10:
         expected.append("edit")
     assert calls == expected
+    assert cache_clears == 0
     assert obj.fixes_applied == min(fix_count, 10)
     assert ("reached 10 automatic lint passes" in capsys.readouterr().out) == (
         fix_count >= 10
@@ -2253,10 +2254,10 @@ def test_cleanup_repeats_lint_until_stable_or_limit(
 
 
 @pytest.mark.parametrize("include_name", [False, True])
-def test_cleanup_revisits_entry_after_mapped_name_autofix(
+def test_cleanup_keeps_unchanged_entry_findings_after_mapped_name_autofix(
     monkeypatch: pytest.MonkeyPatch, *, include_name: bool
 ) -> None:
-    """The CE warning is resolved by a later Name fix, with fresh lint caches."""
+    """Related fixes don't rerun an unchanged CE or invalidate cached dates."""
     earlier = Article.virtual(
         name="Thomas 1901", year="1901-09-01", author_tags=(), type=ArticleType.JOURNAL
     )
@@ -2310,12 +2311,14 @@ def test_cleanup_revisits_entry_after_mapped_name_autofix(
     monkeypatch.setattr(ClassificationEntry, "general_lint", entry_lint)
     for model in (Name, ClassificationEntry):
         monkeypatch.setattr(model, "reload", lambda _: None)
-        monkeypatch.setattr(model, "clear_lint_caches", name_date.cache_clear)
         monkeypatch.setattr(
-            model,
-            "edit_until_clean",
-            lambda *args, **kwargs: pytest.fail("stale issue"),
+            model, "clear_lint_caches", lambda: pytest.fail("cleared lint caches")
         )
+        monkeypatch.setattr(model, "display", lambda _: None)
+        monkeypatch.setattr(
+            model, "edit_until_clean", lambda *args, **kwargs: calls.append("edit")
+        )
+        monkeypatch.setattr(model, "is_lint_clean", lambda *args, **kwargs: True)
     # Exercise the cleanup scheduler on isolated virtual objects, including the
     # real CE check and Name fix, without opening or changing the live database.
     monkeypatch.setattr(apply_recommendations, "_deduplicate_objects", tuple)
@@ -2327,7 +2330,8 @@ def test_cleanup_revisits_entry_after_mapped_name_autofix(
     assert apply_recommendations.edit_applied_objects(
         apply_recommendations.ExecutionResult(objects)
     )
-    assert calls == ["ce", "name", "ce", "name"]
+    assert calls == ["ce", "name", "name", "edit"]
+    assert name_date(name) == date(1902, 4, 1)
     assert name.original_citation == earlier
     assert name.year == "1901-09-01"
     assert name.page_described == "253"
@@ -2390,7 +2394,7 @@ def test_cleanup_skips_clean_objects_unless_saved_by_another_lint(
         apply_recommendations.ExecutionResult(cast(Any, (clean, fixer, unresolved))),
         edit_each=edit_each,
     )
-    assert calls == {1: 4 if change_clean else 1, 2: 3, 3: 4 if change_clean else 3}
+    assert calls == {1: 4 if change_clean else 1, 2: 3, 3: 1}
     assert edits == ([1, 2, 3] if edit_each else [])
     assert not clean.dirty
 

@@ -34,6 +34,7 @@ from taxonomy.db.models.lint import (
     field_fix,
     field_issue,
     fixes_issue,
+    remove_tag_issue,
     replace_tag_fix,
 )
 from taxonomy.db.models.lint_types import LintResult
@@ -43,7 +44,12 @@ from taxonomy.db.models.name.lint.page_link import (
     maybe_infer_page_from_other_name,
 )
 from taxonomy.db.models.name.lint.variants import name_combination_name_sort_key
-from taxonomy.db.models.name.name import DETAIL_TAG_TO_CE_TAG, clean_original_name
+from taxonomy.db.models.name.name import (
+    DETAIL_TAG_TO_CE_TAG,
+    SOURCE_ABSENCE_TAG_TO_CE_TAG,
+    SOURCE_ABSENCE_TAG_TO_DETAIL_TAG,
+    clean_original_name,
+)
 from taxonomy.db.models.person import AuthorTag, Person
 from taxonomy.db.models.taxon import Taxon
 
@@ -2306,7 +2312,29 @@ def infer_lsid_from_mapped(
 def infer_data_from_mapped(
     ce: ClassificationEntry, cfg: LintConfig
 ) -> Iterable[LintResult]:
-    if ce.mapped_name is None or ce.mapped_name.get_mapped_classification_entry() != ce:
+    if ce.mapped_name is None:
+        return
+    tag_name = ce.mapped_name.resolve_variant(unavailable_version=False)
+    for tag_type, ce_tag in SOURCE_ABSENCE_TAG_TO_CE_TAG.items():
+        if any(
+            tag.source == ce.article
+            for tag in tag_name.get_tags(
+                tag_name.type_tags, SOURCE_ABSENCE_TAG_TO_DETAIL_TAG[tag_type]
+            )
+        ):
+            if ce_tag in ce.tags:
+                yield remove_tag_issue(
+                    f"{ce_tag} is contradicted by mapped name source data", ce, ce_tag
+                )
+            continue
+        if ce_tag not in ce.tags and any(
+            tag.source == ce.article
+            for tag in tag_name.get_tags(tag_name.type_tags, tag_type)
+        ):
+            yield add_tag_issue(
+                f"inferred source absence from mapped name: {ce_tag}", ce, ce_tag
+            )
+    if ce.mapped_name.get_mapped_classification_entry() != ce:
         return
     if ce.type_locality is None:
         tags = [

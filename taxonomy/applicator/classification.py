@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from taxonomy.db.constants import OccurrenceBasis, Rank
+from taxonomy.db.models.name.page import parse_page_text
 
 
 class ClassificationDraftError(ValueError):
@@ -401,9 +402,15 @@ class ClassificationBundleBuilder:
                     raise ClassificationDraftError(
                         f"{article.key}:{entry.key} requires source evidence"
                     )
-                if not re.fullmatch(r"[1-9][0-9]*", entry.page):
+                pages = list(parse_page_text(entry.page))
+                if (
+                    not pages
+                    or any(error for page in pages for error in page.lint())
+                    or ", ".join(map(str, pages))
+                    != re.sub(r"\s*,\s*", ", ", entry.page.strip())
+                ):
                     raise ClassificationDraftError(
-                        f"{article.key}:{entry.key} page must be one page number"
+                        f"{article.key}:{entry.key} invalid page locator {entry.page!r}"
                     )
                 identity = (entry.name, entry.rank, entry.page, entry.parent_key)
                 if identity in seen_identity and not entry.rank.is_synonym:

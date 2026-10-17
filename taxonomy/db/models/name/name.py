@@ -3155,6 +3155,16 @@ DETAIL_TAG_TO_CE_TAG = {
 }
 
 NO_DATA_FROM_SOURCE_TAGS = (TypeTag.NoEtymology, TypeTag.NoLocation, TypeTag.NoSpecimen)
+SOURCE_ABSENCE_TAG_TO_CE_TAG = {
+    TypeTag.NoLocation: ClassificationEntryTag.NoLocation,
+    TypeTag.NoSpecimen: ClassificationEntryTag.NoSpecimen,
+    TypeTag.NoEtymology: ClassificationEntryTag.NoEtymology,
+}
+SOURCE_ABSENCE_TAG_TO_DETAIL_TAG = {
+    TypeTag.NoLocation: TypeTag.LocationDetail,
+    TypeTag.NoSpecimen: TypeTag.SpecimenDetail,
+    TypeTag.NoEtymology: TypeTag.EtymologyDetail,
+}
 ETYMOLOGY_TAGS = (TypeTag.EtymologyDetail, TypeTag.NoEtymology)
 LOCATION_TAGS = (TypeTag.LocationDetail, TypeTag.NoLocation)
 SPECIMEN_TAGS = (TypeTag.SpecimenDetail, TypeTag.NoSpecimen)

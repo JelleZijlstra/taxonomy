@@ -116,6 +116,30 @@ def _normalize_ii(name: str) -> str:
     return re.sub(r"i(i|ae|orum|arum)", r"\1", name)
 
 
+def _check_same_citation_tag(
+    tag: NameTag, nam: Name, cfg: LintConfig
+) -> Generator[LintResult, None, NameTag]:
+    if (
+        isinstance(
+            tag,
+            (
+                NameTag.IncorrectSubsequentSpellingOf,
+                NameTag.UnjustifiedEmendationOf,
+                NameTag.JustifiedEmendationOf,
+                NameTag.AsEmendedBy,
+                NameTag.VariantOf,
+                NameTag.SubsequentUsageOf,
+                NameTag.MandatoryChangeOf,
+                NameTag.UnavailableVersionOf,
+            ),
+        )
+        and nam.original_citation is not None
+        and nam.original_citation == tag.name.original_citation
+    ):
+        yield f"{type(tag).__name__} target {tag.name} has the same original citation"
+    return tag
+
+
 def _check_variant_tag(
     tag: NameTag, nam: Name, cfg: LintConfig
 ) -> Generator[LintResult, None, NameTag | None]:
@@ -474,6 +498,7 @@ type TagChecker = Callable[
 ]
 
 TAG_CHECKERS: list[TagChecker] = [
+    _check_same_citation_tag,
     _check_preoccupation_tag,
     _check_variant_tag,
     _check_all_tags,
