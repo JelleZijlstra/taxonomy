@@ -1,7 +1,9 @@
 import builtins
 import enum
+import re
 import sqlite3
 import subprocess
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from typing import Any, ClassVar, NotRequired, Self, TypeVar
@@ -26,6 +28,16 @@ from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.region import Region
 
 CGTagT = TypeVar("CGTagT", bound="CitationGroupTag")
+
+
+def _metadata_titles_match(left: str, right: str) -> bool:
+    def normalize(value: str) -> list[str]:
+        words = re.findall(r"\w+", unicodedata.normalize("NFC", value).casefold())
+        # Catalogs commonly retain an initial article omitted in citations.
+        return words[1:] if words[:1] == ["the"] else words
+
+    normalized = normalize(left)
+    return bool(normalized) and normalized == normalize(right)
 
 
 class CitationGroupStatus(enum.Enum):
@@ -596,6 +608,68 @@ class CitationGroup(BaseModel):
         for tag in self.tags:
             if isinstance(tag, CitationGroupTag.AlternativeName):
                 yield tag.text
+
+    def matches_metadata_title(self, title: str) -> bool:
+        """Match a complete title or explicit alias, retaining every word/series.
+
+        Search hits and redirects alone are insufficient evidence for transferring
+        identifiers or abbreviations between historical titles.
+        """
+        return any(
+            _metadata_titles_match(title, name) for name in self.get_possible_names()
+        )
+
+    def is_compatible_issn_title(self, title: str) -> bool:
+        """Allow catalog rendering/series differences when checking an existing ISSN.
+
+        This is deliberately weaker than identity matching. Never use it to infer
+        an abbreviation or transfer identifiers from an external article: a group
+        may encompass several sections with different abbreviations and ISSNs.
+        """
+        if self.matches_metadata_title(title):
+            return True
+
+        def without_description(value: str) -> str:
+            value = unicodedata.normalize("NFC", value)
+            # ISBD parallel title, not an arbitrary word-prefix match.
+            value = value.split(" = ", 1)[0]
+            value = re.split(
+                r"\s*[:;,]\s*(?=(?:the\s+)?(?:\w+\s+){0,3}"
+                r"(?:journal|record|review|rivista|revista|zeitschrift)\b)",
+                value,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0]
+            return re.sub(r"\s+\(?online\)?\.?$", "", value, flags=re.IGNORECASE)
+
+        candidate = without_description(title)
+        for name in self.get_possible_names():
+            base = without_description(name)
+            if _metadata_titles_match(base, candidate):
+                return True
+            parts = re.split(r"\.\s+", candidate, maxsplit=1)
+            if len(parts) != 2 or not _metadata_titles_match(base, parts[0]):
+                continue
+            suffix = parts[1].rstrip(".")
+            section = re.match(
+                r"(?:part|series|série|serie|section|sección|abteilung|reihe)\s+(.+)",
+                suffix,
+                flags=re.IGNORECASE,
+            )
+            regex = self.get_tag(CitationGroupTag.SeriesRegex)
+            if regex is None:
+                if section is not None:
+                    return True
+            else:
+                label = section[1] if section else suffix
+                # Both a letter (Part A, ...) and a named section (Ciências
+                # naturais) must satisfy the group's declared series scope.
+                if any(
+                    re.fullmatch(regex.text, value, flags=re.IGNORECASE)
+                    for value in (label, label.split(",", 1)[0])
+                ):
+                    return True
+        return False
 
     def _display_nams(self, nams: Iterable["models.Name"], depth: int = 0) -> None:
         for nam in sorted(nams, key=lambda nam: nam.sort_key()):

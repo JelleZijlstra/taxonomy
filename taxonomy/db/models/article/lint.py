@@ -31,6 +31,7 @@ from taxonomy.db.constants import (
     PersonType,
     Rank,
 )
+from taxonomy.db.issn import normalize_issn
 from taxonomy.db.models.base import ADTField, BaseModel, LintConfig, LintResource
 from taxonomy.db.models.citation_group import lint as cg_lint
 from taxonomy.db.models.citation_group.cg import CitationGroup, CitationGroupTag
@@ -1817,17 +1818,6 @@ def journal_specific_cleanup(art: Article, cfg: LintConfig) -> Iterable[LintResu
         yield field_issue(message, art, "issue", None)
 
 
-def _format_issn(issn: str | None) -> str | None:
-    if issn is None:
-        return None
-    issn = issn.strip()
-    if re.fullmatch(r"\d{4}-\d{3}[\dX]", issn):
-        return issn
-    if re.fullmatch(r"\d{7}[\dX]", issn):
-        return f"{issn[:4]}-{issn[4:]}"
-    return None
-
-
 @LINT.add("verify_jstor")
 def verify_jstor(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     # Only for journal articles with a JSTOR id
@@ -1850,26 +1840,22 @@ def verify_jstor(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         cg = art.citation_group
         journal_name = (row.get("is_part_of") or "").strip()
         if (
-            row["content_type"] != "book"
-            and journal_name
-            and not cg_matches(journal_name, cg)
+            art.type is ArticleType.JOURNAL
+            and cg.type is ArticleType.JOURNAL
+            and row["content_type"] != "book"
         ):
-            yield f"JSTOR journal name {journal_name!r} does not match citation group {cg.name!r}"
-        # ISSNs
-        issn_print = _format_issn(row.get("identifiers_print_issn"))
-        issn_online = _format_issn(row.get("identifiers_online_issn"))
-        new_cg_tags = []
-        if issn_print:
-            tag = CitationGroupTag.ISSN(issn_print)
-            if tag not in cg.tags:
-                new_cg_tags.append(tag)
-        if issn_online:
-            tag = CitationGroupTag.ISSNOnline(issn_online)
-            if tag not in cg.tags:
-                new_cg_tags.append(tag)
-        if new_cg_tags:
-            for tag in new_cg_tags:
-                yield add_tag_issue(f"adding ISSN tag {tag} from JSTOR", cg, tag)
+            if not cg.matches_metadata_title(journal_name):
+                yield f"JSTOR journal name {journal_name!r} does not match citation group {cg.name!r}"
+            else:
+                pairs = [
+                    (kind, value)
+                    for kind, field in (
+                        (ISSNKind.print, "identifiers_print_issn"),
+                        (ISSNKind.electronic, "identifiers_online_issn"),
+                    )
+                    if (value := row.get(field))
+                ]
+                yield from _infer_issn_tags(cg, pairs, source="JSTOR")
     # Title
     if art.title:
         jt = (row.get("title") or "").strip()
@@ -3989,60 +3975,71 @@ def cg_matches(journal_name: str, cg: CitationGroup) -> bool:
     return False
 
 
-@LINT.add("infer_issn")
-def infer_issn(art: Article, cfg: LintConfig) -> Iterable[str]:
-    if art.type is not ArticleType.JOURNAL:
-        return
-    if art.doi is None:
+def _infer_issn_tags(
+    cg: CitationGroup, pairs: Iterable[tuple[ISSNKind, str]], *, source: str
+) -> Iterable[LintResult]:
+    media_by_issn: dict[str, set[ISSNKind]] = defaultdict(set)
+    for kind, raw in pairs:
+        value = normalize_issn(raw)
+        if value is None:
+            yield f"Ignoring invalid ISSN {raw!r} from {source} (format or checksum)"
+            continue
+        media_by_issn[value].add(kind)
+    for value, media in sorted(media_by_issn.items()):
+        known_media = media - {ISSNKind.other}
+        if not known_media and (
+            CitationGroupTag.ISSN(value) in cg.tags
+            or CitationGroupTag.ISSNOnline(value) in cg.tags
+        ):
+            continue  # Untyped metadata adds no information about an existing ISSN.
+        if len(known_media) != 1:
+            reason = "unknown medium" if not known_media else "conflicting media"
+            yield f"Ignoring ISSN {value} from {source}: {reason}"
+            continue
+        kind = next(iter(known_media))
+        tag_type = (
+            CitationGroupTag.ISSNOnline
+            if kind is ISSNKind.electronic
+            else CitationGroupTag.ISSN
+        )
+        opposite_type = (
+            CitationGroupTag.ISSN
+            if kind is ISSNKind.electronic
+            else CitationGroupTag.ISSNOnline
+        )
+        tag = tag_type(value)
+        if opposite_type(value) in cg.tags:
+            yield f"ISSN {value} from {source} is {kind.name}, but {cg.name!r} has it under the opposite medium"
+            continue
+        if tag in cg.tags:
+            continue
+        existing = [old.text for old in cg.get_tags(cg.tags, tag_type)]
+        if existing:
+            yield f"ISSN {value} ({kind.name}) from {source} differs from {existing} on {cg.name!r}; verify journal identity/title history"
+            continue
+        yield add_tag_issue(f"adding ISSN tag {tag} from {source}", cg, tag)
+
+
+@LINT.add("infer_issn", requires_network=True)
+def infer_issn(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
+    if art.type is not ArticleType.JOURNAL or art.doi is None:
         return
     cg = art.citation_group
-    if cg is None:
-        return
-    existing_issn = cg.get_tag(CitationGroupTag.ISSN)
-    existing_issn_online = cg.get_tag(CitationGroupTag.ISSNOnline)
-    if existing_issn or existing_issn_online:
-        if cfg.verbose:
-            print(f"{cg}: ignoring because it has an ISSN")
+    if cg is None or cg.type is not ArticleType.JOURNAL:
         return
     issns = get_issns(art.doi, verbose=cfg.verbose)
     if issns is None:
-        art.maybe_remove_corrupt_doi()
-        if cfg.verbose:
-            print(f"{art}: ignoring because there was no ISSN information")
         return
-    if cfg.verbose:
-        print(f"{art}: got ISSN information {issns}")
     journal_name, pairs = issns
     if not pairs:
-        if cfg.verbose:
-            print(f"{art}: no ISSNs")
         return
-    if not cg_matches(journal_name, cg):
+    if not cg.matches_metadata_title(journal_name):
         yield (
             f"Ignoring ISSNs {pairs} because {journal_name!r} (CrossRef)"
             f" does not match {cg.name!r} (citation group)."
         )
-        if cfg.interactive:
-            answer = getinput.yes_no(
-                "Add ISSNs anyway?",
-                default=False,
-                callbacks=art.get_wrapped_adt_callbacks(),
-            )
-            if not answer:
-                return
-        else:
-            return
-    for kind, issn in pairs:
-        if kind is ISSNKind.electronic:
-            tag = CitationGroupTag.ISSNOnline(issn)
-        else:
-            tag = CitationGroupTag.ISSN(issn)
-        if journal_name != cg.name:
-            extra = f" (using name {journal_name})"
-        else:
-            extra = ""
-        print(f"{cg}{extra}: adding tag {tag}")
-        cg.add_tag(tag)
+        return
+    yield from _infer_issn_tags(cg, pairs, source="CrossRef")
 
 
 @LINT.add("must_have_doi")

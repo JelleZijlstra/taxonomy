@@ -57,6 +57,10 @@ class CacheDomain(enum.Enum):
     orcid_record = 25  # ORCID public record by ORCID iD
     wikidata_item = 26  # Full Wikidata entity response, including provenance
     wikipedia_item = 27  # Wikipedia page properties and redirect resolution
+    pubmed_nlmcatalog_records = (
+        28  # Complete NLM candidates with primary title and ISSNs
+    )
+    issn_registry = 29  # Public primary title and medium record
 
 
 KeyT = TypeVar("KeyT")

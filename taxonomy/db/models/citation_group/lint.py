@@ -3,17 +3,14 @@
 import functools
 import re
 import subprocess
-import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
-import httpx
-
 from taxonomy import config, getinput
-from taxonomy.apis import bhl
-from taxonomy.apis.util import RateLimiter
+from taxonomy.apis import bhl, issn_registry, nlmcatalog
 from taxonomy.db import constants, helpers, models
+from taxonomy.db.issn import is_valid_issn
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.lint import (
     IgnoreLint,
@@ -23,7 +20,6 @@ from taxonomy.db.models.lint import (
     replace_tag_issue,
 )
 from taxonomy.db.models.lint_types import LintResult
-from taxonomy.db.url_cache import CacheDomain, cached
 
 from .cg import CitationGroup, CitationGroupStatus, CitationGroupTag
 from .date_sources import MACHINE_DATE_SOURCES
@@ -121,9 +117,8 @@ def check_tags(cg: CitationGroup, cfg: LintConfig) -> Iterable[str]:
         if isinstance(tag, CitationGroupTag.Repository):
             yield "use of deprecated Repository tag"
         if isinstance(tag, (CitationGroupTag.ISSN, CitationGroupTag.ISSNOnline)):
-            # TODO: check that the checksum digit is right
-            if not re.fullmatch(r"^\d{4}-\d{3}[X\d]$", tag.text):
-                yield f"invalid ISSN {tag}"
+            if not is_valid_issn(tag.text):
+                yield f"invalid ISSN (format or checksum): {tag}"
         if isinstance(tag, CitationGroupTag.BHLBibliography):
             if not tag.text.isnumeric():
                 yield f"invalid BHL tag {tag}"
@@ -291,120 +286,117 @@ def infer_bhl_biblio(cg: CitationGroup, cfg: LintConfig) -> Iterable[LintResult]
     )
 
 
+def _nlm_years_match(cg: CitationGroup, record: nlmcatalog.CatalogRecord) -> bool:
+    if tag := cg.get_tag(CitationGroupTag.YearRange):
+        for value in (tag.start, tag.end):
+            if value and re.fullmatch(r"[0-9]{4}", value):
+                if record.first_year is not None and int(value) < record.first_year:
+                    return False
+                if record.end_year is not None and int(value) > record.end_year:
+                    return False
+    return True
+
+
 @LINT.add("abbreviated_title", requires_network=True)
 def populate_abbreviated_title(
     cg: CitationGroup, cfg: LintConfig
 ) -> Iterable[LintResult]:
-    """Populate AbbreviatedTitle for journals from NLM Catalog (PubMed) if missing.
+    """Infer only from a unique NLM record with matching primary identity.
 
-    Uses the MedlineTA field via E-utilities. Best-effort: picks the first match.
+    A matching ISSN is not sufficient: catalog searches also find related titles,
+    and our own ISSN tags may have been copied from a successor journal.
     """
     if cg.type is not constants.ArticleType.JOURNAL:
         return
-    # Already present?
     if cg.get_tag(CitationGroupTag.AbbreviatedTitle) is not None:
         return
-    # Prefer ISSN-based lookup to avoid title-ambiguity false positives
-    issns = {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSN)} | {
-        tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSNOnline)
-    }
-    abbr = ""
-    for issn in issns:
-        abbr = _get_medline_ta_for_issn(issn)
-        if abbr:
-            break
-    # Fallback to title-based lookup
-    if not abbr:
-        title = cg.name.strip()
-        if not title:
-            return
-        abbr = _get_medline_ta_for_title(title)
-    if not abbr:
+    issns = set(cg.get_issns())
+    if any(not is_valid_issn(issn) for issn in issns):
+        return  # check_tags diagnoses these; do not infer from invalid identity data.
+    records: dict[str, nlmcatalog.CatalogRecord] = {}
+    if issns:
+        for issn in sorted(issns):
+            for record in nlmcatalog.search(issn=issn):
+                records[record.nlm_id] = record
+    elif cg.name.strip():
+        for record in nlmcatalog.search(title=cg.name):
+            records[record.nlm_id] = record
+    matches = [
+        record
+        for record in records.values()
+        if cg.matches_metadata_title(record.title)
+        and issns <= {value for value, _medium in record.issns}
+        and _nlm_years_match(cg, record)
+    ]
+    if len(matches) > 1:
+        yield "ambiguous NLM Catalog identity: " + ", ".join(
+            f"{record.nlm_id} ({record.title})" for record in matches
+        )
         return
-    msg = f"add AbbreviatedTitle: {abbr}"
-    yield add_tag_issue(msg, cg, CitationGroupTag.AbbreviatedTitle(abbr))
-
-
-@cached(CacheDomain.pubmed_nlmcatalog_abbrev)
-def _get_medline_ta_for_title(title: str) -> str:
-    """Return MedlineTA (abbreviated title) for an exact journal title, or empty string.
-
-    Cached in urlcache to avoid repeated network calls.
-    """
-    # esearch: find a single NLM Catalog record id by title match
-    _PUBMED_RL.wait()
-    esearch = httpx.get(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
-        params={
-            "db": "nlmcatalog",
-            "retmode": "json",
-            "term": f"{title}[Title]",
-            "retmax": 1,
-        },
-        timeout=20.0,
+    if len(matches) != 1 or not matches[0].abbreviation:
+        return
+    record = matches[0]
+    yield add_tag_issue(
+        f"add AbbreviatedTitle: {record.abbreviation} (NLM {record.nlm_id}: {record.title})",
+        cg,
+        CitationGroupTag.AbbreviatedTitle(record.abbreviation),
     )
-    esearch.raise_for_status()
-    data = esearch.json()
-    idlist = data.get("esearchresult", {}).get("idlist", [])
-    if not idlist:
-        return ""
-    nlm_id = idlist[0]
-    # efetch: get record details, parse MedlineTA
-    _PUBMED_RL.wait()
-    efetch = httpx.get(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
-        params={"db": "nlmcatalog", "id": nlm_id, "retmode": "xml"},
-        timeout=20.0,
-    )
-    efetch.raise_for_status()
-    root = ET.fromstring(efetch.text)
-    for el in root.iter():
-        if el.tag.endswith("MedlineTA") and (el.text and el.text.strip()):
-            return el.text.strip()
-    return ""
 
 
-@cached(CacheDomain.pubmed_nlmcatalog_abbrev)
-def _get_medline_ta_for_issn(issn: str) -> str:
-    """Return MedlineTA for an ISSN (print or electronic), or empty string.
-
-    Uses ESearch/EFetch against NLM Catalog with [ISSN] field.
-    """
-    if not issn:
-        return ""
-    _PUBMED_RL.wait()
-    esearch = httpx.get(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
-        params={
-            "db": "nlmcatalog",
-            "retmode": "json",
-            "term": f"{issn}[ISSN]",
-            "retmax": 1,
-        },
-        timeout=20.0,
-    )
-    esearch.raise_for_status()
-    data = esearch.json()
-    idlist = data.get("esearchresult", {}).get("idlist", [])
-    if not idlist:
-        return ""
-    nlm_id = idlist[0]
-    _PUBMED_RL.wait()
-    efetch = httpx.get(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
-        params={"db": "nlmcatalog", "id": nlm_id, "retmode": "xml"},
-        timeout=20.0,
-    )
-    efetch.raise_for_status()
-    root = ET.fromstring(efetch.text)
-    for el in root.iter():
-        if el.tag.endswith("MedlineTA") and (el.text and el.text.strip()):
-            return el.text.strip()
-    return ""
-
-
-# Be polite with E-utilities; allow ~3 requests/second at most
-_PUBMED_RL = RateLimiter(min_interval=0.34)
+@LINT.add("issn_metadata", requires_network=True)
+def check_issn_metadata(cg: CitationGroup, cfg: LintConfig) -> Iterable[str]:
+    """Report catalog disagreements for review, without rewriting historical data."""
+    if cg.type is not constants.ArticleType.JOURNAL:
+        return
+    for tag in cg.tags:
+        if not isinstance(tag, (CitationGroupTag.ISSN, CitationGroupTag.ISSNOnline)):
+            continue
+        if not is_valid_issn(tag.text):
+            continue
+        # Ignore hits through ISSNLinking, NCBIIssnAlias or related titles.
+        records = [
+            record
+            for record in nlmcatalog.search(issn=tag.text)
+            if any(value == tag.text for value, _medium in record.issns)
+        ]
+        if not records:
+            continue  # Lack of NLM coverage is not an error.
+        matching = [
+            record for record in records if cg.is_compatible_issn_title(record.title)
+        ]
+        media = {
+            medium
+            for record in matching
+            for value, medium in record.issns
+            if value == tag.text
+        }
+        expected = "Print" if isinstance(tag, CitationGroupTag.ISSN) else "Electronic"
+        opposite = "Electronic" if expected == "Print" else "Print"
+        if matching and media != {opposite}:
+            continue
+        # NLM occasionally misclassifies print ISSNs as electronic (e.g. Hystrix,
+        # OnLine Journal of Biological Sciences, Zoological Research: Diversity
+        # and Conservation). Confirm a prospective warning with the assigning
+        # registry. Exceptions remain indeterminate through the lint wrapper,
+        # preserving IgnoreLint tags rather than treating failed checks as clean.
+        registered = issn_registry.get_record(tag.text)
+        if not matching and not cg.is_compatible_issn_title(registered.title):
+            yield (
+                f"ISSN {tag.text}: NLM primary titles do not match {cg.name!r}: "
+                + "; ".join(f"{record.title!r} ({record.nlm_id})" for record in records)
+                + f"; ISSN registry title: {registered.title!r}"
+                + "; verify journal identity/title history"
+            )
+        if registered.medium == opposite:
+            yield (
+                f"ISSN {tag.text}: stored as {expected}, but ISSN registry says"
+                f" {opposite} (https://portal.issn.org/resource/ISSN/{tag.text})"
+            )
+        elif registered.medium is None and media == {opposite}:
+            yield (
+                f"ISSN {tag.text}: NLM reports {opposite} instead of {expected},"
+                " but the ISSN registry medium is indeterminate; verify before changing"
+            )
 
 
 @LINT.add("bhl_year_range")
