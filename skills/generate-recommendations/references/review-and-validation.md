@@ -6,12 +6,47 @@ editing and application require the user's explicit authorization.
 
 ## Virtual lint diagnostics
 
+For database-only manifests, prefer the complete-proposal snapshot check:
+
+```bash
+CLIRM_READONLY=1 /Users/jelle/py/venvs/taxonomy314/bin/python \
+  scripts/apply_recommendations.py recs/manifests/<file>.jsonl \
+  --review --review-manual --simulate-apply --dry-run
+```
+
+`--simulate-apply` uses SQLite's backup API to read a consistent snapshot, including
+committed WAL data. A separate process applies the manifest and the same automatic
+cleanup used after real application to that disposable database. New CEs are visible to
+reverse queries, related Names are linted, and structured fixes can create Names. It
+retains the normal bounded retry scheduling and runs one final non-mutating pass over
+all affected/discovered objects so earlier, now-resolved messages are omitted.
+
+The caller and source database remain read-only. Only the child process enables writes,
+against its private snapshot; network access, external file writes and interactive input
+are blocked. Source caches can be read but cannot be updated. The snapshot is deleted
+afterward, including on failure. No library files are moved. Article/ItemFile creation
+and file-intake actions are rejected; use ordinary virtual lint for those manifests.
+Edits to existing Article metadata are supported. Application/editing flags and
+`--skip-invalid` cannot be combined with this mode.
+
+Read `SIMULATION_SUMMARY` for applied structured fixes, created objects, final
+diagnostic counts, execution failures and the cleanup limit. `SIMULATION_ISSUES`
+contains the final unresolved findings. `SIMULATION_INCOMPLETE` lists skipped offline
+checks and blocked operations. Exit zero means the simulation completed, not that every
+lint check passed; execution failures, blocked operations and reaching the cleanup limit
+produce a nonzero exit. Manual-review rows still require decisions. Snapshot-created IDs
+are temporary and must not be copied into recommendations.
+
+The snapshot reflects the database at its start. Concurrent real application can make
+guards stale in a later run; do not bypass those guards or replay an already applied
+campaign merely to reconstruct an obsolete before-state.
+
 Use `--virtual-lint` to inspect the full lint process. Its `VIRTUAL_LINT_AUTOFIXABLE`,
 `VIRTUAL_AUTOFIX_SIMULATED`, and `VIRTUAL_AUTOFIX_DEFERRED` findings are derived lint
-work and must not be duplicated as manifest edits. Only `VIRTUAL_LINT_ISSUES` requires a
-manifest change, an explicit suppression, or manual review. Database queries may not see
-newly proposed objects, so identify genuine graph limitations rather than weakening
-source evidence.
+work and must not be duplicated as manifest edits. Investigate `VIRTUAL_LINT_ISSUES`
+with snapshot simulation before classifying dependent findings as manifest errors or
+manual decisions. In-memory database queries may not see newly proposed objects, so
+identify graph limitations rather than weakening source evidence.
 
 ## Review and application modes
 

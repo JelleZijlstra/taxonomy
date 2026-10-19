@@ -26,7 +26,11 @@ Rows already applied according to their guards are skipped without prompting. Ad
 ``--virtual-lint`` to construct the final proposed model states in memory and run
 advisory lint before the dry run or apply step. Use ``--virtual-lint-issues-only`` to
 run the same lint while printing only unresolved ``VIRTUAL_LINT_ISSUES``. Virtual
-lint reports progress to stderr every 1,000 objects and at each pass boundary,
+lint cannot project new rows into SQL queries. For database-only manifests, use
+``--simulate-apply`` to apply recommendations and run noninteractive cleanup in a
+disposable SQLite snapshot, then report final residual issues. This offline mode
+keeps the live database read-only and cannot be combined with application/editing.
+Virtual lint reports progress to stderr every 1,000 objects and at each pass boundary,
 including elapsed time. Flags
 compose: static review views run first, followed by the validated classification view,
 requested lint and dry-run output, application or per-row review,
@@ -323,9 +327,30 @@ def _declared_affected_objects(
             yield origin_update.taxon
 
 
+@dataclass(frozen=True)
+class CleanupResult:
+    objects: tuple[BaseModel, ...]
+    remaining: tuple[tuple[BaseModel, tuple[LintResult, ...]], ...]
+    failures: tuple[str, ...]
+    fixes_applied: int
+    limit_reached: bool
+
+
 def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) -> bool:
-    """Batch automatic lint before prompting for unresolved issues."""
+    return not cleanup_applied_objects(result, edit_each=edit_each).failures
+
+
+def cleanup_applied_objects(
+    result: ExecutionResult,
+    *,
+    edit_each: bool = False,
+    interactive: bool = True,
+    lint_config: LintConfig = LintConfig(),
+) -> CleanupResult:
+    """Share normal cleanup with isolated simulation, without simulation prompts."""
     failures: list[str] = []
+    fixes_applied = 0
+    limit_reached = False
     objects = list(result.affected_objects)
     seen = {_persistent_identity(obj) for obj in objects}
     # Structured lint may create related models (notably CE materialization). Keep
@@ -350,6 +375,7 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
             for pass_index in range(MAX_POST_APPLY_LINT_PASSES + 1):
                 final_check = pass_index == MAX_POST_APPLY_LINT_PASSES
                 if final_check:
+                    limit_reached = True
                     print(
                         f"POST_APPLY_CLEANUP reached {MAX_POST_APPLY_LINT_PASSES} automatic lint passes; checking remaining issues"
                     )
@@ -381,7 +407,8 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                             collect_discovered((obj.mapped_name,))
                         messages = list(
                             obj.general_lint(
-                                LintConfig(
+                                replace(
+                                    lint_config,
                                     interactive=False,
                                     autofix=not final_check,
                                     fix_callback=fixes.append,
@@ -400,6 +427,7 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                         failed.add(current_index)
                     collect_discovered()
                 # Events include legacy fixes that don't use fix_callback.
+                fixes_applied += len(fixes)
                 if final_check or (not fixes and recorder.event_count == event_count):
                     break
                 retry = next_retry | {
@@ -416,6 +444,8 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
             print(
                 f"POST_APPLY_CLEANUP objects_with_issues={sum(bool(messages) for _, messages in pending)}"
             )
+            if not interactive:
+                continue
             for obj, messages in pending:
                 try:
                     obj.reload()
@@ -425,13 +455,13 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                         for message in messages:
                             print(message)
                         obj.edit_until_clean(
-                            cfg=LintConfig(interactive=True, autofix=True)
+                            cfg=replace(lint_config, interactive=True, autofix=True)
                         )
                     if edit_each:
                         obj.edit()
                     obj.reload()
                     if not obj.is_lint_clean(
-                        cfg=LintConfig(interactive=False, autofix=False)
+                        cfg=replace(lint_config, interactive=False, autofix=False)
                     ):
                         failures.append(
                             f"{type(obj).__name__}:{obj.id} has residual lint"
@@ -442,12 +472,41 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
             # Objects created during editing get their own batch of automatic
             # lint after the current prompts have finished.
             collect_discovered()
-    print(
-        f"POST_APPLY_CLEANUP total={len(objects)} clean={len(objects) - len(failures)} incomplete={len(failures)}"
-    )
+    remaining: list[tuple[BaseModel, tuple[LintResult, ...]]] = []
+    if not interactive:
+        # An unchanged CE's earlier findings may have been fixed by Name lint.
+        # Recheck once, without fixes, to report the final graph, not stale messages.
+        final_cfg = replace(
+            lint_config,
+            interactive=False,
+            autofix=False,
+            structured_autofix=False,
+            fix_callback=None,
+        )
+        with BaseModel.clirm.readonly():
+            for obj in objects:
+                try:
+                    obj.reload()
+                    final_messages = tuple(obj.general_lint(final_cfg))
+                    if final_messages:
+                        remaining.append((obj, final_messages))
+                except Exception as exc:
+                    failures.append(
+                        f"{type(obj).__name__}:{obj.id}: final check: {exc}"
+                    )
+    if interactive:
+        print(
+            f"POST_APPLY_CLEANUP total={len(objects)} clean={len(objects) - len(failures)} incomplete={len(failures)}"
+        )
+    else:
+        print(
+            f"POST_APPLY_CLEANUP total={len(objects)} residual_objects={len(remaining)} errors={len(failures)}"
+        )
     for failure in failures:
         print(f"  INCOMPLETE {failure}")
-    return not failures
+    return CleanupResult(
+        tuple(objects), tuple(remaining), tuple(failures), fixes_applied, limit_reached
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2249,6 +2308,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             args.review_each,
             args.edit_manual,
             args.virtual_lint_issues_only,
+            args.simulate_apply,
         )
     )
     needs_complete_plan = bool(
@@ -2258,6 +2318,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         or args.review_classification
         or args.review_reconciliation
         or run_virtual_lint_requested
+        or args.simulate_apply
         or args.skip_invalid
     )
     if not needs_complete_plan and not args.edit_manual:
@@ -2341,6 +2402,15 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         assert plans is not None
         begin_output()
         execute_plans(plans, apply=False)
+
+    if args.simulate_apply:
+        from taxonomy.applicator.simulation import run_simulation
+
+        begin_output()
+        try:
+            run_simulation(args.recommendations)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     if args.apply:
         assert plans is not None
@@ -2528,6 +2598,15 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--simulate-apply",
+        action="store_true",
+        help=(
+            "apply a database-only manifest and noninteractive lint autofixes to a "
+            "disposable SQLite snapshot, then report final residuals; offline, "
+            "source database stays read-only, no editing or file intake"
+        ),
+    )
+    parser.add_argument(
         "--skip-invalid",
         action="store_true",
         help=(
@@ -2538,6 +2617,17 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
+    if args.simulate_apply and (
+        args.apply
+        or args.review_each
+        or args.edit_manual
+        or args.edit_applied
+        or args.edit_each
+        or args.skip_invalid
+    ):
+        parser.error(
+            "--simulate-apply cannot be combined with application, editing, or --skip-invalid"
+        )
     if args.edit_manual is None:
         args.edit_manual = args.apply
     if args.edit_each and args.edit_applied is False:

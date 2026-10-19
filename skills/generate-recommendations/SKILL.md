@@ -65,20 +65,29 @@ references; avoid duplicating them in model files.
    Reuse records only after checking relevant context, not just their labels. Preserve
    idempotence and validate the complete manifest before handoff. Account for every
    staged intake file as described in the Article reference.
-6. Run review, dry run, and complete-proposal virtual lint using the repository's
-   interpreter:
+6. Run review, dry run, and complete-proposal autofix simulation using the repository's
+   interpreter. For database-only manifests:
 
    ```bash
    CLIRM_READONLY=1 /Users/jelle/py/venvs/taxonomy314/bin/python \
      scripts/apply_recommendations.py recs/manifests/<file>.jsonl \
-     --review --review-manual --virtual-lint-issues-only --dry-run
+     --review --review-manual --simulate-apply --dry-run
    ```
 
-   `--review-manual` exposes unresolved rows and actionable review caveats. Virtual lint
-   is advisory; report every outstanding `VIRTUAL_LINT_ISSUES` finding and any
-   unavailable network/resource checks. Do not turn simulated or deferred autofixes into
-   duplicate manifest edits. Run focused tests, Ruff, formatting, and mypy for
-   implementation work.
+   `--review-manual` exposes unresolved rows and actionable review caveats.
+   `--simulate-apply` applies the manifest and noninteractive lint autofixes only to a
+   disposable SQLite snapshot. SQL queries see proposed rows and newly materialized
+   Names; a final non-mutating pass reports residual `SIMULATION_ISSUES`. The live
+   database remains read-only. Report the summary, unresolved findings, cleanup-limit or
+   execution failures, and `SIMULATION_INCOMPLETE` resource checks. Simulation is
+   offline and does not settle source judgments or manual-review rows.
+
+   Article/ItemFile creation and file-intake manifests are not supported by snapshot
+   simulation; use `--virtual-lint-issues-only` instead and disclose its graph
+   limitations. This in-memory mode also remains useful for a quick preliminary check.
+   Do not treat its dependent diagnostics as manual problems when snapshot autofixes
+   resolve them. Do not turn simulated or deferred autofixes into duplicate manifest
+   edits. Run focused tests, Ruff, formatting, and mypy for implementation work.
 
 7. Hand off the manifest, a compact review table, coverage counts, and the remaining
    queue with reasons. Distinguish affected records from action rows and created
