@@ -8,7 +8,7 @@ import tempfile
 import traceback
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal, NotRequired, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, NotRequired, Self, TypedDict, cast
 
 import httpx
 import pymupdf
@@ -21,8 +21,6 @@ from taxonomy.config import get_options, is_network_available
 from taxonomy.db import constants as db_constants
 from taxonomy.db import helpers
 from taxonomy.db.constants import Managed, Markdown
-from taxonomy.db.models.article.check import LsFile as ArticleLsFile
-from taxonomy.db.models.article.check import burst as article_burst
 from taxonomy.db.models.citation_group import lint as cg_lint
 from taxonomy.db.url_cache import CacheDomain, run_query
 from taxonomy.getinput import CallbackMap
@@ -31,6 +29,9 @@ from .base import ADTField, BaseModel, LintConfig
 from .citation_group import CitationGroup
 from .lint import IgnoreLint, Lint, field_issue
 from .lint_types import LintResult
+
+if TYPE_CHECKING:
+    from .article import Article
 
 
 class ItemFileTag(ADT):
@@ -76,6 +77,8 @@ class ItemFile(BaseModel):
             "o": self.open,
             "open_url": self.open_url,
             "burst": self.burst,
+            "virtual_burst": self.virtual_burst,
+            "articles": self.display_articles,
         }
 
     def get_allowed_volumes(self) -> Iterable[str]:
@@ -147,14 +150,43 @@ class ItemFile(BaseModel):
 
     def burst(self) -> None:
         """Invoke the article burst workflow for this file's name in the burst folder."""
+        from .article.check import LsFile, burst
+
         options = get_options()
         full_path = options.item_file_path / self.filename
         if not full_path.exists():
             print(f"File not found in burst path: {full_path}")
             return
-        ls = ArticleLsFile(options.item_file_path, self.filename)
+        ls = LsFile(options.item_file_path, self.filename)
         # For ItemFiles, do not archive/move the original file after bursting.
-        article_burst(ls, archive_original=False)
+        burst(ls, archive_original=False, item_file=self)
+
+    def virtual_burst(self) -> None:
+        """Catalog page ranges without creating separate Article PDFs."""
+        from .article.check import LsFile, burst
+
+        burst(
+            LsFile(get_options().item_file_path, self.filename),
+            archive_original=False,
+            item_file=self,
+            virtual=True,
+        )
+
+    def get_articles(self) -> Iterable["Article"]:
+        from .article import Article, ArticleTag
+
+        for article in Article.select_valid().filter(
+            cast(Field[str], Article.tags).contains(f"[{ArticleTag.ItemFile._tag},")
+        ):
+            if any(
+                tag.item_file == self
+                for tag in article.get_tags(article.tags, ArticleTag.ItemFile)
+            ):
+                yield article
+
+    def display_articles(self) -> None:
+        for article in self.get_articles():
+            article.display()
 
     @classmethod
     def check(cls) -> None:

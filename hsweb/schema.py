@@ -1036,7 +1036,11 @@ class SearchResult(ObjectType):
         pieces = document_id.split("/")
         if len(pieces) == 3:
             call_sign, oid, page = pieces
-            context = f"Page {page}"
+            context = (
+                Article(int(oid)).get_pdf_page_label(int(page))
+                if call_sign == "a"
+                else f"Page {page}"
+            )
         else:
             call_sign, oid = pieces
             context = None
@@ -1058,7 +1062,7 @@ class SearchResult(ObjectType):
         model = object_type(oid=article_id, id=article_id)
         return SearchResult(
             model=model,
-            context=f"Page {page_num}",
+            context=Article(article_id).get_pdf_page_label(page_num),
             highlight=_snippet_to_highlight(snippet) if snippet else None,
         )
 

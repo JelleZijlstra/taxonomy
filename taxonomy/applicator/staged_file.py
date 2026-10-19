@@ -14,7 +14,6 @@ from typing import Any, Protocol
 
 from taxonomy import config
 from taxonomy.db.models import Article
-from taxonomy.db.models.article.article import _getpdfcontent
 
 SCHEMA_VERSION = 1
 MOVE_TO_NOT_CATALOGED = "move_to_not_cataloged"
@@ -466,7 +465,6 @@ def _copy_verified(
 
 
 def _refresh_article(article: Article) -> None:
-    _getpdfcontent.cache_clear()
     article.index_pdf_for_search(force_extract=True)
 
 

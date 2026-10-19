@@ -1,0 +1,436 @@
+"""ItemFile-backed Articles, using only virtual records and temporary PDFs."""
+
+import csv
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pymupdf
+import pytest
+
+from taxonomy import getinput, search
+from taxonomy.db.constants import ArticleKind, ArticleType
+from taxonomy.db.models import CitationGroup, ItemFile
+from taxonomy.db.models.article import Article, ArticleTag, check, lint
+from taxonomy.db.models.article import article as article_module
+from taxonomy.db.models.article.pdf import PDFSource, matching_ranges, split_pdf_text
+from taxonomy.db.models.base import LintConfig
+from taxonomy.db.models.lint_types import LintIssue
+
+
+@pytest.fixture
+def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ItemFile:
+    # Unit tests do not require a system Poppler installation. Interpret the
+    # external tool's page-selection arguments against a real temporary PDF.
+    def text_for_command(command: list[str]) -> bytes:
+        assert command[0] == "pdftotext"
+        first = int(command[command.index("-f") + 1])
+        with pymupdf.open(command[-2]) as doc:
+            last = (
+                int(command[command.index("-l") + 1]) if "-l" in command else len(doc)
+            )
+            return "".join(
+                doc[i].get_text() + "\n\x0c" for i in range(first - 1, last)
+            ).encode()
+
+    def extract(command: list[str]) -> None:
+        Path(command[-1]).write_bytes(text_for_command(command))
+
+    monkeypatch.setattr(subprocess, "check_call", extract)
+    monkeypatch.setattr(subprocess, "check_output", text_for_command)
+    options = SimpleNamespace(
+        item_file_path=tmp_path,
+        library_path=tmp_path,
+        pdf_text_path=tmp_path / "text",
+        new_path=tmp_path / "new",
+    )
+    monkeypatch.setattr(article_module, "_options", options)
+    monkeypatch.setattr(check, "_options", options)
+    monkeypatch.setattr("taxonomy.db.models.item_file.get_options", lambda: options)
+    cg = CitationGroup.virtual(name="Test journal", type=ArticleType.JOURNAL, tags=())
+    item = ItemFile.virtual(
+        filename="volume.pdf",
+        citation_group=cg,
+        volume="1",
+        series=None,
+        issue=None,
+        tags=(),
+        url=None,
+    )
+    make_pdf(
+        item.get_path(),
+        ["Cover", "Article first page", "Article last page", "Other paper"],
+    )
+    return item
+
+
+def make_pdf(path: Path, texts: list[str]) -> None:
+    with pymupdf.open() as doc:
+        for text in texts:
+            page = doc.new_page()
+            if text:
+                page.insert_text((72, 72), text)
+        doc.save(path)
+
+
+def make_article(
+    item: ItemFile, start: int = 2, end: int = 3, /, **kwargs: object
+) -> Article:
+    values: dict[str, object] = {
+        "name": "Test article",
+        "kind": ArticleKind.reference,
+        "type": ArticleType.JOURNAL,
+        "parent": None,
+        "path": None,
+        "citation_group": item.citation_group,
+        "volume": "1",
+        "series": None,
+        "issue": None,
+        "year": "1900",
+        "title": "Test article",
+        "author_tags": (),
+        "start_page": "12",
+        "end_page": "13",
+        "pages": None,
+        "doi": None,
+        "url": None,
+        "publisher": None,
+        "tags": (ArticleTag.ItemFile(item, start, end),),
+    }
+    values.update(kwargs)
+    return Article.virtual(**values)
+
+
+def test_reference_access(
+    library: ItemFile,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    art = make_article(library)
+    assert art.get_effective_kind() is ArticleKind.electronic
+    assert art.has_pdf()
+    assert not art.ispdf()  # still does not own a file
+    with pytest.raises(ValueError, match="non-file"):
+        art.get_path()
+    assert art.get_pdf_source() == PDFSource(library.get_path(), 2, 3)
+    assert art.get_all_pdf_pages() == [
+        "Article first page\n\n",
+        "Article last page\n\n",
+    ]
+    assert art.getpdfcontent() == "Article first page\n\n\x0c"
+    opener = Mock()
+    monkeypatch.setattr(subprocess, "call", opener)
+    art.openf()
+    opener.assert_called_once_with(["open", str(library.get_path())])
+    assert "PDF pages 2–3" in capsys.readouterr().out
+    assert art.get_pdf_page_label(2) == "Page 2 (source PDF page 3)"
+
+
+def test_own_pdf_takes_precedence(library: ItemFile) -> None:
+    art = make_article(library, name="own.pdf", kind=ArticleKind.electronic, path="")
+    make_pdf(art.get_path(), ["Own PDF"])
+    assert art.get_pdf_source() == PDFSource(art.get_path())
+    assert art.get_all_pdf_pages() == ["Own PDF\n\n"]
+
+
+def test_reference_rename_does_not_move_item(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    art = make_article(library)
+    redirect = Mock()
+    monkeypatch.setattr(Article, "create_redirect_static", redirect)
+    art.move("Renamed article")
+    assert art.name == "Renamed article"
+    assert library.get_path().exists()
+    redirect.assert_called_once_with("Test article", art)
+
+
+def test_part_inherits_and_restricts_selection(library: ItemFile) -> None:
+    parent = make_article(library)
+    part = make_article(library, kind=ArticleKind.part, parent=parent, tags=())
+    assert part.get_effective_kind() is ArticleKind.electronic
+    assert part.get_pdf_source() == parent.get_pdf_source()
+    part.tags = (ArticleTag.PartLocation(parent, 2, 2),)  # type: ignore[assignment]
+    assert part.get_all_pdf_pages() == ["Article last page\n\n"]
+    part.tags = (ArticleTag.PartLocation(parent, 1, 3),)  # type: ignore[assignment]
+    with pytest.raises(ValueError, match="exceeds selected range"):
+        part.get_pdf_source()
+
+
+def test_cycle_detection(library: ItemFile) -> None:
+    art = make_article(library, kind=ArticleKind.part, tags=())
+    art.parent = art
+    with pytest.raises(ValueError, match="Cycle"):
+        art.get_pdf_source()
+    with pytest.raises(ValueError, match="Cycle"):
+        art.get_effective_kind()
+
+
+def test_cache_follows_range_and_file_changes(library: ItemFile) -> None:
+    art = make_article(library)
+    assert len(art.get_all_pdf_pages()) == 2
+    art.tags = (ArticleTag.ItemFile(library, 4, 4),)  # type: ignore[assignment]
+    assert art.get_all_pdf_pages() == ["Other paper\n\n"]
+    replacement = library.get_path().with_name("replacement.pdf")
+    make_pdf(replacement, ["Cover", "First", "Last", "Replacement text"])
+    replacement.replace(library.get_path())
+    assert art.get_all_pdf_pages() == ["Replacement text\n\n"]
+
+
+def test_failed_extraction_does_not_poison_cache(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    art = make_article(library)
+    art.get_all_pdf_pages()
+    art.tags = (ArticleTag.ItemFile(library, 4, 4),)  # type: ignore[assignment]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "taxonomy.db.models.article.pdf.subprocess.check_call",
+            Mock(side_effect=OSError("failed")),
+        )
+        with pytest.raises(OSError, match="failed"):
+            art.get_all_pdf_pages()
+    assert art.get_all_pdf_pages() == ["Other paper\n\n"]
+
+
+def test_both_search_indexes_select_only_article_pages(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    art = make_article(library)
+    replace = Mock()
+    monkeypatch.setattr(search, "replace_article_pages", replace)
+    assert art.index_pdf_for_search() == 2
+    replace.assert_called_with(
+        art.id, pages=["Article first page\n\n", "Article last page\n\n"], year=1900
+    )
+    documents = art.get_search_dicts()
+    assert [doc["text"] for doc in documents[1:]] == [
+        "Article first page\n\n",
+        "Article last page\n\n",
+    ]
+    assert [doc["id"] for doc in documents[1:]] == [f"a/{art.id}/1", f"a/{art.id}/2"]
+    art.tags = (ArticleTag.ItemFile(library, 2, 2),)  # type: ignore[assignment]
+    assert art.index_pdf_for_search() == 1
+    replace.assert_called_with(art.id, pages=["Article first page\n\n"], year=1900)
+    art.tags = ()  # type: ignore[assignment]
+    assert art.index_pdf_for_search() == 0
+    replace.assert_called_with(art.id, pages=[], year=1900)
+
+
+@pytest.mark.parametrize(("start", "end"), [(0, 1), (3, 2), (1, 5), (5, 5)])
+def test_invalid_bounds(library: ItemFile, start: int, end: int) -> None:
+    art = make_article(library, start, end)
+    assert list(lint.check_item_file_pdf.linter(art, LintConfig()))
+    with pytest.raises(ValueError, match="PDF page range"):
+        art.get_all_pdf_pages()
+
+
+def test_lint_metadata_and_multiple_ranges(library: ItemFile) -> None:
+    art = make_article(library)
+    assert list(lint.check_item_file.linter(art, LintConfig())) == []
+    art.tags = (*art.tags, ArticleTag.ItemFile(library, 4, 4))  # type: ignore[assignment]
+    assert "multiple ItemFile" in str(
+        list(lint.check_item_file.linter(art, LintConfig()))
+    )
+    with pytest.raises(ValueError, match="Multiple"):
+        art.get_pdf_source()
+    art.volume = "2"
+    assert "Volume mismatch" in str(
+        list(lint.check_item_file.linter(art, LintConfig()))
+    )
+
+
+def test_lint_missing_file(library: ItemFile) -> None:
+    art = make_article(library)
+    library.get_path().unlink()
+    assert "Invalid ItemFile PDF backing" in str(
+        list(lint.check_item_file_pdf.linter(art, LintConfig()))
+    )
+
+
+def test_inference_unique_ambiguous_and_mismatch(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    art = make_article(
+        library, name="own.pdf", kind=ArticleKind.electronic, path="", tags=()
+    )
+    with pymupdf.open(library.get_path()) as src, pymupdf.open() as dst:
+        dst.insert_pdf(src, from_page=1, to_page=2)
+        dst.save(art.get_path())
+    assert matching_ranges(art.get_path(), library.get_path()) == [(2, 3)]
+    # Virtual updates may inspect their persisted origin; no database is needed here.
+    monkeypatch.setattr(Article, "virtual_origin", property(lambda self: art))
+    monkeypatch.setattr(
+        Article, "get_matching_item_files", lambda self: iter([library])
+    )
+    issues = list(lint.infer_item_file.linter(art, LintConfig()))
+    assert len(issues) == 1 and isinstance(issues[0], LintIssue)
+    assert issues[0].fix is not None
+    issues[0].fix.apply()
+    assert art.tags == (ArticleTag.ItemFile(library, 2, 3),)
+    assert art.get_path().exists() and art.kind is ArticleKind.electronic
+    art.tags = ()  # type: ignore[assignment]
+    replacement = library.get_path().with_name("replacement.pdf")
+    make_pdf(replacement, ["Article first page", "Article last page"] * 2)
+    replacement.replace(library.get_path())
+    assert "ambiguous" in str(list(lint.infer_item_file.linter(art, LintConfig())))
+    make_pdf(replacement, ["Different scan"])
+    replacement.replace(library.get_path())
+    assert "could not establish" in str(
+        list(lint.infer_item_file.linter(art, LintConfig()))
+    )
+
+
+def test_blank_only_not_inferred(tmp_path: Path) -> None:
+    article = tmp_path / "blank.pdf"
+    item = tmp_path / "volume.pdf"
+    make_pdf(article, [""])
+    make_pdf(item, [""])
+    assert matching_ranges(article, item) == []
+
+
+def test_split_pdf_text_keeps_real_blank_pages() -> None:
+    assert split_pdf_text("one\x0c\x0c") == ["one", ""]
+    assert split_pdf_text("one\x0ctwo") == ["one", "two"]
+
+
+def test_virtual_burst_creates_no_pdf(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created: list[Article] = []
+
+    def create(name: str, **kwargs: object) -> Article:
+        art = make_article(library, name=name, **kwargs)
+        created.append(art)
+        return art
+
+    monkeypatch.setattr(Article, "has", lambda name: name == "Existing")
+    getter = SimpleNamespace(
+        get_one_key=Mock(
+            side_effect=["Existing", "New article.pdf", "New article", "c"]
+        )
+    )
+    monkeypatch.setattr(Article, "getter", lambda field: getter)
+    monkeypatch.setattr(getinput, "get_line", Mock(side_effect=["0-2", "2-3"]))
+    monkeypatch.setattr(Article, "create_nofile_static", create)
+    add_data = Mock()
+    monkeypatch.setattr(check, "add_data_for_new_file", add_data)
+    calls = Mock()
+    monkeypatch.setattr(subprocess, "check_call", calls)
+    before = set(library.get_path().parent.iterdir())
+    library.virtual_burst()
+    assert len(created) == 1
+    art = created[0]
+    assert art.name == "New article" and art.kind is ArticleKind.reference
+    assert art.tags == (ArticleTag.ItemFile(library, 2, 3),)
+    assert art.citation_group == library.citation_group and art.volume == "1"
+    add_data.assert_called_once_with(art)
+    calls.assert_called_once_with(["open", str(library.get_path())])
+    assert set(library.get_path().parent.iterdir()) == before
+
+
+def test_regular_burst_records_range(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    getter = SimpleNamespace(get_one_key=Mock(side_effect=["New.pdf", "c"]))
+    monkeypatch.setattr(Article, "getter", lambda field: getter)
+    monkeypatch.setattr(Article, "has", lambda name: False)
+    monkeypatch.setattr(getinput, "get_line", lambda **kwargs: "2-3")
+    monkeypatch.setattr(subprocess, "check_call", Mock())
+    add_file = Mock()
+    monkeypatch.setattr(check, "add_new_file", add_file)
+    library.burst()
+    assert add_file.call_args.kwargs["item_file_tag"] == ArticleTag.ItemFile(
+        library, 2, 3
+    )
+    assert library.get_path().exists()
+
+
+def test_tag_serialization() -> None:
+    tag = ArticleTag.unserialize([36, 123456, 25, 31])
+    assert isinstance(tag, ArticleTag.ItemFile)
+    assert isinstance(tag.item_file, ItemFile) and tag.item_file.id == 123456
+    assert tag.serialize() == [36, 123456, 25, 31]
+
+
+def test_mdd_kind_preserves_qualifiers(library: ItemFile) -> None:
+    from scripts.mdd_names import get_citation_kind
+    from taxonomy.db.models import Name
+
+    art = make_article(library)
+    art.tags = (*art.tags, ArticleTag.NonOriginal(), ArticleTag.Incomplete())  # type: ignore[assignment]
+    name = Name.virtual(original_citation=art)
+    assert get_citation_kind(name) == "electronic (non-original) (incomplete)"
+    part = make_article(library, kind=ArticleKind.part, parent=art, tags=())
+    name.original_citation = part
+    assert get_citation_kind(name) == "electronic"
+
+
+def test_explicit_item_matching_is_deduplicated(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    art = make_article(library)
+    monkeypatch.setattr(
+        Article, "_get_url_matching_item_files", lambda self: iter([library, library])
+    )
+    assert list(art.get_matching_item_files()) == [library]
+
+
+def test_unchanged_cache_is_reused(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    art = make_article(library)
+    before = art.get_all_pdf_pages()
+    extract = Mock(side_effect=AssertionError("must reuse cached text"))
+    monkeypatch.setattr(subprocess, "check_call", extract)
+    assert art.get_all_pdf_pages() == before
+    extract.assert_not_called()
+
+
+def test_stale_search_page_label(library: ItemFile) -> None:
+    art = make_article(library, 2, 2)
+    assert "reindex needed" in art.get_pdf_page_label(2)
+
+
+def test_non_pdf_backing(library: ItemFile) -> None:
+    library.get_path().write_text("not a PDF")
+    art = make_article(library)
+    assert "Invalid ItemFile PDF backing" in str(
+        list(lint.check_item_file_pdf.linter(art, LintConfig()))
+    )
+
+
+@pytest.mark.skipif(shutil.which("pdftotext") is None, reason="Poppler not installed")
+def test_poppler_range_extraction(tmp_path: Path) -> None:
+    path = tmp_path / "volume.pdf"
+    make_pdf(path, ["Cover", "Selected first", "Selected last", "Other paper"])
+    source = PDFSource(path, 2, 3)
+    text_path = source.store_text(tmp_path / "article.txt")
+    assert [page.strip() for page in split_pdf_text(text_path.read_text())] == [
+        "Selected first",
+        "Selected last",
+    ]
+
+
+def test_mdd_reference_export_uses_electronic_kind(
+    library: ItemFile, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import mdd_taxa
+
+    art = make_article(library, article_number=None)
+    monkeypatch.setattr(Article, "cite", lambda self, style: "Test citation")
+    monkeypatch.setattr(CitationGroup, "get_citable_name", lambda self: "Test journal")
+    monkeypatch.setattr(mdd_taxa, "Article", lambda aid: art)
+    species = SimpleNamespace(
+        row={"sciName": "Test species", "taxonomyNotesCitation": "Test citation a#123"}
+    )
+    monkeypatch.setattr(
+        mdd_taxa, "get_mdd_species", lambda input_csv: {"test": species}
+    )
+    output = mdd_taxa.export_cited_references_csv(tmp_path / "refs.csv")
+    with output.open() as file:
+        rows = list(csv.DictReader(file))
+    assert len(rows) == 1 and rows[0]["kind"] == "electronic"
+    assert art.kind is ArticleKind.reference

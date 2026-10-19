@@ -2461,7 +2461,7 @@ def export_cited_references_csv(
                 art.end_page or "",
                 art.article_number or "",
                 art.type.name if art.type is not None else "",
-                art.kind.name,
+                art.get_effective_kind().name,
                 art.url or "",
                 art.publisher or "",
             ]

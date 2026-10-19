@@ -54,6 +54,7 @@ Articles have the following fields:
     Article's DOI even though that profile belongs to none of the Article's authors.
     Unlike a general lint ignore, this does not suppress other ORCID profiles that may
     later provide valid author evidence for the same Article.
+  - _ItemFile_: A page range in an ItemFile that the Article corresponds to.
 
 ## Publication bounds
 

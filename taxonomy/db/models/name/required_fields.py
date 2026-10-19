@@ -546,16 +546,29 @@ def get_type_tag_requiredness(
                     must_be_from_original_citation=True,
                     alternative_with_citation=TypeTag.NoEtymology,
                 )
-        case TypeTag.LocationDetail | TypeTag.SpecimenDetail:
+        case TypeTag.SpecimenDetail:
             if nam.numeric_year() >= 1900 and nam.nomenclature_status.requires_type():
                 return TypeTagRequiredness(
                     requiredness=_detail_tag_requiredness(nam, cfg),
                     must_be_from_original_citation=True,
-                    alternative_with_citation=(
-                        TypeTag.NoLocation
-                        if tag_cls is TypeTag.LocationDetail
-                        else TypeTag.NoSpecimen
-                    ),
+                    alternative_with_citation=TypeTag.NoSpecimen,
+                )
+        case TypeTag.LocationDetail:
+            if nam.numeric_year() >= 1900 and nam.nomenclature_status.requires_type():
+                if (
+                    nam.original_citation is None
+                    or not has_accessible_original_citation(nam)
+                    or nam.original_citation.has_tag(
+                        models.article.ArticleTag.NeedsTranslation
+                    )
+                ):
+                    requiredness = Requiredness.desired
+                else:
+                    requiredness = Requiredness.required_high_coverage
+                return TypeTagRequiredness(
+                    requiredness=requiredness,
+                    must_be_from_original_citation=True,
+                    alternative_with_citation=TypeTag.NoLocation,
                 )
         case (
             TypeTag.Date

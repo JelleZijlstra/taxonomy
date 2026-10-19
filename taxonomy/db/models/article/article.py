@@ -9,7 +9,6 @@ import time
 import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Iterable
-from functools import lru_cache
 from pathlib import Path
 from typing import (
     Any,
@@ -60,6 +59,7 @@ from taxonomy.db.models.base import (
     get_tag_based_derived_field,
 )
 from taxonomy.db.models.citation_group import CitationGroup
+from taxonomy.db.models.item_file import ItemFile as ItemFileModel
 from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.person import (
     AuthorTag,
@@ -70,6 +70,7 @@ from taxonomy.db.models.person import (
 
 from . import jstor_db
 from .folder_tree import FolderTree
+from .pdf import PDFSource, split_pdf_text
 
 T = TypeVar("T", bound="Article")
 
@@ -423,9 +424,19 @@ class Article(BaseModel):
 
     def get_effective_kind(self) -> ArticleKind:
         art = self
-        while art.kind is ArticleKind.part and art.parent is not None:
-            art = art.parent
-        return art.kind
+        seen = set()
+        while True:
+            if art.id in seen:
+                raise ValueError("Cycle in Article parent chain")
+            seen.add(art.id)
+            if art.kind in (ArticleKind.reference, ArticleKind.part) and art.has_tag(
+                ArticleTag.ItemFile
+            ):
+                return ArticleKind.electronic
+            if art.kind is ArticleKind.part and art.parent is not None:
+                art = art.parent
+            else:
+                return art.kind
 
     def edit(self) -> None:
         self.fill_field("tags")
@@ -550,6 +561,7 @@ class Article(BaseModel):
             "find_earlier_usages": self.find_earlier_usages,
             "edit_item_file": self.edit_item_file,
             "open_item_file": self.open_item_file,
+            "index_pdf_for_search": self.index_pdf_for_search,
             "auto_download_item_file": self.auto_download_item_file,
             "burst": self.burst,
         }
@@ -826,6 +838,16 @@ class Article(BaseModel):
         return None
 
     def get_matching_item_files(self) -> Iterable[models.ItemFile]:
+        explicit = {
+            tag.item_file for tag in self.get_tags(self.tags, ArticleTag.ItemFile)
+        }
+        yield from explicit
+        for item in self._get_url_matching_item_files():
+            if item not in explicit:
+                explicit.add(item)
+                yield item
+
+    def _get_url_matching_item_files(self) -> Iterable[models.ItemFile]:
         hdl = self.get_identifier(ArticleTag.HDL)
         if hdl is not None:
             yield from models.item_file.get_matching_item_files(
@@ -898,7 +920,8 @@ class Article(BaseModel):
             itf.edit()
 
     def dump_pdf_text(self) -> None:
-        if not self.ispdf():
+        source = self.get_pdf_source()
+        if source is None:
             print("Not a PDF file")
             return
         output_file = (
@@ -910,7 +933,8 @@ class Article(BaseModel):
         if output_path.exists():
             print(f"File {output_file} already exists")
             return
-        subprocess.check_call(["pdftotext", "-layout", self.get_path(), output_path])
+        source.validate()
+        subprocess.check_call(source.command(output_path, layout=True))
         print(f"Text dumped to {output_path}")
 
     def get_mac_ocr_text(self) -> str | None:
@@ -1049,6 +1073,15 @@ class Article(BaseModel):
         burst(ls, archive_original=False)
 
     def openf(self, place: str = "catalog") -> None:
+        if place == "catalog" and not self.kind.is_electronic():
+            source = self.get_pdf_source()
+            if source is not None:
+                source.validate()
+                print(
+                    f"PDF pages {source.start_page}–{source.end_page or 'end'} in {source.path.name}"
+                )
+                subprocess.call(["open", str(source.path)])
+                return
         if self.kind not in (ArticleKind.electronic, ArticleKind.alternative_version):
             if self.parent is not None:
                 self.parent.openf()
@@ -1154,44 +1187,91 @@ class Article(BaseModel):
         else:
             return False
 
+    def get_pdf_source(
+        self, *, _seen: frozenset[int] = frozenset()
+    ) -> PDFSource | None:
+        """Resolve readable content without changing file-ownership semantics.
+
+        PartLocation offsets are relative to the parent's selected PDF pages.
+        Without a PartLocation, a part inherits its parent's entire selection.
+        """
+        identity = self.id
+        if identity in _seen:
+            raise ValueError("Cycle in Article PDF parent chain")
+        seen = _seen | {identity}
+        if self.kind in (ArticleKind.removed, ArticleKind.redirect):
+            return None
+        if self.kind.is_electronic():
+            if self.name.lower().endswith(".pdf"):
+                return PDFSource(self.get_path())
+            return None
+        tags = list(self.get_tags(self.tags, ArticleTag.ItemFile))
+        if len(tags) > 1:
+            raise ValueError("Multiple ItemFile ranges on Article")
+        if tags:
+            tag = tags[0]
+            return PDFSource(tag.item_file.get_path(), tag.start_page, tag.end_page)
+        if self.kind is ArticleKind.part and self.parent is not None:
+            source = self.parent.get_pdf_source(_seen=seen)
+            locations = list(self.get_tags(self.tags, ArticleTag.PartLocation))
+            if source is not None and locations:
+                if len(locations) != 1 or locations[0].parent != self.parent:
+                    raise ValueError("Ambiguous PartLocation for PDF access")
+                location = locations[0]
+                if location.end_page < location.start_page:
+                    raise ValueError("PartLocation range must be ordered")
+                return PDFSource(
+                    source.path,
+                    source.page_number(location.start_page),
+                    source.page_number(location.end_page),
+                )
+            return source
+        return None
+
+    def has_pdf(self) -> bool:
+        """Whether PDF content is configured (the file may be temporarily missing)."""
+        return self.get_pdf_source() is not None
+
+    def get_pdf_page_label(self, page: int) -> str:
+        try:
+            source = self.get_pdf_source()
+            if source is not None and not self.kind.is_electronic():
+                return f"Page {page} (source PDF page {source.page_number(page)})"
+        except ValueError:
+            # Search results may outlive an edited range until the next reindex.
+            return f"Page {page} (PDF backing changed; reindex needed)"
+        return f"Page {page}"
+
     def getpdfcontent(self) -> str:
-        if not self.ispdf() or self.isredirect():
+        source = self.get_pdf_source()
+        if source is None:
             raise ValueError(f"attempt to get PDF content for non-file {self}")
-        return _getpdfcontent(str(self.get_path()))
+        source.validate()
+        first_page = PDFSource(source.path, source.start_page, source.start_page)
+        return subprocess.check_output(first_page.command("-")).decode(
+            "utf-8", "replace"
+        )
 
     def get_all_pdf_pages(self) -> list[str]:
         text_path = self.store_pdf_content()
         if text_path is None:
             return []
-        return text_path.read_text().split("\x0c")
+        return split_pdf_text(text_path.read_text())
 
     def store_pdf_content(self, *, force: bool = False) -> Path | None:
-        if not self.ispdf() or self.isredirect():
+        source = self.get_pdf_source()
+        if source is None:
             return None
         expected_path = _options.pdf_text_path / f"{self.id}.txt"
-        if not force and expected_path.exists():
-            return expected_path
-        print(f"Extracting PDF text for {self} and storing at {expected_path}")
-        subprocess.check_call(["pdftotext", self.get_path(), expected_path])
-        return expected_path
+        return source.store_text(expected_path, force=force)
 
     def index_pdf_for_search(self, *, force_extract: bool = False) -> int:
-        """Index this article's PDF pages into the search database.
-
-        - Extracts (or reuses) cached PDF text in `pdf_text_path`.
-        - Splits pages on form feed characters and stores them in the search DB.
-
-        Returns the number of pages indexed. Returns 0 if the article is not a PDF
-        or is a redirect.
-        """
-        if not self.ispdf() or self.isredirect():
-            return 0
+        """Replace indexed pages with the current selection, numbered from one."""
         text_path = self.store_pdf_content(force=force_extract)
-        if text_path is None or not text_path.exists():
-            return 0
-        pages = text_path.read_text().split("\x0c")
-        year = self.valid_numeric_year()
-        _search.replace_article_pages(self.id, pages=pages, year=year)
+        pages = [] if text_path is None else split_pdf_text(text_path.read_text())
+        _search.replace_article_pages(
+            self.id, pages=pages, year=self.valid_numeric_year()
+        )
         return len(pages)
 
     def find_earlier_usages(self) -> None:
@@ -2057,13 +2137,8 @@ class ArticleTag(adt.ADT):
 
     PublishedBefore(article=Article, comment=Markdown, tag=35)  # type: ignore[name-defined]
 
-
-@lru_cache
-def _getpdfcontent(path: str) -> str:
-    # only get first page
-    return subprocess.run(
-        ["pdftotext", path, "-", "-l", "1"], stdout=subprocess.PIPE, check=False
-    ).stdout.decode("utf-8", "replace")
+    # Inclusive, 1-based physical PDF positions, not printed page numbers.
+    ItemFile(item_file=ItemFileModel, start_page=int, end_page=int, tag=36)  # type: ignore[name-defined]
 
 
 def citation_order_sort_key(art: Article) -> tuple[object, ...]:

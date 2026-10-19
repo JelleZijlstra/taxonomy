@@ -67,6 +67,7 @@ from . import date_bounds, jstor_db
 from .article import Article, ArticleComment, ArticleTag, PresenceStatus
 from .lsid import extract_safe_publication_lsid
 from .name_parser import get_name_parser
+from .pdf import PDFSource, matching_ranges
 from .publication_date import PublicationDateEvidence, extract_publication_date_evidence
 
 
@@ -1067,6 +1068,83 @@ def bhl_part_from_page(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     yield field_issue(
         message, art, "url", str(urlparse.BhlPart(matching_part["PartID"]))
     )
+
+
+@LINT.add("item_file")
+def check_item_file(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
+    tags = list(art.get_tags(art.tags, ArticleTag.ItemFile))
+    if not tags:
+        return
+    if len(tags) > 1:
+        yield "multiple ItemFile tags; only one contiguous range is supported"
+    if art.kind not in (
+        ArticleKind.electronic,
+        ArticleKind.alternative_version,
+        ArticleKind.reference,
+        ArticleKind.part,
+    ):
+        yield f"ItemFile tag is incompatible with kind {art.kind.name}"
+    for tag in tags:
+        if tag.start_page < 1 or tag.end_page < tag.start_page:
+            yield "ItemFile PDF page range must be positive and ordered"
+        yield from _item_file_metadata_errors(art, tag.item_file)
+
+
+def _item_file_metadata_errors(art: Article, itf: models.ItemFile) -> Iterable[str]:
+    if art.citation_group is not None and art.citation_group != itf.citation_group:
+        yield f"Citation group mismatch between Article and ItemFile {itf}"
+    if art.volume is not None and art.volume not in itf.get_allowed_volumes():
+        yield f"Volume mismatch between Article ({art.volume}) and ItemFile {itf}"
+    if art.series != itf.series:
+        yield f"Series mismatch between Article ({art.series}) and ItemFile {itf}"
+    # An ItemFile can contain an entire volume, so an absent issue is fine.
+    if art.issue is not None and itf.issue is not None and art.issue != itf.issue:
+        yield f"Issue mismatch between Article ({art.issue}) and ItemFile {itf}"
+
+
+@LINT.add("item_file_pdf", required_resources={LintResource.SLOW})
+def check_item_file_pdf(art: Article, cfg: LintConfig) -> Iterable[str]:
+    for tag in art.get_tags(art.tags, ArticleTag.ItemFile):
+        try:
+            PDFSource(tag.item_file.get_path(), tag.start_page, tag.end_page).validate()
+        except (OSError, ValueError, RuntimeError) as exc:
+            yield f"Invalid ItemFile PDF backing: {exc}"
+
+
+@LINT.add(
+    "infer_item_file", requires_network=True, required_resources={LintResource.SLOW}
+)
+def infer_item_file(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
+    if not art.ispdf() or art.has_tag(ArticleTag.ItemFile):
+        return
+    if art.is_virtual and art.virtual_origin is None:
+        return
+    source_art = art.virtual_origin if art.is_virtual else art
+    assert isinstance(source_art, Article)
+    candidates = list(art.get_matching_item_files())
+    matches: list[ArticleTag] = []
+    failed = False
+    for item in candidates:
+        errors = list(_item_file_metadata_errors(art, item))
+        if errors:
+            yield from errors
+            continue
+        try:
+            ranges = matching_ranges(source_art.get_path(), item.get_path())
+        except (OSError, ValueError, RuntimeError) as exc:
+            yield f"Could not compare ItemFile {item}: {exc}"
+            failed = True
+            continue
+        matches.extend(ArticleTag.ItemFile(item, start, end) for start, end in ranges)
+    if len(matches) == 1 and not failed:
+        tag = matches[0]
+        yield add_tag_issue(
+            f"inferred ItemFile range from matching PDF pages: {tag}", art, tag
+        )
+    elif len(matches) > 1:
+        yield f"ambiguous ItemFile PDF match: {len(matches)} matching ranges"
+    elif candidates and not failed:
+        yield "could not establish a unique contiguous ItemFile PDF range"
 
 
 @LINT.add("item_file_consistency", requires_network=True)

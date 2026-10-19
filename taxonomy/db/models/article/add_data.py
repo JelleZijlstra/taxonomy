@@ -4,7 +4,6 @@ import re
 import traceback
 import urllib.parse
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any
 
 from taxonomy import command_set, getinput, parsing, uitools, urlparse
@@ -539,7 +538,7 @@ def add_data_for_new_file(art: Article) -> None:
     if art.kind is ArticleKind.redirect:
         return
     successful = False
-    if Path(art.name).suffix in (".pdf", ".PDF"):
+    if art.has_pdf():
         for adder in AUTO_ADDERS:
             try:
                 data = adder(art)

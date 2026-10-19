@@ -65,7 +65,7 @@ def resolve_file_article(
             raise ValueError(f"cycle in Article parent chain at {current.id}")
         seen.add(current.id)
         chain.append(current)
-        if current.kind.is_electronic():
+        if current.kind.is_electronic() or current.has_pdf():
             return current, chain
         current = current.parent
     return None, chain
@@ -114,20 +114,19 @@ def build_report(article: models.Article, *, extract: bool) -> dict[str, Any]:
     if file_article is None:
         warnings.append("No file-backed Article occurs in the parent chain.")
     else:
-        file_path = file_article.get_path()
+        source = file_article.get_pdf_source()
+        file_path = source.path if source is not None else file_article.get_path()
         text_path = config.get_options().pdf_text_path / f"{file_article.id}.txt"
         if not file_path.exists():
             warnings.append("The resolved file path does not exist on disk.")
-        if extract and not text_path.exists():
-            if file_article.ispdf() and file_path.exists():
+        if extract:
+            if file_article.has_pdf() and file_path.exists():
                 with contextlib.redirect_stdout(sys.stderr):
                     extracted = file_article.store_pdf_content()
                 if extracted is not None:
                     text_path = extracted
             else:
-                warnings.append(
-                    "Text extraction requires a present, direct electronic PDF Article."
-                )
+                warnings.append("Text extraction requires a present PDF source.")
         if not text_path.exists():
             warnings.append(
                 "No cached PDF text exists; rerun with --extract or process the PDF "
@@ -156,6 +155,16 @@ def build_report(article: models.Article, *, extract: bool) -> dict[str, Any]:
             "article_name": file_article.name if file_article is not None else None,
             "path": str(file_path) if file_path is not None else None,
             "exists": file_path.exists() if file_path is not None else False,
+            "start_pdf_page": (
+                source.start_page
+                if file_article is not None and source is not None
+                else None
+            ),
+            "end_pdf_page": (
+                source.end_page
+                if file_article is not None and source is not None
+                else None
+            ),
         },
         "extracted_text": {
             "article_id": file_article.id if file_article is not None else None,

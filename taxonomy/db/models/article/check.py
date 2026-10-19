@@ -16,8 +16,9 @@ from taxonomy.db.constants import ArticleKind
 from taxonomy.db.models.base import get_static_callbacks
 
 from .add_data import add_data_for_new_file
-from .article import Article
+from .article import Article, ArticleTag
 from .name_parser import get_name_parser
+from .pdf import PDFSource
 from .set_path import determine_path, get_folder_interactively
 
 CS = CommandSet("check", "Related to checking for new files")
@@ -320,7 +321,12 @@ def newcheck(*, dry_run: bool = False, downloads_folder: bool = False) -> bool:
     return True
 
 
-def add_new_file(file: LsFile, *, always_rename: bool = False) -> bool:
+def add_new_file(
+    file: LsFile,
+    *,
+    always_rename: bool = False,
+    item_file_tag: ArticleTag | None = None,
+) -> bool:
     def rename_function() -> None:
         nonlocal file
         oldname = file.name
@@ -420,6 +426,8 @@ def add_new_file(file: LsFile, *, always_rename: bool = False) -> bool:
     subprocess.check_call(
         ["mv", "-n", str(file.base_path / file.name), str(article.get_path())]
     )
+    if item_file_tag is not None:
+        article.add_tag(item_file_tag)
     add_data_for_new_file(article)
     return True
 
@@ -512,16 +520,29 @@ def check_for_existing_file(lsfile: LsFile) -> str | None:
         return None
 
 
-def burst(lsfile: LsFile, *, archive_original: bool = True) -> bool:
-    # bursts a PDF file into several files
+def burst(
+    lsfile: LsFile,
+    *,
+    archive_original: bool = True,
+    item_file: models.ItemFile | None = None,
+    virtual: bool = False,
+) -> bool:
+    if virtual and item_file is None:
+        raise ValueError("Virtual burst requires an ItemFile")
+    if item_file is not None:
+        archive_original = False
+    # Bursting an ItemFile always preserves the source.
     print(f"Bursting file {lsfile.name!r}. Opening file.")
     # Use the file's base_path, not a fixed folder, so callers can burst from
     # either the burst folder or other locations (e.g., item_file_path).
     full_path = lsfile.base_path / lsfile.name
+    PDFSource(full_path).validate()
     subprocess.check_call(["open", str(full_path)])
 
     while True:
-        line = Article.getter("name").get_one_key("File name: ", allow_empty=False)
+        line = Article.getter("name").get_one_key(
+            "Article name: " if virtual else "File name: ", allow_empty=False
+        )
         match line:
             case "q" | "quit":
                 raise uitools.EndOfInput("burst")
@@ -544,7 +565,15 @@ def burst(lsfile: LsFile, *, archive_original: bool = True) -> bool:
                 subprocess.check_call(["open", str(full_path)])
             case "" | None:
                 continue
-            case _ if line.endswith(".pdf"):
+            case _ if virtual or line.endswith(".pdf"):
+                if virtual:
+                    line = line.removesuffix(".pdf")
+                    if not line or get_name_parser(line).extension:
+                        print("Reference Article names must not have a file extension")
+                        continue
+                    if Article.has(line):
+                        print(f"Article {line!r} already exists; choose another name")
+                        continue
                 if Article.has(line):
                     if not getinput.yes_no(
                         "A file with this name already exists. Do you want to continue"
@@ -554,13 +583,38 @@ def burst(lsfile: LsFile, *, archive_original: bool = True) -> bool:
                 page_range = getinput.get_line(
                     prompt="Page range: ",
                     validate=lambda page_range: bool(
-                        re.match(r"^\d+-\d+$", page_range)
+                        re.fullmatch(r"\d+-\d+", page_range)
                     ),
                     history_key=str(full_path),
                 )
                 if not page_range:
                     continue
-                start, end = page_range.split("-")
+                start, end = map(int, page_range.split("-"))
+                try:
+                    PDFSource(full_path, start, end).validate()
+                except ValueError as exc:
+                    print(exc)
+                    continue
+                tag = (
+                    ArticleTag.ItemFile(item_file, start, end)
+                    if item_file is not None
+                    else None
+                )
+                if virtual:
+                    assert item_file is not None and tag is not None
+                    article = Article.create_nofile_static(
+                        line,
+                        kind=ArticleKind.reference,
+                        tags=(tag,),
+                        citation_group=item_file.citation_group,
+                        type=item_file.citation_group.type,
+                        series=item_file.series,
+                        volume=item_file.volume,
+                        issue=item_file.issue,
+                    )
+                    if article is not None:
+                        add_data_for_new_file(article)
+                    continue
                 output_path = _options.new_path / line
                 subprocess.check_call(
                     [
@@ -575,7 +629,7 @@ def burst(lsfile: LsFile, *, archive_original: bool = True) -> bool:
                     ]
                 )
                 print(f"Split off file {line}")
-                add_new_file(LsFile(_options.new_path, line))
+                add_new_file(LsFile(_options.new_path, line), item_file_tag=tag)
             case _:
                 print(f"Invalid input: {line}")
 
