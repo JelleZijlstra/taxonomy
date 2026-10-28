@@ -64,6 +64,18 @@ class ItemFile(BaseModel):
         item_file_path = options.item_file_path
         return item_file_path / self.filename
 
+    def get_pdf_matching_cache_dir(self) -> Path:
+        return get_options().pdf_text_path / "item_file_matching"
+
+    def cache_pdf_text(self) -> None:
+        """Prepare reusable text and labels for Article range inference."""
+        from .article.pdf_matching import get_pdf_text_index
+
+        index = get_pdf_text_index(
+            self.get_path(), self.get_pdf_matching_cache_dir(), progress=print
+        )
+        print(f"Cached text and labels for {len(index.pages)} PDF pages")
+
     def open_url(self) -> None:
         if self.url is not None:
             subprocess.check_call(["open", self.url])
@@ -78,6 +90,7 @@ class ItemFile(BaseModel):
             "open_url": self.open_url,
             "burst": self.burst,
             "virtual_burst": self.virtual_burst,
+            "cache_pdf_text": self.cache_pdf_text,
             "articles": self.display_articles,
         }
 

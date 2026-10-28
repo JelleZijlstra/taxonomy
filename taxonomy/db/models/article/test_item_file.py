@@ -3,6 +3,7 @@
 import csv
 import shutil
 import subprocess
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,11 +12,14 @@ import pymupdf
 import pytest
 
 from taxonomy import getinput, search
+from taxonomy.apis import bhl
 from taxonomy.db.constants import ArticleKind, ArticleType
 from taxonomy.db.models import CitationGroup, ItemFile
 from taxonomy.db.models.article import Article, ArticleTag, check, lint
 from taxonomy.db.models.article import article as article_module
-from taxonomy.db.models.article.pdf import PDFSource, matching_ranges, split_pdf_text
+from taxonomy.db.models.article.pdf import PDFSource, split_pdf_text
+from taxonomy.db.models.article.pdf_matching import matching_ranges
+from taxonomy.db.models.article.test_pdf_matching import FIRST, LAST
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.lint_types import LintIssue
 
@@ -71,7 +75,7 @@ def make_pdf(path: Path, texts: list[str]) -> None:
         for text in texts:
             page = doc.new_page()
             if text:
-                page.insert_text((72, 72), text)
+                page.insert_text((72, 72), textwrap.fill(text, 65))
         doc.save(path)
 
 
@@ -251,15 +255,24 @@ def test_lint_missing_file(library: ItemFile) -> None:
 
 
 def test_inference_unique_ambiguous_and_mismatch(
-    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+    library: ItemFile,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     art = make_article(
         library, name="own.pdf", kind=ArticleKind.electronic, path="", tags=()
     )
+    library.get_path().unlink()
+    make_pdf(library.get_path(), ["Cover", FIRST, LAST, "Other paper"])
     with pymupdf.open(library.get_path()) as src, pymupdf.open() as dst:
         dst.insert_pdf(src, from_page=1, to_page=2)
         dst.save(art.get_path())
-    assert matching_ranges(art.get_path(), library.get_path()) == [(2, 3)]
+    result = matching_ranges(
+        art.get_path(),
+        library.get_path(),
+        cache_dir=library.get_pdf_matching_cache_dir(),
+    )
+    assert [(m.start_page, m.end_page) for m in result.matches] == [(2, 3)]
     # Virtual updates may inspect their persisted origin; no database is needed here.
     monkeypatch.setattr(Article, "virtual_origin", property(lambda self: art))
     monkeypatch.setattr(
@@ -273,14 +286,59 @@ def test_inference_unique_ambiguous_and_mismatch(
     assert art.get_path().exists() and art.kind is ArticleKind.electronic
     art.tags = ()  # type: ignore[assignment]
     replacement = library.get_path().with_name("replacement.pdf")
-    make_pdf(replacement, ["Article first page", "Article last page"] * 2)
+    make_pdf(replacement, [FIRST, LAST] * 2)
     replacement.replace(library.get_path())
-    assert "ambiguous" in str(list(lint.infer_item_file.linter(art, LintConfig())))
+    assert list(lint.infer_item_file.linter(art, LintConfig())) == []
+    assert "ambiguous" not in capsys.readouterr().out
+    assert list(lint.infer_item_file.linter(art, LintConfig(verbose=True))) == []
+    assert "ambiguous" in capsys.readouterr().out
     make_pdf(replacement, ["Different scan"])
     replacement.replace(library.get_path())
-    assert "could not establish" in str(
+    assert list(lint.infer_item_file.linter(art, LintConfig())) == []
+    assert "could not establish" not in capsys.readouterr().out
+    assert list(lint.infer_item_file.linter(art, LintConfig(verbose=True))) == []
+    assert "could not establish" in capsys.readouterr().out
+    assert art.tags == ()
+    library.get_path().unlink()
+    assert "Could not compare ItemFile" in str(
         list(lint.infer_item_file.linter(art, LintConfig()))
     )
+
+
+@pytest.mark.parametrize("field", ["citation_group", "volume", "series", "issue"])
+def test_inference_skips_incompatible_candidate(
+    library: ItemFile,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+) -> None:
+    value: object = "different"
+    if field == "citation_group":
+        value = CitationGroup.virtual(
+            name="Other journal", type=ArticleType.JOURNAL, tags=()
+        )
+    if field == "issue":
+        library.issue = "3"
+    art = make_article(
+        library, name="own.pdf", kind=ArticleKind.electronic, tags=(), **{field: value}
+    )
+    monkeypatch.setattr(Article, "virtual_origin", property(lambda self: art))
+    monkeypatch.setattr(
+        Article, "get_matching_item_files", lambda self: iter([library])
+    )
+    matcher = Mock(
+        side_effect=AssertionError("incompatible candidate must not read PDFs")
+    )
+    monkeypatch.setattr(lint, "matching_ranges", matcher)
+    assert list(lint.infer_item_file.linter(art, LintConfig())) == []
+    assert capsys.readouterr().out == ""
+    assert list(lint.infer_item_file.linter(art, LintConfig(verbose=True))) == []
+    assert "mismatch" in capsys.readouterr().out
+    matcher.assert_not_called()
+    assert art.tags == ()
+    # A mismatch on an explicitly linked ItemFile remains a real lint error.
+    art.tags = (ArticleTag.ItemFile(library, 2, 3),)  # type: ignore[assignment]
+    assert "mismatch" in str(list(lint.check_item_file.linter(art, LintConfig())))
 
 
 def test_blank_only_not_inferred(tmp_path: Path) -> None:
@@ -288,7 +346,7 @@ def test_blank_only_not_inferred(tmp_path: Path) -> None:
     item = tmp_path / "volume.pdf"
     make_pdf(article, [""])
     make_pdf(item, [""])
-    assert matching_ranges(article, item) == []
+    assert not matching_ranges(article, item, cache_dir=tmp_path / "cache").matches
 
 
 def test_split_pdf_text_keeps_real_blank_pages() -> None:
@@ -376,6 +434,54 @@ def test_explicit_item_matching_is_deduplicated(
         Article, "_get_url_matching_item_files", lambda self: iter([library, library])
     )
     assert list(art.get_matching_item_files()) == [library]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "https://www.biodiversitylibrary.org/page/6311074",
+            "https://www.biodiversitylibrary.org/item/29970",
+        ),
+        (
+            "https://www.biodiversitylibrary.org/part/123",
+            "https://www.biodiversitylibrary.org/item/29970",
+        ),
+        (
+            "https://www.biodiversitylibrary.org/item/29970",
+            "https://www.biodiversitylibrary.org/item/29970",
+        ),
+        (
+            "https://books.google.com/books?id=abc123&pg=PA107",
+            "https://books.google.com/books?id=abc123",
+        ),
+        (
+            "https://books.google.com/books?id=abc123",
+            "https://books.google.com/books?id=abc123",
+        ),
+    ],
+)
+def test_source_id_candidates(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch, url: str, expected: str
+) -> None:
+    art = make_article(library, url=url, tags=())
+    query = Mock()
+    query.filter.return_value = [library]
+    monkeypatch.setattr(ItemFile, "select_valid", Mock(return_value=query))
+    monkeypatch.setattr(bhl, "get_bhl_item_from_url", lambda url: 29970)
+    assert list(art.get_matching_item_files()) == [library]
+    assert query.filter.call_args.args[0].right == expected
+
+
+def test_inference_requires_source_id(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    art = make_article(library, name="own.pdf", kind=ArticleKind.electronic, tags=())
+    monkeypatch.setattr(Article, "virtual_origin", property(lambda self: art))
+    matcher = Mock(side_effect=AssertionError("no source ID; must not read PDFs"))
+    monkeypatch.setattr(lint, "matching_ranges", matcher)
+    assert list(lint.infer_item_file.linter(art, LintConfig())) == []
+    matcher.assert_not_called()
 
 
 def test_unchanged_cache_is_reused(

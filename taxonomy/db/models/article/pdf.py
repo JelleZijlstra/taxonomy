@@ -4,7 +4,6 @@ import json
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 import pymupdf
@@ -81,36 +80,3 @@ def split_pdf_text(text: str) -> list[str]:
     if pages and not pages[-1].strip():
         pages.pop()
     return pages
-
-
-@lru_cache(maxsize=32)
-def _page_fingerprints(
-    path: Path, size: int, mtime_ns: int, ctime_ns: int
-) -> tuple[tuple[int, int, bytes, bool], ...]:
-    """Match rendered pages, independent of PDF object numbering/compression."""
-    with pymupdf.open(path) as doc:
-        if not doc.is_pdf or doc.needs_pass:
-            raise ValueError(f"Not a readable PDF: {path}")
-        fingerprints = []
-        for page in doc:
-            pix = page.get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
-            fingerprints.append((pix.width, pix.height, pix.digest, pix.is_unicolor))
-        return tuple(fingerprints)
-
-
-def page_fingerprints(path: Path) -> tuple[tuple[int, int, bytes, bool], ...]:
-    stat = path.stat()
-    return _page_fingerprints(path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-
-
-def matching_ranges(article: Path, item: Path) -> list[tuple[int, int]]:
-    """Return exact contiguous visual matches; never infer from blank pages alone."""
-    needle = page_fingerprints(article)
-    if not needle or all(page[3] for page in needle):
-        return []
-    haystack = page_fingerprints(item)
-    return [
-        (start + 1, start + len(needle))
-        for start in range(len(haystack) - len(needle) + 1)
-        if haystack[start : start + len(needle)] == needle
-    ]

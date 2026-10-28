@@ -67,7 +67,8 @@ from . import date_bounds, jstor_db
 from .article import Article, ArticleComment, ArticleTag, PresenceStatus
 from .lsid import extract_safe_publication_lsid
 from .name_parser import get_name_parser
-from .pdf import PDFSource, matching_ranges
+from .pdf import PDFSource
+from .pdf_matching import matching_ranges
 from .publication_date import PublicationDateEvidence, extract_publication_date_evidence
 
 
@@ -1122,29 +1123,56 @@ def infer_item_file(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     source_art = art.virtual_origin if art.is_virtual else art
     assert isinstance(source_art, Article)
     candidates = list(art.get_matching_item_files())
-    matches: list[ArticleTag] = []
+    matches: list[tuple[ArticleTag, str]] = []
+    diagnostics = []
     failed = False
     for item in candidates:
         errors = list(_item_file_metadata_errors(art, item))
         if errors:
-            yield from errors
+            diagnostics.extend(errors)
             continue
         try:
-            ranges = matching_ranges(source_art.get_path(), item.get_path())
+            ranges = matching_ranges(
+                source_art.get_path(),
+                item.get_path(),
+                cache_dir=item.get_pdf_matching_cache_dir(),
+                start_label=art.start_page,
+                end_label=art.end_page,
+                progress=lambda message: print(
+                    f"{{{art.name}}}: {message} [infer_item_file]", flush=True
+                ),
+            )
         except (OSError, ValueError, RuntimeError) as exc:
             yield f"Could not compare ItemFile {item}: {exc}"
             failed = True
             continue
-        matches.extend(ArticleTag.ItemFile(item, start, end) for start, end in ranges)
-    if len(matches) == 1 and not failed:
-        tag = matches[0]
-        yield add_tag_issue(
-            f"inferred ItemFile range from matching PDF pages: {tag}", art, tag
+        matches.extend(
+            (
+                ArticleTag.ItemFile(item, match.start_page, match.end_page),
+                match.evidence,
+            )
+            for match in ranges.matches
         )
-    elif len(matches) > 1:
-        yield f"ambiguous ItemFile PDF match: {len(matches)} matching ranges"
-    elif candidates and not failed:
-        yield "could not establish a unique contiguous ItemFile PDF range"
+        diagnostics.append(f"{item}: {ranges.diagnostic}")
+    if len(matches) == 1 and not failed:
+        tag, evidence = matches[0]
+        yield add_tag_issue(
+            f"inferred ItemFile range from shared source ID: {tag} ({evidence})",
+            art,
+            tag,
+        )
+    elif cfg.verbose:
+        # Failure to infer an optional link is not a database error. Keep these
+        # details available for investigation without creating manual lint work.
+        if len(matches) > 1:
+            print(
+                f"{art}: ambiguous ItemFile PDF match: {len(matches)} matching ranges"
+            )
+        elif candidates and not failed:
+            print(
+                f"{art}: could not establish a unique contiguous ItemFile PDF range: "
+                + "; ".join(diagnostics)
+            )
 
 
 @LINT.add("item_file_consistency", requires_network=True)
