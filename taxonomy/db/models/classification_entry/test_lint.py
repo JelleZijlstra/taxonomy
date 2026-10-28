@@ -83,6 +83,56 @@ def test_candidate_search_includes_new_exact_spelling_proposal() -> None:
         assert [name for name, _ in candidates] == [base]
 
 
+@pytest.mark.parametrize("parent_rank", [Rank.family, Rank.kingdom])
+def test_candidate_search_limits_sister_genera_to_two_levels(parent_rank: Rank) -> None:
+    parent = Taxon.virtual(rank=parent_rank)
+    source_genus = Taxon.virtual(rank=Rank.genus, parent=parent)
+    direct = Taxon.virtual(rank=Rank.genus, parent=parent)
+    intermediate = Taxon.virtual(rank=Rank.informal, parent=parent)
+    grandchild = Taxon.virtual(rank=Rank.genus, parent=intermediate)
+    deeper_group = Taxon.virtual(rank=Rank.informal, parent=intermediate)
+    too_deep = Taxon.virtual(rank=Rank.genus, parent=deeper_group)
+    children = {
+        parent: [source_genus, direct, intermediate],
+        intermediate: [grandchild, deeper_group],
+        deeper_group: [too_deep],
+    }
+    direct_name = _make_name("longipes")
+    grandchild_name = _make_name("longipes")
+    deep_name = _make_name("longipes")
+    names = {
+        source_genus: [],
+        direct: [direct_name],
+        grandchild: [grandchild_name],
+        too_deep: [deep_name],
+    }
+    ce = ClassificationEntry.virtual(
+        name="Triton longipes", rank=Rank.species, mapped_name=None
+    )
+    with (
+        patch.object(Name, "select_valid", return_value=_FakeQuery()),
+        patch.object(Taxon, "select_valid", return_value=_FakeQuery()),
+        patch(
+            "taxonomy.db.models.classification_entry.lint.get_genera_with_shared_species",
+            return_value=[source_genus],
+        ),
+        patch.object(
+            Taxon,
+            "get_children",
+            autospec=True,
+            side_effect=lambda taxon: children.get(taxon, []),
+        ) as get_children,
+        patch.object(
+            Taxon, "all_names", autospec=True, side_effect=lambda taxon: names[taxon]
+        ) as all_names,
+    ):
+        candidates = list(get_species_group_mapped_names(ce, ce.name))
+    assert {name for name, _ in candidates} == {direct_name, grandchild_name}
+    assert all(metadata.is_sister_genus for _, metadata in candidates)
+    assert all(call.args[0] != deeper_group for call in get_children.call_args_list)
+    assert all(call.args[0] != too_deep for call in all_names.call_args_list)
+
+
 def _make_ce(
     *, parent: ClassificationEntry | None, auxiliary: bool
 ) -> ClassificationEntry:

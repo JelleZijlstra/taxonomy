@@ -1185,6 +1185,17 @@ def get_genera_with_shared_species(genera: Iterable[Name]) -> Iterable[Taxon]:
     return taxa
 
 
+def _get_child_and_grandchild_genera(taxon: Taxon) -> Iterable[Taxon]:
+    # A genus can be placed directly under a very broad taxon, even Animalia.
+    # Keep the fallback local rather than traversing that entire subtree.
+    for child in taxon.get_children():
+        if child.rank is Rank.genus:
+            yield child
+        for grandchild in child.get_children():
+            if grandchild.rank is Rank.genus:
+                yield grandchild
+
+
 def get_filtered_possible_mapped_names(
     ce: ClassificationEntry, *, resolve_variants: bool = True
 ) -> Iterable[Name]:
@@ -1642,11 +1653,13 @@ def get_species_group_mapped_names(
                     count += 1
                     yield nam, CandidateMetadata(is_shared_genus=True)
         if count == 0:
+            parents = {
+                genus.parent for genus in shared_genera if genus.parent is not None
+            }
             sister_genera = {
                 genus
-                for sister in shared_genera
-                if sister.parent is not None
-                for genus in sister.parent.children_of_rank(Rank.genus)
+                for parent in parents
+                for genus in _get_child_and_grandchild_genera(parent)
             }
             for genus in sister_genera:
                 if genus in shared_genera:
