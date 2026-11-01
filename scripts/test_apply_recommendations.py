@@ -2071,6 +2071,108 @@ def test_apply_cleanup_and_manual_edit_can_be_disabled(
     assert events == ["apply"]
 
 
+def test_cleanup_page_order_preserves_other_objects_and_same_page_order() -> None:
+    article = Article.virtual(name="First source")
+    other_article = Article.virtual(name="Second source")
+    pages = ["100", "10-12", "ix", "2 (footnote)", "2", "20, 3", None, "@appendix"]
+    entries = [
+        ClassificationEntry.virtual(article=article, page=page, name=f"entry {i}")
+        for i, page in enumerate(pages)
+    ]
+    other_entry = ClassificationEntry.virtual(article=other_article, page="1")
+    name = Name.virtual(original_name="Unrelated name")
+    objects = [entries[0], name, other_entry, *entries[1:]]
+
+    ordered = [
+        objects[i]
+        for i in apply_recommendations._cleanup_order(objects, range(len(objects)))
+    ]
+
+    assert ordered == [
+        entries[2],  # Roman-numbered front matter.
+        name,  # Non-CE objects keep their slots.
+        entries[3],  # Equal pages retain input order, including page details.
+        entries[4],
+        entries[5],  # Page lists use the earliest locator.
+        entries[1],  # Ranges sort by their first page, numerically.
+        entries[0],
+        entries[7],
+        entries[6],  # Missing pages come last within the Article.
+        other_entry,
+    ]
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("discover", [False, True])
+def test_cleanup_lints_and_edits_entries_in_page_order(
+    monkeypatch: pytest.MonkeyPatch, *, interactive: bool, discover: bool
+) -> None:
+    article = Article.virtual(name="Source")
+    other_article = Article.virtual(name="Other source")
+    late = ClassificationEntry.virtual(
+        article=article, page="100", name="late", rank=Rank.species
+    )
+    early = ClassificationEntry.virtual(
+        article=article, page="2", name="early", rank=Rank.species
+    )
+    middle = ClassificationEntry.virtual(
+        article=article, page="10", name="middle", rank=Rank.species
+    )
+    other = ClassificationEntry.virtual(
+        article=other_article, page="1", name="other", rank=Rank.species
+    )
+    calls: list[tuple[str, str]] = []
+    discovered: list[ClassificationEntry] = []
+
+    class Recorder:
+        event_count = 0
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            pass
+
+        @property
+        def objects(self) -> tuple[ClassificationEntry, ...]:
+            return tuple(discovered)
+
+    def lint(self: ClassificationEntry, cfg: LintConfig) -> list[str]:
+        calls.append(("automatic" if cfg.autofix else "final", self.name))
+        if discover and self is early:
+            discovered.append(middle)
+        return ["unresolved"]
+
+    monkeypatch.setattr(apply_recommendations, "AppliedObjectRecorder", Recorder)
+    monkeypatch.setattr(apply_recommendations, "_deduplicate_objects", tuple)
+    monkeypatch.setattr(ClassificationEntry, "reload", lambda _: None)
+    monkeypatch.setattr(ClassificationEntry, "general_lint", lint)
+    monkeypatch.setattr(ClassificationEntry, "display", lambda _: None)
+    monkeypatch.setattr(
+        ClassificationEntry,
+        "edit_until_clean",
+        lambda self, **kwargs: calls.append(("edit", self.name)),
+    )
+    monkeypatch.setattr(ClassificationEntry, "is_lint_clean", lambda *a, **kw: True)
+
+    result = apply_recommendations.cleanup_applied_objects(
+        apply_recommendations.ExecutionResult((late, other, early)),
+        interactive=interactive,
+    )
+
+    expected = (
+        ["early", "middle", "late", "other"] if discover else ["early", "late", "other"]
+    )
+    assert calls == [("automatic", name) for name in expected] + [
+        ("edit" if interactive else "final", name) for name in expected
+    ]
+    assert not result.failures
+    if not interactive:
+        assert [
+            cast(ClassificationEntry, obj).name for obj, _ in result.remaining
+        ] == expected
+
+
 @pytest.mark.parametrize("edit_each", [False, True])
 @pytest.mark.parametrize(
     ("has_issues", "discover_on_edit"), [(False, False), (True, False), (True, True)]

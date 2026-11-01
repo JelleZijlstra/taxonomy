@@ -5,7 +5,7 @@ import pytest
 from taxonomy.apis import issn_registry, nlmcatalog
 from taxonomy.db.constants import ArticleType
 from taxonomy.db.issn import is_valid_issn, normalize_issn
-from taxonomy.db.models.base import LintConfig
+from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.citation_group import CitationGroup, lint
 from taxonomy.db.models.citation_group import CitationGroupTag as T
 from taxonomy.db.models.lint_types import LintIssue
@@ -235,6 +235,62 @@ def test_failed_external_check_preserves_ignore(
         next(iterator)
     assert stopped.value.value == {"abbreviated_title"}
     assert cg.get_tag(T.IgnoreLint) is not None
+    assert cg.get_tag(T.AbbreviatedTitle) is None
+
+
+@pytest.mark.parametrize("label", ["abbreviated_title", "issn_metadata"])
+def test_broad_search_is_an_ignorable_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], label: str
+) -> None:
+    monkeypatch.setattr(
+        nlmcatalog,
+        "search",
+        Mock(side_effect=nlmcatalog.SearchTooBroadError('"Example"[Title]', 2000)),
+    )
+    wrapper = (
+        lint.populate_abbreviated_title
+        if label == "abbreviated_title"
+        else lint.check_issn_metadata
+    )
+    cfg = LintConfig(
+        autofix=False, available_resources=frozenset({LintResource.NETWORK})
+    )
+    cg = group("Example", T.ISSN("0022-1503"))
+    (issue,) = wrapper(cg, cfg)
+    assert issue.code == label
+    assert "2000 candidates" in issue.message
+    assert issue.fix is None
+    assert cg.get_tag(T.AbbreviatedTitle) is None
+    cg = group(
+        "Example", *cg.tags, T.IgnoreLint(label, comment="Reviewed broad search")
+    )
+    iterator = wrapper(cg, cfg)
+    with pytest.raises(StopIteration) as stopped:
+        next(iterator)
+    assert stopped.value.value == {label}
+    assert cg.get_tag(T.IgnoreLint) is not None
+    assert capsys.readouterr().err == ""
+
+
+def test_broad_second_issn_prevents_inference_from_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = nlmcatalog.CatalogRecord(
+        "1", "Example", "Ex", (("0022-1503", "Print"), ("1937-2418", "Electronic"))
+    )
+    monkeypatch.setattr(
+        nlmcatalog,
+        "search",
+        Mock(
+            side_effect=[
+                (record,),
+                nlmcatalog.SearchTooBroadError('"1937-2418"[ISSN]', 201),
+            ]
+        ),
+    )
+    cg = group("Example", T.ISSN("0022-1503"), T.ISSNOnline("1937-2418"))
+    (issue,) = lint.populate_abbreviated_title.linter(cg, LintConfig())
+    assert isinstance(issue, str) and "201 candidates" in issue
     assert cg.get_tag(T.AbbreviatedTitle) is None
 
 

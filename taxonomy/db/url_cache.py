@@ -61,6 +61,8 @@ class CacheDomain(enum.Enum):
         28  # Complete NLM candidates with primary title and ISSNs
     )
     issn_registry = 29  # Public primary title and medium record
+    pubmed_nlmcatalog_search = 30  # Validated NLM Catalog search pages
+    pubmed_nlmcatalog_fetch = 31  # Validated NLM Catalog record batches
 
 
 KeyT = TypeVar("KeyT")

@@ -569,6 +569,38 @@ def _object_label(model: type[BaseModel], obj: Any) -> str:
     return str(getattr(obj, model.label_field))
 
 
+class _PlanReferences(dict[str, BaseModel]):
+    """Local refs plus the exact persisted-label transitions guarded by this plan."""
+
+    def __init__(
+        self,
+        initial: Mapping[str, BaseModel],
+        rows: Sequence[Recommendation],
+        registry: Mapping[str, type[BaseModel]],
+    ) -> None:
+        super().__init__(initial)
+        self.label_changes: dict[tuple[str, int], set[tuple[str, str]]] = {}
+        for row in rows:
+            model = registry.get(row.object.model)
+            if (
+                model is None
+                or row.action != UPDATE_OBJECT
+                or row.object.object_id is None
+            ):
+                continue
+            for change in row.changes:
+                if (
+                    change["operation"] == "set"
+                    and change["field"] == model.label_field
+                    and change["old_value"] == row.object.label
+                    and isinstance(change["new_value"], str)
+                    and change["new_value"]
+                ):
+                    self.label_changes.setdefault(
+                        (row.object.model, row.object.object_id), set()
+                    ).add((row.object.label, change["new_value"]))
+
+
 def _decode_reference(
     data: Any,
     expected_model: type[BaseModel],
@@ -626,7 +658,17 @@ def _decode_reference(
         assert object_id is not None
         obj = _get_object(expected_model, object_id)
     actual_label = _object_label(expected_model, obj)
-    if label is not None and actual_label != label:
+    allowed_labels = {label}
+    if object_id is not None and isinstance(references, _PlanReferences):
+        # On a retry the referenced object may already have its final label.
+        # Accept only a single exact guarded transition for this model and ID;
+        # the companion row still undergoes all normal old/new-value checks.
+        transitions = references.label_changes.get((expected_model.__name__, object_id))
+        if transitions and len(transitions) == 1:
+            old_label, new_label = next(iter(transitions))
+            if label in (old_label, new_label):
+                allowed_labels.update((old_label, new_label))
+    if label is not None and actual_label not in allowed_labels:
         identity = f"ref {ref!r}" if ref is not None else str(object_id)
         raise RecommendationError(
             f"{context}: {expected_model.__name__} {identity} changed from "
@@ -770,7 +812,10 @@ def _decode_tag(
 ) -> adt.ADT:
     if isinstance(data, dict):
         return _decode_structured_adt(
-            field.adt_type, data, context=context, references=references or {}
+            field.adt_type,
+            data,
+            context=context,
+            references=references if references is not None else {},
         )
     try:
         return field.adt_type.unserialize(data)
@@ -1318,7 +1363,7 @@ def build_plan(
     errors: list[str] = []
     seen: set[tuple[str, str, str | None, str]] = set()
     planned_values: dict[tuple[str, str, str], Any] = {}
-    references: dict[str, BaseModel] = dict(initial_references or {})
+    references = _PlanReferences(initial_references or {}, original_rows, registry)
     planned_creates: list[tuple[Recommendation, BaseModel]] = []
     object_identities: dict[int, str] = {}
     unique_constraints: dict[type[BaseModel], tuple[tuple[str, ...], ...]] = {}

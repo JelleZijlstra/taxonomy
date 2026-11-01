@@ -2186,3 +2186,117 @@ def test_manual_review_retries_with_guarded_companion_rename(name: str) -> None:
         )
         assert plan.actions[0].object is location
         assert plan.actions[1].already_applied is (name == "Renamed Borchers Fauna")
+
+
+@pytest.mark.parametrize("parent_label", ["Old parent", "New parent"])
+@pytest.mark.parametrize("reference_label", ["Old parent", "New parent"])
+@pytest.mark.parametrize("rename_first", [False, True])
+def test_foreign_key_retries_with_guarded_companion_rename(
+    monkeypatch: pytest.MonkeyPatch,
+    parent_label: str,
+    reference_label: str,
+    *,
+    rename_first: bool,
+) -> None:
+    parent = _make_location(name=parent_label)
+    child = _make_location(name="Child")
+    child.parent = parent
+    rename = _common(recommendations.UPDATE_OBJECT, "unused")
+    rename.pop("field")
+    rename.update(
+        schema_version=2,
+        object={"model": "Location", "id": 1, "label": "Old parent"},
+        changes=[
+            {
+                "operation": "set",
+                "field": "name",
+                "old_value": "Old parent",
+                "new_value": "New parent",
+            }
+        ],
+    )
+    detach = _common(recommendations.SET_FIELD, "parent")
+    detach.update(
+        object={"model": "Location", "id": 2, "label": "Child"},
+        old_value={"model": "Location", "id": 1, "label": reference_label},
+        new_value=None,
+    )
+    source_rows = [rename, detach] if rename_first else [detach, rename]
+    rows = [
+        recommendations.parse_recommendation(row, index)
+        for index, row in enumerate(source_rows, 1)
+    ]
+    lookup = lambda _model, object_id: {1: parent, 2: child}[object_id]
+    monkeypatch.setattr(recommendations, "_get_object", lookup)
+    plan = recommendations.build_plan(
+        rows, model_registry={"Location": Location}, get_object=lookup
+    )
+    recommendations.execute_plan(plan, apply=True)
+    assert parent.name == "New parent"
+    assert child.parent is None
+    retry = recommendations.build_plan(
+        rows, model_registry={"Location": Location}, get_object=lookup
+    )
+    assert all(action.already_applied for action in retry.actions)
+
+
+@pytest.mark.parametrize(
+    (
+        "parent_label",
+        "reference_label",
+        "companion_id",
+        "companion_old",
+        "companion_field",
+    ),
+    [
+        ("Unrelated drift", "Old parent", 1, "Old parent", "name"),
+        ("New parent", "Unrelated snapshot", 1, "Old parent", "name"),
+        ("New parent", "Old parent", 3, "Old parent", "name"),
+        ("New parent", "Old parent", 1, "Wrong old guard", "name"),
+        ("New parent", "Old parent", 1, "Old parent", "latitude"),
+    ],
+)
+def test_foreign_key_companion_rename_rejects_unguarded_labels(
+    monkeypatch: pytest.MonkeyPatch,
+    parent_label: str,
+    reference_label: str,
+    companion_id: int,
+    companion_old: str,
+    companion_field: str,
+) -> None:
+    parent = _make_location(name=parent_label)
+    other = _make_location(name="Old parent")
+    child = _make_location(name="Child")
+    child.parent = parent
+    rename = _common(recommendations.UPDATE_OBJECT, "unused")
+    rename.pop("field")
+    rename.update(
+        schema_version=2,
+        object={"model": "Location", "id": companion_id, "label": "Old parent"},
+        changes=[
+            {
+                "operation": "set",
+                "field": companion_field,
+                "old_value": companion_old,
+                "new_value": "New parent",
+            }
+        ],
+    )
+    detach = _common(recommendations.SET_FIELD, "parent")
+    detach.update(
+        object={"model": "Location", "id": 2, "label": "Child"},
+        old_value={"model": "Location", "id": 1, "label": reference_label},
+        new_value=None,
+    )
+    rows = [
+        recommendations.parse_recommendation(row, index)
+        for index, row in enumerate([detach, rename], 1)
+    ]
+    lookup = lambda _model, object_id: {1: parent, 2: child, 3: other}[object_id]
+    monkeypatch.setattr(recommendations, "_get_object", lookup)
+    with pytest.raises(recommendations.RecommendationError, match="changed from"):
+        recommendations.build_plan(
+            rows, model_registry={"Location": Location}, get_object=lookup
+        )
+    assert child.parent is parent
+    assert parent.name == parent_label

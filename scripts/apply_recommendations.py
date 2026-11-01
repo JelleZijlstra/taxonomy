@@ -13,7 +13,8 @@ post-apply cleanup and manual-review editing by default. Cleanup first runs
 noninteractive lint with autofixes across affected objects and mapped Names until
 no fixes are applied (up to 10 passes), retrying only objects with applied
 fixes or new save events. Lint caches are retained between passes. It then interactively
-resolves the objects with remaining issues;
+resolves the objects with remaining issues. In both phases, CEs are grouped by Article
+and ordered by page, preserving input order on the same page;
 use ``--no-edit-applied`` or ``--no-edit-manual`` to skip either phase. Use
 ``--edit-each`` to call ``edit()`` on every affected object during post-apply
 cleanup, after its automatic formatting and lint cleanup. Use
@@ -48,7 +49,7 @@ import sys
 import time
 import traceback
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -75,6 +76,7 @@ from taxonomy.db.models import (
 )
 from taxonomy.db.models.base import BaseModel, LintConfig
 from taxonomy.db.models.lint_types import LintIssue, LintResult
+from taxonomy.db.models.name.page import Page, parse_page_text
 
 MAX_POST_APPLY_LINT_PASSES = 10
 
@@ -340,6 +342,31 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
     return not cleanup_applied_objects(result, edit_each=edit_each).failures
 
 
+def _cleanup_order(objects: Sequence[BaseModel], indices: Iterable[int]) -> list[int]:
+    """Order CE slots by source and page, leaving other models in place."""
+    order = list(indices)
+    articles: dict[tuple[type[BaseModel], object], int] = {}
+    keys: dict[int, tuple[int, tuple[object, ...]]] = {}
+    # Use the full discovery order so article order is stable across retry passes.
+    for obj in objects:
+        if isinstance(obj, ClassificationEntry):
+            articles.setdefault(_persistent_identity(obj.article), len(articles))
+    for i in order:
+        obj = objects[i]
+        if isinstance(obj, ClassificationEntry):
+            pages = [
+                Page(page.text.split("-", 1)[0]) if page.is_range() else page
+                for page in parse_page_text(obj.page)
+                if page.text
+            ]
+            keys[i] = (
+                articles[_persistent_identity(obj.article)],
+                min((page.sort_key() for page in pages), default=(4,)),
+            )
+    entries = iter(sorted(keys, key=keys.__getitem__))
+    return [next(entries) if i in keys else i for i in order]
+
+
 def cleanup_applied_objects(
     result: ExecutionResult,
     *,
@@ -383,18 +410,19 @@ def cleanup_applied_objects(
                 fixes: list[LintIssue] = []
                 new_start = len(objects)
                 next_retry: set[int] = set()
-                index = batch_start
-                while index < len(objects):
-                    obj = objects[index]
-                    current_index = index
-                    index += 1
+                order = _cleanup_order(objects, range(batch_start, len(objects)))
+                position = 0
+                while position < len(order):
+                    current_index = order[position]
+                    obj = objects[current_index]
+                    position += 1
                     if current_index in failed or (
                         current_index not in retry and current_index < new_start
                     ):
                         continue
                     label = getattr(obj, type(obj).label_field, None)
                     print(
-                        f"POST_APPLY_CLEANUP {index}/{len(objects)} pass={pass_index + 1} object={type(obj).__name__}:{obj.id} label={label!r}"
+                        f"POST_APPLY_CLEANUP {batch_start + position}/{len(objects)} pass={pass_index + 1} object={type(obj).__name__}:{obj.id} label={label!r}"
                     )
                     try:
                         obj.reload()
@@ -426,6 +454,15 @@ def cleanup_applied_objects(
                         failures.append(f"{type(obj).__name__}:{obj.id}: {exc}")
                         failed.add(current_index)
                     collect_discovered()
+                    known_count = batch_start + len(order)
+                    if len(objects) > known_count:
+                        order.extend(range(known_count, len(objects)))
+                        if any(
+                            isinstance(obj, ClassificationEntry)
+                            for obj in objects[known_count:]
+                        ):
+                            order[position:] = _cleanup_order(objects, order[position:])
+                index = len(objects)
                 # Events include legacy fixes that don't use fix_callback.
                 fixes_applied += len(fixes)
                 if final_check or (not fixes and recorder.event_count == event_count):
@@ -437,9 +474,9 @@ def cleanup_applied_objects(
                 }
 
             pending = [
-                (objects[i], messages)
-                for i, messages in sorted(latest_messages.items())
-                if i not in failed and (messages or edit_each)
+                (objects[i], latest_messages[i])
+                for i in _cleanup_order(objects, latest_messages)
+                if i not in failed and (latest_messages[i] or edit_each)
             ]
             print(
                 f"POST_APPLY_CLEANUP objects_with_issues={sum(bool(messages) for _, messages in pending)}"
@@ -484,7 +521,8 @@ def cleanup_applied_objects(
             fix_callback=None,
         )
         with BaseModel.clirm.readonly():
-            for obj in objects:
+            for i in _cleanup_order(objects, range(len(objects))):
+                obj = objects[i]
                 try:
                     obj.reload()
                     final_messages = tuple(obj.general_lint(final_cfg))

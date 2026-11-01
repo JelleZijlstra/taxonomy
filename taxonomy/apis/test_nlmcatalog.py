@@ -58,12 +58,23 @@ def test_invalid_responses_fail_closed(xml: str) -> None:
 
 
 @pytest.fixture
-def requests(monkeypatch: pytest.MonkeyPatch) -> tuple[Mock, Mock, Mock]:
-    read_cache = Mock(return_value=None)
-    write_cache = Mock()
+def rate_wait(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    wait = Mock()
+    monkeypatch.setattr(nlmcatalog._RATE_LIMITER, "wait", wait)
+    return wait
+
+
+@pytest.fixture
+def requests(
+    monkeypatch: pytest.MonkeyPatch, rate_wait: Mock
+) -> tuple[Mock, Mock, Mock]:
+    cache: dict[tuple[url_cache.CacheDomain, str], str] = {}
+    read_cache = Mock(side_effect=lambda domain, key: cache.get((domain, key)))
+    write_cache = Mock(
+        side_effect=lambda domain, key, value: cache.__setitem__((domain, key), value)
+    )
     monkeypatch.setattr(url_cache, "get_cached_value", read_cache)
     monkeypatch.setattr(url_cache, "set_cached_value", write_cache)
-    monkeypatch.setattr(nlmcatalog._RATE_LIMITER, "wait", Mock())
     search = Mock()
     search.json.return_value = {"esearchresult": {"count": "1", "idlist": ["375373"]}}
     get = Mock(side_effect=[search, Mock(text=XML)])
@@ -76,7 +87,7 @@ def test_transport_retains_identity_and_uses_new_cache(
 ) -> None:
     get, read_cache, write_cache = requests
     assert nlmcatalog.search(issn="0022-1503")[0].abbreviation == "J Hered"
-    read_cache.assert_called_once_with(
+    read_cache.assert_any_call(
         url_cache.CacheDomain.pubmed_nlmcatalog_records, '"0022-1503"[ISSN]'
     )
     assert get.call_args_list[1].kwargs["params"]["id"] == "375373"
@@ -111,7 +122,10 @@ def test_partial_fetch_is_not_cached(requests: tuple[Mock, Mock, Mock]) -> None:
     get.side_effect = [response, Mock(text=XML)]
     with pytest.raises(ValueError, match="Incomplete NLM Catalog records"):
         nlmcatalog.search(title="Example")
-    write_cache.assert_not_called()
+    # The successful search survives even though the record fetch failed.
+    assert [call.args[0] for call in write_cache.call_args_list] == [
+        url_cache.CacheDomain.pubmed_nlmcatalog_search
+    ]
 
 
 def test_fetches_every_candidate(requests: tuple[Mock, Mock, Mock]) -> None:
@@ -135,3 +149,154 @@ def test_network_failure_is_not_cached(requests: tuple[Mock, Mock, Mock]) -> Non
     with pytest.raises(httpx.ConnectError):
         nlmcatalog.search(title="Example")
     write_cache.assert_not_called()
+
+
+def search_response(count: int, start: int = 0) -> Mock:
+    response = Mock()
+    response.json.return_value = {
+        "esearchresult": {
+            "count": str(count),
+            "retstart": str(start),
+            "idlist": [str(i) for i in range(start + 1, min(start + 20, count) + 1)],
+        }
+    }
+    return response
+
+
+def records_response(start: int, stop: int) -> Mock:
+    return Mock(
+        text="<NLMCatalogRecordSet>"
+        + "".join(RECORD.replace("0375373", str(i)) for i in range(start, stop))
+        + "</NLMCatalogRecordSet>"
+    )
+
+
+@pytest.mark.parametrize("cached_xml", [XML, "<NLMCatalogRecordSet/>"])
+def test_existing_complete_cache_bypasses_requests_and_sleep(
+    requests: tuple[Mock, Mock, Mock], cached_xml: str, rate_wait: Mock
+) -> None:
+    get, read, write = requests
+    write(
+        url_cache.CacheDomain.pubmed_nlmcatalog_records, '"Example"[Title]', cached_xml
+    )
+    write.reset_mock()
+    assert nlmcatalog.search(title="Example") == nlmcatalog.parse_records(cached_xml)
+    read.assert_called_once_with(
+        url_cache.CacheDomain.pubmed_nlmcatalog_records, '"Example"[Title]'
+    )
+    get.assert_not_called()
+    write.assert_not_called()
+    rate_wait.assert_not_called()
+
+
+def test_paginates_and_reuses_complete_result(
+    requests: tuple[Mock, Mock, Mock], rate_wait: Mock
+) -> None:
+    get, _, write = requests
+    get.side_effect = [
+        search_response(33),
+        search_response(33, 20),
+        records_response(1, 21),
+        records_response(21, 34),
+    ]
+    records = nlmcatalog.search(title="Example")
+    assert [record.nlm_id for record in records] == [str(i) for i in range(1, 34)]
+    assert [call.kwargs["params"]["retstart"] for call in get.call_args_list[:2]] == [
+        0,
+        20,
+    ]
+    assert get.call_count == 4
+    assert rate_wait.call_count == 4
+    assert write.call_args.args[:2] == (
+        url_cache.CacheDomain.pubmed_nlmcatalog_records,
+        '"Example"[Title]',
+    )
+    assert nlmcatalog.search(title="Example") == records
+    assert get.call_count == 4
+    assert rate_wait.call_count == 4
+
+
+def test_retry_reuses_search_pages_and_successful_record_batches(
+    requests: tuple[Mock, Mock, Mock],
+) -> None:
+    get, _, write = requests
+    limited = httpx.Response(429, request=httpx.Request("GET", "https://example.com"))
+    get.side_effect = [
+        search_response(33),
+        search_response(33, 20),
+        records_response(1, 21),
+        limited,
+        records_response(21, 34),
+    ]
+    with pytest.raises(httpx.HTTPStatusError):
+        nlmcatalog.search(title="Example")
+    assert [call.args[0] for call in write.call_args_list] == [
+        url_cache.CacheDomain.pubmed_nlmcatalog_search,
+        url_cache.CacheDomain.pubmed_nlmcatalog_search,
+        url_cache.CacheDomain.pubmed_nlmcatalog_fetch,
+    ]
+    assert len(nlmcatalog.search(title="Example")) == 33
+    assert get.call_count == 5
+    assert get.call_args.kwargs["params"]["id"] == ",".join(
+        str(i) for i in range(21, 34)
+    )
+
+
+def test_broad_search_is_cached_without_fetching_or_inference(
+    requests: tuple[Mock, Mock, Mock], rate_wait: Mock
+) -> None:
+    get, _, write = requests
+    get.side_effect = [search_response(2000)]
+    for _ in range(2):
+        with pytest.raises(nlmcatalog.SearchTooBroadError, match="2000 candidates"):
+            nlmcatalog.search(title="Example")
+    assert get.call_count == 1
+    assert rate_wait.call_count == 1
+    assert [call.args[0] for call in write.call_args_list] == [
+        url_cache.CacheDomain.pubmed_nlmcatalog_search
+    ]
+
+
+@pytest.mark.parametrize(
+    "problem", ["changed_count", "overlap", "short_page", "wrong_offset"]
+)
+def test_inconsistent_pagination_never_produces_complete_result(
+    requests: tuple[Mock, Mock, Mock], problem: str
+) -> None:
+    get, _, write = requests
+    second = search_response(33, 20)
+    result = second.json.return_value["esearchresult"]
+    if problem == "changed_count":
+        second = search_response(34, 20)
+    elif problem == "overlap":
+        result["idlist"][0] = "1"
+    elif problem == "short_page":
+        result["idlist"].pop()
+    else:
+        result["retstart"] = "0"
+    get.side_effect = [search_response(33), second]
+    with pytest.raises(ValueError, match="NLM Catalog"):
+        nlmcatalog.search(title="Example")
+    assert get.call_count == 2
+    assert all(
+        call.args[0] is url_cache.CacheDomain.pubmed_nlmcatalog_search
+        for call in write.call_args_list
+    )
+
+
+def test_duplicate_records_across_batches_are_rejected(
+    requests: tuple[Mock, Mock, Mock],
+) -> None:
+    get, _, write = requests
+    get.side_effect = [
+        search_response(21),
+        search_response(21, 20),
+        records_response(1, 21),
+        records_response(1, 2),
+    ]
+    with pytest.raises(ValueError, match="Incomplete NLM Catalog records"):
+        nlmcatalog.search(title="Example")
+    assert all(
+        call.args[0] is not url_cache.CacheDomain.pubmed_nlmcatalog_records
+        for call in write.call_args_list
+    )

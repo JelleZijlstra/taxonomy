@@ -201,13 +201,27 @@ with evidence for the match. Preserve the source authority rather than rewriting
 satisfy inference. Identical spelling alone does not establish identity when
 attribution, date, or nomenclatural history differs.
 
+Prefer retaining a supported `mapped_name` and letting the specific lints expose
+remaining discrepancies. Do not clear the mapping or suppress mapping inference merely
+to avoid a date, spelling, authority, or availability finding. In particular, an
+incorrect subsequent spelling recorded from a later source can still be the right
+mapping for an earlier CE: retain the mapping and let Name lint redate it to the earlier
+usage, or propose a source-backed correction if automatic cleanup cannot do so.
+
+A misidentification or disagreement over species boundaries does not by itself make a
+mapping unsuitable. Preserve the source's identification and normally retain the
+corresponding Name; suppress a candidate when it represents a genuinely unrelated name
+or taxon, not merely a different circumscription of the species. Keep unresolved
+discrepancies visible through the relevant lints and explain them in the review rather
+than replacing them with blanket mapping exemptions.
+
 When adding entries from synonymies, sometimes the source will cite later usages of a
 name. It is fine to map those to an earlier usage of the same nominal name in the same
 combination. Prefer a `ReferencedUsage` tag when the cited usage already has a CE;
 otherwise add an explained `IgnoreLint("needs_referenced_usage")` when necessary.
-Preserve the printed citation and date in either case. Do not collapse homonyms,
-misidentifications, or distinct label attributions merely because the combinations
-match.
+Preserve the printed citation and date in either case. Keep distinct cited usages and
+identifications separate as CEs even when they map to the same Name. Do not conflate
+unrelated homonyms or distinct nominal names merely because the combinations match.
 
 When adding an informal taxon (e.g., a vernacular-language group, or a name of the form
 `Genus sp.`), add the `Informal` tag to indicate that no mapped name is necessary.

@@ -314,13 +314,17 @@ def populate_abbreviated_title(
     if any(not is_valid_issn(issn) for issn in issns):
         return  # check_tags diagnoses these; do not infer from invalid identity data.
     records: dict[str, nlmcatalog.CatalogRecord] = {}
-    if issns:
-        for issn in sorted(issns):
-            for record in nlmcatalog.search(issn=issn):
+    try:
+        if issns:
+            for issn in sorted(issns):
+                for record in nlmcatalog.search(issn=issn):
+                    records[record.nlm_id] = record
+        elif cg.name.strip():
+            for record in nlmcatalog.search(title=cg.name):
                 records[record.nlm_id] = record
-    elif cg.name.strip():
-        for record in nlmcatalog.search(title=cg.name):
-            records[record.nlm_id] = record
+    except nlmcatalog.SearchTooBroadError as exc:
+        yield str(exc)
+        return
     matches = [
         record
         for record in records.values()
@@ -354,11 +358,15 @@ def check_issn_metadata(cg: CitationGroup, cfg: LintConfig) -> Iterable[str]:
         if not is_valid_issn(tag.text):
             continue
         # Ignore hits through ISSNLinking, NCBIIssnAlias or related titles.
-        records = [
-            record
-            for record in nlmcatalog.search(issn=tag.text)
-            if any(value == tag.text for value, _medium in record.issns)
-        ]
+        try:
+            records = [
+                record
+                for record in nlmcatalog.search(issn=tag.text)
+                if any(value == tag.text for value, _medium in record.issns)
+            ]
+        except nlmcatalog.SearchTooBroadError as exc:
+            yield str(exc)
+            continue
         if not records:
             continue  # Lack of NLM coverage is not an error.
         matching = [

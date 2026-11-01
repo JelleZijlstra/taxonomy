@@ -290,6 +290,7 @@ class NomenclatureStatus(enum.IntEnum):
             NomenclatureStatus.unpublished_electronic,
             NomenclatureStatus.unpublished_supplement,
             NomenclatureStatus.unpublished_pending,
+            NomenclatureStatus.not_explicitly_new,
         }
 
     def requires_original_parent(self) -> bool:
