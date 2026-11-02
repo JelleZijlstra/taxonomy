@@ -23,7 +23,7 @@ from taxonomy.db.models.article import Article
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.classification_entry.ce import DETAIL_METADATA_FIELDS
 from taxonomy.db.models.collection import MULTIPLE_COLLECTION
-from taxonomy.db.models.lint import field_issue
+from taxonomy.db.models.lint import add_tag_issue, field_issue
 from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.name.name import (
     CONFLICTING_TYPE_DATA_FIELDS,
@@ -1448,3 +1448,22 @@ def check_duplicate_details(obj: Name, cfg: LintConfig) -> Iterable[LintResult]:
 )
 def infer_detail_pages_from_text(obj: Name, cfg: LintConfig) -> Iterable[LintResult]:
     yield from detail_lint.infer_detail_pages_from_text(obj, cfg)
+
+
+@LINT.add("infer_named_after")
+def infer_named_after(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
+    if (not nam.has_type_tag(TypeTag.NoEtymology)) or nam.has_type_tag(
+        TypeTag.NamedAfter
+    ):
+        return
+    tag = nam.get_type_tag(TypeTag.CollectedBy)
+    if tag is None:
+        return
+    family_name = tag.person.family_name.lower()
+    candidates = {family_name + "i", family_name + "ii", family_name + "ae"}
+
+    if nam.root_name in candidates:
+        message = f"likely named after {tag.person}"
+        yield add_tag_issue(
+            message, nam, TypeTag.NamedAfter(person=tag.person), field="type_tags"
+        )
