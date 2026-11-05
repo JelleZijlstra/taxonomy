@@ -1,10 +1,11 @@
 ---
 name: ingest-classification
 description: >-
-  Transcribe a taxonomic classification and source-backed occurrences into native,
-  reviewable recommendation JSONL. Use for ClassificationEntry ingestion, classification
-  tables or checklists, source-local hierarchy validation, reconciliation reports,
-  occurrence extraction, and coverage assertions in the taxonomy repository.
+  Transcribe a taxonomic classification and, only when explicitly requested,
+  source-backed occurrences into native, reviewable recommendation JSONL. Use for
+  ClassificationEntry ingestion, classification tables or checklists, source-local
+  hierarchy validation, reconciliation reports, occurrence extraction, and coverage
+  assertions in the taxonomy repository.
 ---
 
 # Ingest a classification
@@ -31,6 +32,25 @@ comparative tables. Read those other sections for evidence relevant to the main
 classification; ingest their additional name usages only when the requested scope calls
 for them. State the selected scope in the coverage report.
 
+For a whole-paper Detail/type-data campaign, read the whole paper and cover all new
+names, taxon account/section headings, and associated formal synonymies, not just the
+target Names. Reuse and enrich existing CEs where appropriate.
+
+Preserve printed subgenera, rank markers, ligatures, and mixed capitalization in
+`CE.name`: `Blarina (Cryptotis) squamipes`, `Perameles macroura var. torosus`,
+`Lepus Washingtonii`, and names containing `æ` or `œ`. Recording the rank separately
+does not justify deleting `var.` from the name. Entirely capitalized headings may be
+normalized (`RODENTIA` → `Rodentia`). Expand unambiguous abbreviated generic names
+(`L. europaeus` → `Lepus europaeus`), retaining the printed form in the source snapshot.
+Keep corrected-name handling separate from this transcription.
+
+Ingest occurrences only when the user explicitly requests occurrence ingestion. A
+request for a full classification ingestion does not include `OccurrenceRecord`
+creation. Historical identifications may have changed, making occurrence reconciliation
+more work than the records justify. Continue extracting source-backed type-locality and
+specimen evidence for CEs and Names within scope; that evidence does not require
+separate occurrence records.
+
 Each ClassificationEntry must have:
 
 - one source name and Rank;
@@ -41,13 +61,16 @@ Each ClassificationEntry must have:
 - source-page evidence.
 
 Within one Article, combine repeated usages of the same name and treatment into one CE,
-preserving their locators and source snapshots. Page lists and ranges are allowed when
-supported, but generally prefer using a single page pointing to the main place where the
-name is discussed. Keep different synonym citations, attributions, qualified
-identifications, and publication installments separate. When supplementary usages are in
-scope, combine matching text, legend, and table usages instead of creating redundant
-CEs. Use the parser in `taxonomy/db/models/name/page.py` for Roman numerals, plates, and
-raw locators.
+preserving their locators and source snapshots. Prefer the principal account; an
+abbreviation, question mark, or parenthetical variation alone does not require another
+CE. Retain a separate entry when it records a genuine spelling, distinct cited usage, or
+materially different identification. Page lists and ranges are allowed when supported,
+but generally prefer using a single page pointing to the main place where the name is
+discussed. Keep different synonym citations, attributions, qualified identifications,
+and publication installments separate. When supplementary usages are in scope, combine
+matching text, legend, and table usages instead of creating redundant CEs. Use the
+parser in `taxonomy/db/models/name/page.py` for Roman numerals, plates, and raw
+locators.
 
 Supply verified `PageLink` tags for each retained locator when a page URL is available,
 including legends and foldouts within scope. Preserve each quotation's own `page` and,
@@ -61,6 +84,11 @@ copies them to Name `LocationDetail` and `SpecimenDetail` tags. In the builder, 
 corresponding arguments are deliberately named `type_locality_quote`,
 `type_specimen_data_quote`, and `etymology_detail_quote`. Put paraphrase or inference in
 recommendation evidence, structured data, or a non-Detail comment instead.
+
+When extracting or correcting Detail/type evidence, read the shared
+[Name evidence rules](../generate-recommendations/references/models/name.md#detail-and-type-evidence)
+for quotation selection, tag semantics, source discrepancies, and companion repairs to
+already-transferred Name tags.
 
 For each original nomenclatural act, inspect the whole account, distribution section,
 and relevant legends before completing its source data. Transcribe locality, material,
@@ -77,14 +105,18 @@ them to the Name with the CE Article as `source`, and transfers matching Name ab
 tags back to the CE.
 
 Give the full main classification within the selected scope, including higher taxa used
-in headers. If a species is given, create an entry for the genus even if there is no
-explicit header, and if a subspecies is given, create an entry for the species too.
-These parents are implicit in the source combination; do not import a modern higher
-classification.
+in headers. For an accepted species, create an entry for the genus even if there is no
+explicit header, and for an accepted subspecies, create an entry for the species too.
+These parents are implicit in the accepted source combination; do not import a modern
+higher classification. Names appearing only in synonymies take the appropriate synonym
+rank and belong beneath the source's accepted account. Do not create an accepted genus
+or species parent solely from a historical synonym's combination.
 
 Use `normalized_name` concepts only for abbreviations or nonstandard presentation, not
 to correct spelling, modernize a combination, or choose synonymy. Database
-reconciliation belongs in `mapped_name`, not the source snapshot.
+reconciliation belongs in `mapped_name`, not the source snapshot. Let corrected-name
+inference remove rank markers and normalize ligatures/casing for matching; use a
+`NormalizedName` tag only when needed, without replacing the printed `CE.name`.
 
 When a source uses an incidental mistaken spelling for the same treatment, use
 `AuxiliaryName` if appropriate: its parent is the principal CE of the same rank, and its
@@ -92,14 +124,14 @@ mapped Name represents the misspelling. For example, a plate's mistaken spelling
 auxiliary to the text account. Preserve the printed spelling; do not use this tag to
 collapse a distinct nominal name or a different attribution.
 
-Nested occurrences are convenient in the draft builder but lower to separate
-OccurrenceRecord `create_object` rows. Preserve verbatim locality in `locality_text`.
-Record one Voucher tag per cited specimen and use typed Collection refs. Every
-occurrence must have either a justified Location ID/ref or a LocationHint that makes the
-unresolved state explicit. Set its reconciled Taxon explicitly when the CE mapping
-supports one; do not make the applicator infer a Taxon from source layout. Use
-ObservationKind only with an observation basis and SpecimenDetail only with voucher
-evidence.
+When occurrence ingestion is explicitly requested, nested occurrences are convenient in
+the draft builder but lower to separate OccurrenceRecord `create_object` rows. Preserve
+verbatim locality in `locality_text`. Record one Voucher tag per cited specimen and use
+typed Collection refs. Every occurrence must have either a justified Location ID/ref or
+a LocationHint that makes the unresolved state explicit. Set its reconciled Taxon
+explicitly when the CE mapping supports one; do not make the applicator infer a Taxon
+from source layout. Use ObservationKind only with an observation basis and
+SpecimenDetail only with voucher evidence.
 
 ## Native row model
 
@@ -116,10 +148,11 @@ evidence.
   derive placement from their CE parents. Use explicit `create_taxon` only for an anchor
   or another Taxon graph that cannot be derived from the source classification.
 - When ingesting an older mammal paper, normally propose only new `ClassificationEntry`
-  objects (and `OccurrenceRecord` objects when applicable), not ordinary `Name` objects.
-  Once the CEs exist, classification lint maps existing Names or creates missing
-  combinations and misspellings. Use `Materialize` only on accepted CEs that need taxon
-  materialization; it is not necessary solely for a name combination or misspelling.
+  objects (and `OccurrenceRecord` objects only when occurrence ingestion was explicitly
+  requested), not ordinary `Name` objects. Once the CEs exist, classification lint maps
+  existing Names or creates missing combinations and misspellings. Use `Materialize`
+  only on accepted CEs that need taxon materialization; it is not necessary solely for a
+  name combination or misspelling.
 - If a source-root CE belongs beneath a Taxon materialized from a different Article in
   the same manifest, use `MaterializeParent` (or the builder's `materialize_parent`)
   instead of inventing a cross-Article source parent. It is a reconciliation
@@ -171,15 +204,24 @@ GeoNames, or Nominatim are allowed when useful and may populate `urlcache`; pres
 their returned provenance and never turn a fuzzy lookup into an unsupported mapping.
 
 Verify every name, Rank, page, source parent, locality, basis, tag, and quote against
-the rendered PDF, not OCR alone. In particular, search every emitted `*Detail`, CE type
-locality, and `TypeSpecimenData` back to the source page before handoff. Review
-ambiguous and unrecognized reconciliation candidates explicitly. Autofixable lint
-findings may remain for the optional post-apply cleanup; unresolved non-autofixable
-findings need correction or review. Account for every remaining finding as expected
-automatic cleanup, a demonstrated virtual-state limitation, a justified exemption, or an
-explicit unresolved decision with evidence and a next step. Verify the projected final
-objects before calling a finding a simulation artifact. A successful dry run does not by
-itself establish clean lint; report unavailable resource checks separately.
+the rendered PDF, not OCR alone, including specimen numbers, sex symbols, and dates. In
+particular, search every emitted `*Detail`, CE type locality, and `TypeSpecimenData`
+back to the source page before handoff. Review ambiguous and unrecognized reconciliation
+candidates explicitly. Autofixable lint findings may remain for the optional post-apply
+cleanup; unresolved non-autofixable findings need correction or review. Account for
+every remaining finding as expected automatic cleanup, a demonstrated virtual-state
+limitation, a justified exemption, or an explicit unresolved decision with evidence and
+a next step. Verify the projected final objects before calling a finding a simulation
+artifact. A successful dry run does not by itself establish clean lint; report
+unavailable resource checks separately.
+
+Before handoff, audit synonym ranks and parents, redundant caption/table entries,
+omitted subgenera or rank markers, altered source spellings, unjustified additional type
+quotations, misuse of `SourceDetail`, and unsupported Name relationships or homonym
+mappings. Separate database mistakes from discrepancies in the source, and state what
+remains unreviewed. For complete-proposal autofix simulation and its file-intake
+limitations, follow
+[generate-recommendations](../generate-recommendations/SKILL.md#workflow).
 
 Never run `--apply` without explicit authorization. If authorized, the generalized
 `--edit-applied` option performs formatting and `edit_until_clean()` after the entire
@@ -218,10 +260,19 @@ than replacing them with blanket mapping exemptions.
 When adding entries from synonymies, sometimes the source will cite later usages of a
 name. It is fine to map those to an earlier usage of the same nominal name in the same
 combination. Prefer a `ReferencedUsage` tag when the cited usage already has a CE;
-otherwise add an explained `IgnoreLint("needs_referenced_usage")` when necessary.
-Preserve the printed citation and date in either case. Keep distinct cited usages and
-identifications separate as CEs even when they map to the same Name. Do not conflate
-unrelated homonyms or distinct nominal names merely because the combinations match.
+distinguish the author's own identification from a citation of somebody else's
+identification. Do not create a new misidentification Name for a cited historical usage.
+Reuse the exact earlier CE, or ingest the earlier paper with the same coverage standards
+when needed and within scope; otherwise record the dependency and add an explained
+`IgnoreLint("needs_referenced_usage")` when necessary. Preserve the printed citation and
+date in either case. Keep distinct cited usages and identifications separate as CEs even
+when they map to the same Name. Do not conflate unrelated homonyms or distinct nominal
+names merely because the combinations match.
+
+Routine earlier combinations and ordinary spelling materialization belong to lint
+cleanup. Do not force uncertain relationships to satisfy lint: deliberate corrections,
+nominate-form labels such as `typicus`, and uncertain synonym identities do not by
+themselves justify `IncorrectSubsequentSpellingOf`.
 
 When adding an informal taxon (e.g., a vernacular-language group, or a name of the form
 `Genus sp.`), add the `Informal` tag to indicate that no mapped name is necessary.

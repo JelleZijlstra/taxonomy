@@ -94,6 +94,11 @@ references; avoid duplicating them in model files.
    dependencies, and current counts from prospective counts. Report the exact review,
    dry-run, and virtual-lint results. Leave application to the user.
 
+For a campaign delivered in batches, provide a unified final manifest of outstanding
+recommendations and validate the combined proposal, including cross-batch dependencies
+and duplicate actions. Refresh it against live state if earlier batches were applied;
+preserve those applied manifests unchanged and identify them in the coverage ledger.
+
 ## Evidence rules
 
 Preserve existing database comments verbatim when they already establish the evidence.

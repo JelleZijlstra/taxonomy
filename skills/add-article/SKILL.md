@@ -218,9 +218,11 @@ Cataloging and extraction are separate outcomes. It is often appropriate to add 
 interesting Article without immediately extracting data. By default, flag passages that
 bear directly on tracked database data, such as discussions of type localities, type
 specimens, repositories, type designations, or nomenclatural acts. Record the relevant
-Names, page locators, and a brief description of the follow-up. Do not run
-classification or occurrence ingestion by default; use that workflow only when
-requested.
+Names, page locators, and a brief description of the follow-up. Run classification
+ingestion only when requested. Ingest occurrences only when the user explicitly requests
+occurrence ingestion; even a full classification ingestion does not imply creating
+`OccurrenceRecord` objects. Continue extracting applicable type-locality and specimen
+evidence when completing original-citation data.
 
 When the acquisition resolves original citations, inspect every Name whose original
 nomenclatural act is actually contained in the publication, not merely the search
@@ -250,6 +252,10 @@ separate and attach source/page locators. Derive structured data from that evide
 source-specific `No*` tags only after inspecting the relevant text and plates and
 confirming that the source omits the information. Failed OCR, an unread passage, and an
 unresolved interpretation do not justify an absence tag.
+
+When extracting or correcting Detail/type evidence, follow the shared
+[Name evidence rules](../generate-recommendations/references/models/name.md#detail-and-type-evidence)
+for quotation selection, tag semantics, and repairs to already-transferred evidence.
 
 Use typed manifest-local Article references in companion Name fields and structured tags
 so the whole proposal can be reviewed together. ItemFile and Article creation must
