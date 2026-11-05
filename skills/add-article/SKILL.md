@@ -3,10 +3,11 @@ name: add-article
 description:
   Find and verify an Article file, choose its catalog filename and library folder,
   resolve bibliographic metadata, CitationGroup, and edited-volume parent dependencies,
-  and write reviewed create_article or create_item_file recommendations without changing
-  the database. Use when adding a new electronic Article, book, dissertation, book
-  chapter, or parented supplementary file to the taxonomy library, or retaining a whole
-  journal volume or issue as an ItemFile.
+  create ItemFile-backed Articles without separate PDFs, and write reviewed
+  create_article or create_item_file recommendations without changing the database. Use
+  when adding a new electronic Article, book, dissertation, book chapter, or parented
+  supplementary file to the taxonomy library, or retaining a whole journal volume or
+  issue as an ItemFile.
 ---
 
 # Add an Article
@@ -20,6 +21,7 @@ its current configured intake folder and leave application to the user.
 Use this workflow for ordinary electronic Articles backed by PDFs and parented
 supplementary Articles in their original electronic format. It supports:
 
+- ItemFile-backed Articles with a primary PDF range and optional auxiliary plate ranges;
 - DOI-driven CrossRef metadata with explicit corrections;
 - fully explicit metadata when no DOI exists;
 - existing CitationGroups;
@@ -32,11 +34,12 @@ supplementary Articles in their original electronic format. It supports:
 
 Whole journal volumes and issues use the
 [ItemFile workflow](#whole-volume-and-issue-pdfs-itemfile) below, including source
-volumes downloaded to extract individual Articles.
+volumes used to back individual Articles.
 
-The only supported Article without an electronic file is a BOOK needed as the parent of
-a staged chapter. Non-PDF files must be parented `SUPPLEMENT` Articles. Stop and explain
-the unsupported case instead of forcing an alternative version, redirect, or other work
+An Article may use a verified ItemFile page range instead of owning a separate file. The
+only supported Article without either backing is a BOOK needed as the parent of a staged
+chapter. Non-PDF files must be parented `SUPPLEMENT` Articles. Stop and explain the
+unsupported case instead of forcing an alternative version, redirect, or other work
 without an electronic copy into this action. The applicator also requires an existing
 destination folder for every file; proposing new library-folder taxonomy is a separate
 task.
@@ -74,13 +77,15 @@ substituting a similarly titled source. Do not copy a Downloads file into `new_p
 set `file.source_root` to `"downloads"` so successful application can remove the one
 intake copy that `check_new()` sees.
 
-For PDFs, open or render the first page and inspect extracted text. For supplements,
-inspect the native file and its internal title or table caption. Confirm the title,
-authors, publication, year, pagination, and DOI against the landing page. For a chapter,
-also verify the editors, parent title, publisher, publication city, parent extent,
-chapter page range, and whether separately numbered plates follow the text. A mismatch
-between the requested work, landing page, and staged file is a hard stop. Do not
-silently switch sources.
+For PDFs, open or render the first page and inspect extracted text. For ItemFile-backed
+Articles, inspect the first and last selected pages and any auxiliary plates; record
+printed page labels, BHL page IDs, and physical PDF positions separately. For
+supplements, inspect the native file and its internal title or table caption. Confirm
+the title, authors, publication, year, pagination, and DOI against the landing page. For
+a chapter, also verify the editors, parent title, publisher, publication city, parent
+extent, chapter page range, and whether separately numbered plates follow the text. A
+mismatch between the requested work, landing page, and staged file is a hard stop. Do
+not silently switch sources.
 
 Treat the publication itself as the authority for its author list. Transcribe every
 printed author's most detailed attested form, including full given names when the PDF
@@ -90,6 +95,13 @@ because the Name authority is abbreviated. Reuse a guarded existing Person only 
 checking that it represents the same person and preserves at least as much detail as the
 publication. Otherwise supply the fuller author components so application can create an
 unchecked Person; leave uncertain identities separate.
+
+Resolve `specify_authors` findings before handoff: if inspection confirms that the
+publication gives only initials and no fuller identity is verified, include
+`ArticleTag.InitialsOnly` in the Article tags and record the inspected byline in
+evidence. This is a source-backed completion, not an unresolved metadata warning. Do not
+add the tag automatically from abbreviated input or use it when the source provides full
+names that have not yet been transcribed.
 
 Transcribe the complete publication title, not a shortened search label. Apply the
 database's Markdown title convention while preserving wording: italicize scientific
@@ -115,15 +127,20 @@ Do not create or reconcile Persons during research. The action uses
 ### 4. Choose target and validate the Article name
 
 Use `create_article` for a PDF containing a single publication. For a whole journal
-volume or issue, follow the ItemFile workflow below instead of Article-specific steps
-4–7. When extracting an Article from a whole-volume download (for example from Google
-Books or BHL), retain the complete downloaded PDF and prepare an ItemFile recommendation
-for it as well, unless an appropriate ItemFile already exists.
+volume or issue, follow the ItemFile workflow below for the volume itself and these
+Article steps for its constituent publications. When extracting an Article from a
+whole-volume download (for example from Google Books or BHL), retain the complete
+downloaded PDF and prepare an ItemFile recommendation for it as well, unless an
+appropriate ItemFile already exists.
+
+For an ItemFile-backed Article, use an extensionless catalog name, omit `file`, and
+provide `article.backing` as documented in the Article recommendation reference. Do not
+extract or download a separate paper PDF by default.
 
 If a paper appeared in separate installments, preserve the publication units as separate
-PDFs and verify each printed page range. Record source-PDF page indices in evidence;
-they are not necessarily the printed page numbers. Do not infer publication months from
-issue numbers alone.
+Articles and verify each printed page range and publication date. Record source-PDF page
+indices in evidence; they are not necessarily the printed page numbers. Do not infer
+publication months from issue numbers alone.
 
 To name the Article, choose a concise but representative description of the complete
 publication under `docs/article-naming.md`. The source title is not the filename, but
@@ -134,7 +151,8 @@ temporal, or topic form for broader faunas, expedition reports, reviews, catalog
 multi-taxon papers. Record the reasoning for any non-obvious content scope in evidence.
 Electronic Article names must be printable ASCII and have an extension. Ordinary
 electronic Articles must end in lowercase `.pdf`; a `SUPPLEMENT` keeps the source format
-extension. A no-copy parent BOOK must be printable ASCII and have no extension.
+extension. An ItemFile-backed Article or no-copy parent BOOK must be printable ASCII and
+have no extension.
 
 Validate it with the catalog parser:
 
@@ -142,7 +160,7 @@ Validate it with the catalog parser:
 CLIRM_READONLY=1 /Users/jelle/py/venvs/taxonomy314/bin/python - <<'PY'
 from taxonomy.db.models.article.name_parser import get_name_parser
 
-filename = "REPLACE.pdf"  # Or an extensionless no-copy parent name.
+filename = "REPLACE.pdf"  # Or an extensionless ItemFile-backed Article or parent.
 errors = get_name_parser(filename).get_errors()
 assert not errors, errors
 PY
@@ -150,7 +168,8 @@ PY
 
 ### 5. Choose the destination folder
 
-For each staged file, select an existing folder relative to
+An ItemFile-backed Article has no destination folder or separate library file. For each
+ordinary staged Article file, select an existing folder relative to
 `config.get_options().library_path`. Follow nearby Articles rather than inventing a
 parallel hierarchy. Taxonomic placement is normally primary; use geography where that is
 how comparable regional works are organized. For broad works, identify the narrowest
@@ -195,23 +214,53 @@ new bundle workflows should use typed refs.
 
 ### 7. Review related Names and write companion recommendations
 
-When the Article was acquired to resolve one or more Names, inspect every Name whose
-original nomenclatural act is actually contained in the staged publication, not merely
-the first search target. Prepare guarded companion recommendations for the obvious
-source-backed work, including:
+Cataloging and extraction are separate outcomes. It is often appropriate to add an
+interesting Article without immediately extracting data. By default, flag passages that
+bear directly on tracked database data, such as discussions of type localities, type
+specimens, repositories, type designations, or nomenclatural acts. Record the relevant
+Names, page locators, and a brief description of the follow-up. Do not run
+classification or occurrence ingestion by default; use that workflow only when
+requested.
 
-- setting `original_citation` to the new or newly applied Article;
-- direct-quotation `TypeTag.LocationDetail` and `TypeTag.SpecimenDetail` tags when the
-  publication states the type locality or type material; and
-- other straightforward fields or tags directly established by the same pages.
+When the acquisition resolves original citations, inspect every Name whose original
+nomenclatural act is actually contained in the publication, not merely the search
+target. Prepare guarded companion recommendations setting `original_citation` and
+completing its applicable source and derived data. A later mention or redescription is
+not the original citation. Existing correct original-citation links may still need
+enrichment.
+
+Use `taxonomy/db/models/name/required_fields.py` and the Name lints as the maintained
+completion policy, rather than maintaining a separate list of requirements in this
+skill. Inspect the final proposed Name with its Article attached. This includes original
+spelling, rank, authority, date, descriptive pages and page links; applicable quoted
+Detail tags (including locality, specimen, etymology and type-species evidence); and
+source-supported derived fields and tags such as type locality, type material,
+collection, typification, `Organ`, `Age`, `Gender`, date, collector, coordinates and
+`NamedAfter`. Newly cataloged accessible original citations activate stricter
+completeness checks, including original works published before 1900. Resolve residual
+lint issues or report specific unresolved evidence; do not add lint ignores merely to
+mark extraction complete. If a source-completeness obligation escapes lint, fix or
+report the missing lint rule rather than treating a parallel prose checklist as the
+permanent enforcement mechanism.
 
 Do not infer a type designation, locality, repository, specimen identity, or wording
-that the source does not state. Detail-tag text must be a faithful quotation with only
-transparent line-break or typographic normalization. If the Article and Name changes
-cannot safely share one manifest because the Article is not yet addressable by a typed
-manifest-local reference, create and validate a named follow-up manifest immediately
-after the Article is applied; identify that dependency explicitly at handoff rather than
-silently omitting the Name work.
+that the source does not establish. Detail text must be a faithful quotation with only
+transparent line-break or typographic normalization; keep translation and interpretation
+separate and attach source/page locators. Derive structured data from that evidence. Use
+source-specific `No*` tags only after inspecting the relevant text and plates and
+confirming that the source omits the information. Failed OCR, an unread passage, and an
+unresolved interpretation do not justify an absence tag.
+
+Use typed manifest-local Article references in companion Name fields and structured tags
+so the whole proposal can be reviewed together. ItemFile and Article creation must
+precede dependent writes at application, even when rows are presented in another order.
+Never predict IDs. Distinguish Articles cataloged without extraction, Names with
+completed original-citation extraction, and explicit deferred follow-ups in the handoff.
+
+When deferring an `original_citation` assignment, put the exact candidate Article
+catalog name in the manual-review note, together with its ID or bundle ref, relevant
+page, and the unresolved question. Include each competing Article when known; a
+journal/year, URL, or manifest ref alone is insufficient for finding it in the shell.
 
 For an already cataloged electronic Article, never change `Article.name` with generic
 `set_field` or `update_object`: those actions do not move the library file. Use a
@@ -358,8 +407,15 @@ plus a separate file move: the dedicated action guards the file size and SHA-256
 
 - Preserve the complete downloaded PDF unchanged, including wrappers, contents,
   separately paginated sections, plates, and blank leaves. Check its actual contents and
-  boundaries rather than trusting the host's volume label. Keep Article extracts as
-  separate staged files; do not substitute an extract for the source ItemFile.
+  boundaries rather than trusting the host's volume label. Article extracts are
+  optional; prefer ItemFile-backed Articles without separate files. Do not substitute an
+  extract for the source ItemFile.
+- For a volume-survey campaign, the default interesting scope is taxonomy, nomenclature,
+  interrelationships, or geographic distribution of any living or fossil tetrapod.
+  Survey contents, index, and body, including short notes and plates. Record relevant
+  publications as existing, proposed, or unresolved, with inspected boundaries. An OCR
+  hit list alone is not a completed volume survey. Cataloging a relevant paper does not
+  require classification ingestion or immediate extraction from that paper.
 - Check existing ItemFiles by source URL/identifier, CitationGroup, series, volume,
   issue, and filename. A matching title or volume number alone does not establish the
   same source, particularly across series. Reuse an appropriate existing ItemFile; do
@@ -383,7 +439,16 @@ plus a separate file move: the dedicated action guards the file size and SHA-256
   manufacture one continuous page range for separately paginated sections.
 - Serialize ItemFile tags with their `serialize()` method. Record the full source URL,
   acquisition URL, verified extent, and extraction mapping in evidence so that each
-  extract remains traceable to its source. An ItemFile is not an Article `parent`.
+  Article remains traceable to its source. An ItemFile is not an Article `parent`.
+- Declare `item_file.ref` when Articles use the new ItemFile in the same manifest. Use
+  `article.backing.item_file: {"model": "ItemFile", "ref": "volume-key"}` and verified
+  one-based inclusive physical PDF positions; existing ItemFiles use ID/filename guards.
+  See the
+  [backing schema](../generate-recommendations/references/models/article.md#itemfile-backed-articles).
+- Use `auxiliary_ranges` for separately located plates or other supporting pages in the
+  same ItemFile. These become `ArticleTag.AuxiliaryPageRange` tags. Keep the primary
+  text range narrow; do not include intervening unrelated papers. Distinct installments
+  with separate publication dates are distinct Articles, not auxiliary ranges.
 
 Write a new JSONL row with this shape (replace example values with verified data):
 
@@ -392,7 +457,7 @@ Write a new JSONL row with this shape (replace example values with verified data
   "schema_version": 1,
   "action": "create_item_file",
   "confidence": "high",
-  "reason": "Retain the complete source volume used for Article extracts.",
+  "reason": "Retain the complete source volume backing constituent Articles.",
   "evidence": [
     { "kind": "source", "text": "Verified source URL, title, year, and extent." }
   ],
@@ -413,7 +478,7 @@ Write a new JSONL row with this shape (replace example values with verified data
 
 `file.source_path` is relative to the selected `source_root`, which defaults to
 `new_path`; unlike `create_article`, this action has no `destination_folder`. Run the
-same review, virtual lint, and dry run as step 8, including any companion Article rows.
+same review, virtual lint, and dry run as step 9, including any companion Article rows.
 Leave installation and database creation to the user; do not call interactive ItemFile
 creation/check methods during preparation.
 
@@ -456,16 +521,22 @@ retains the complete PDF when Articles are later extracted with `ItemFile.burst(
 Interrupted exact partial states can be retried; conflicting metadata or bytes are
 rejected.
 
-For Article actions, a no-copy parent creates or reuses its CitationGroup, creates
-unchecked editor Persons and the BOOK, and records normal Article history without
-touching the filesystem. A child then creates unchecked author Persons, points to that
-exact parent, and installs the file through a verified temporary copy. PDFs are then
-extracted into the configured text store and indexed for search; all formats receive the
-normal Article history entries. Only after those steps succeed does it remove the intake
-source, including a directly referenced Downloads source. An interrupted exact partial
-state can be rerun; an exact completed database-and-library state cleans up a
-still-present matching source, while any differing database value, parent, or file
-checksum blocks the action.
+An ItemFile-backed Article is created as an extensionless `reference` Article. The
+applicator validates its ranges against the staged or installed volume, installs the
+ItemFile first, resolves its reference, and indexes only the selected text and auxiliary
+pages. It never creates a separate Article PDF. Exact retries repeat indexing so an
+interrupted index operation can complete.
+
+For ordinary Article actions, a no-copy parent creates or reuses its CitationGroup,
+creates unchecked editor Persons and the BOOK, and records normal Article history
+without touching the filesystem. A child then creates unchecked author Persons, points
+to that exact parent, and installs the file through a verified temporary copy. PDFs are
+then extracted into the configured text store and indexed for search; all formats
+receive the normal Article history entries. Only after those steps succeed does it
+remove the intake source, including a directly referenced Downloads source. An
+interrupted exact partial state can be rerun; an exact completed database-and-library
+state cleans up a still-present matching source, while any differing database value,
+parent, or file checksum blocks the action.
 
 The action deliberately does not call the interactive `edittitle()`,
 `specify_authors()`, or `edit_until_clean()` loops used by the traditional shell flow.

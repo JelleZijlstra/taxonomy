@@ -560,6 +560,7 @@ def test_run_auxiliary_skips_pdf_processing_for_non_pdf_supplement() -> None:
         Article,
         SimpleNamespace(
             name="Endodontidae (supplement).xlsx",
+            has_pdf=lambda: False,
             store_pdf_content=lambda: calls.append("store"),
             index_pdf_for_search=lambda: calls.append("index"),
             add_to_history=lambda *args: calls.append(args),

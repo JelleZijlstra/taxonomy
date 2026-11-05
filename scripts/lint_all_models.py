@@ -20,13 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
+from taxonomy.db.lint_report import DEFAULT_OUTPUT as DEFAULT_OUTPUT
 from taxonomy.db.models import BaseModel
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.lint_types import LintIssue, LintResult
-
-DEFAULT_OUTPUT = (
-    Path(__file__).parents[1] / "recs" / "manifests" / "model_lint_issues.jsonl"
-)
 
 
 @dataclass(frozen=True)

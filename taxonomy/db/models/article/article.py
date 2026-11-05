@@ -934,7 +934,7 @@ class Article(BaseModel):
             print(f"File {output_file} already exists")
             return
         source.validate()
-        subprocess.check_call(source.command(output_path, layout=True))
+        source.extract_text(output_path, layout=True)
         print(f"Text dumped to {output_path}")
 
     def get_mac_ocr_text(self) -> str | None:
@@ -1210,7 +1210,13 @@ class Article(BaseModel):
             raise ValueError("Multiple ItemFile ranges on Article")
         if tags:
             tag = tags[0]
-            return PDFSource(tag.item_file.get_path(), tag.start_page, tag.end_page)
+            extra = sorted(
+                (tag.start_page, tag.end_page)
+                for tag in self.get_tags(self.tags, ArticleTag.AuxiliaryPageRange)
+            )
+            return PDFSource(
+                tag.item_file.get_path(), tag.start_page, tag.end_page, tuple(extra)
+            )
         if self.kind is ArticleKind.part and self.parent is not None:
             source = self.parent.get_pdf_source(_seen=seen)
             locations = list(self.get_tags(self.tags, ArticleTag.PartLocation))
@@ -1220,11 +1226,7 @@ class Article(BaseModel):
                 location = locations[0]
                 if location.end_page < location.start_page:
                     raise ValueError("PartLocation range must be ordered")
-                return PDFSource(
-                    source.path,
-                    source.page_number(location.start_page),
-                    source.page_number(location.end_page),
-                )
+                return source.select(location.start_page, location.end_page)
             return source
         return None
 
@@ -2139,6 +2141,9 @@ class ArticleTag(adt.ADT):
 
     # Inclusive, 1-based physical PDF positions, not printed page numbers.
     ItemFile(item_file=ItemFileModel, start_page=int, end_page=int, tag=36)  # type: ignore[name-defined]
+
+    # Supporting pages (usually plates) in the primary ItemFile, not installments.
+    AuxiliaryPageRange(start_page=int, end_page=int, tag=37)  # type: ignore[name-defined]
 
 
 def citation_order_sort_key(art: Article) -> tuple[object, ...]:

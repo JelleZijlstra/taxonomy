@@ -218,6 +218,15 @@ def test_both_search_indexes_select_only_article_pages(
     art.tags = (ArticleTag.ItemFile(library, 2, 2),)  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 1
     replace.assert_called_with(art.id, pages=["Article first page\n\n"], year=1900)
+    art.tags = (*art.tags, ArticleTag.AuxiliaryPageRange(4, 4))  # type: ignore[assignment]
+    assert art.index_pdf_for_search() == 2
+    replace.assert_called_with(
+        art.id, pages=["Article first page\n\n", "Other paper\n\n"], year=1900
+    )
+    assert [doc["text"] for doc in art.get_search_dicts()[1:]] == [
+        "Article first page\n\n",
+        "Other paper\n\n",
+    ]
     art.tags = ()  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 0
     replace.assert_called_with(art.id, pages=[], year=1900)
@@ -540,3 +549,40 @@ def test_mdd_reference_export_uses_electronic_kind(
         rows = list(csv.DictReader(file))
     assert len(rows) == 1 and rows[0]["kind"] == "electronic"
     assert art.kind is ArticleKind.reference
+
+
+def test_auxiliary_plate_ranges(library: ItemFile, tmp_path: Path) -> None:
+    art = make_article(library, 2, 2)
+    art.tags = (*art.tags, ArticleTag.AuxiliaryPageRange(4, 4))  # type: ignore[assignment]
+    source = art.get_pdf_source()
+    assert source is not None
+    source.validate()
+    assert source.page_number(2) == 4
+    assert source.select(1, 2) == source
+    assert art.get_all_pdf_pages() == ["Article first page\n\n", "Other paper\n\n"]
+    assert art.get_pdf_page_label(2) == "Page 2 (source PDF page 4)"
+    # The auxiliary selection participates in the cache identity.
+    art.tags = (ArticleTag.ItemFile(library, 2, 2), ArticleTag.AuxiliaryPageRange(3, 3))  # type: ignore[assignment]
+    assert art.get_all_pdf_pages()[-1] == "Article last page\n\n"
+    output = tmp_path / "layout.txt"
+    source.extract_text(output, layout=True)
+    assert split_pdf_text(output.read_text()) == [
+        "Article first page\n\n",
+        "Other paper\n\n",
+    ]
+
+
+@pytest.mark.parametrize("ranges", [((3, 4),), ((5, 5),), ((0, 1),), ((4, 3),)])
+def test_invalid_auxiliary_ranges(
+    library: ItemFile, ranges: tuple[tuple[int, int], ...]
+) -> None:
+    with pytest.raises(ValueError, match="PDF page range"):
+        PDFSource(library.get_path(), 2, 3, ranges).validate()
+
+
+def test_auxiliary_without_primary_is_linted() -> None:
+    art = Article.virtual(tags=(ArticleTag.AuxiliaryPageRange(4, 4),))
+    assert any(
+        "requires a primary ItemFile" in str(issue)
+        for issue in lint.check_item_file(art, LintConfig())
+    )

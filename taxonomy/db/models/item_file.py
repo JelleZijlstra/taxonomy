@@ -45,6 +45,10 @@ class ItemFile(BaseModel):
     label_field = "filename"
     clirm_table_name = "item_file"
 
+    # Intake proposals can inspect their PDF before it is installed in the library.
+    # This is deliberately not a database field and never affects persisted rows.
+    _virtual_source_path: Path | None = None
+
     filename = Field[str]()
     title = Field[str | None](default=None)
     citation_group = Field[CitationGroup]("citation_group_id")
@@ -60,6 +64,8 @@ class ItemFile(BaseModel):
         subprocess.check_call(["open", str(self.get_path())])
 
     def get_path(self) -> Path:
+        if self.is_virtual and self._virtual_source_path is not None:
+            return self._virtual_source_path
         options = get_options()
         item_file_path = options.item_file_path
         return item_file_path / self.filename
@@ -188,8 +194,12 @@ class ItemFile(BaseModel):
     def get_articles(self) -> Iterable["Article"]:
         from .article import Article, ArticleTag
 
+        # ADTField serializes tags with json.dumps()'s default spacing. Include
+        # the trailing comma so an ItemFile ID cannot match a longer ID's prefix.
         for article in Article.select_valid().filter(
-            cast(Field[str], Article.tags).contains(f"[{ArticleTag.ItemFile._tag},")
+            cast(Field[str], Article.tags).contains(
+                f"[{ArticleTag.ItemFile._tag}, {self.id},"
+            )
         ):
             if any(
                 tag.item_file == self
@@ -199,7 +209,7 @@ class ItemFile(BaseModel):
 
     def display_articles(self) -> None:
         for article in self.get_articles():
-            article.display()
+            print(repr(article))
 
     @classmethod
     def check(cls) -> None:

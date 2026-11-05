@@ -17,6 +17,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -30,11 +31,19 @@ from taxonomy.applicator.citation_group import (
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.constants import ArticleKind, ArticleType, NamingConvention, PersonType
 from taxonomy.db.helpers import trimdoi
-from taxonomy.db.models import Article, BaseModel, CitationGroup, Person, Region
+from taxonomy.db.models import (
+    Article,
+    BaseModel,
+    CitationGroup,
+    ItemFile,
+    Person,
+    Region,
+)
 from taxonomy.db.models.article.api_data import expand_doi_json
 from taxonomy.db.models.article.article import ArticleTag
 from taxonomy.db.models.article.lint import is_valid_doi
 from taxonomy.db.models.article.name_parser import get_name_parser
+from taxonomy.db.models.article.pdf import PDFSource
 from taxonomy.db.models.person import AuthorTag, VirtualPerson
 
 SCHEMA_VERSION = 1
@@ -141,6 +150,14 @@ class ParentSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class ItemFileBacking:
+    item_file: Mapping[str, Any]
+    start_page: int
+    end_page: int
+    auxiliary_ranges: tuple[tuple[int, int], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Recommendation:
     line_number: int
     action: str
@@ -158,6 +175,7 @@ class Recommendation:
     file: FileSpec | None
     ref: str | None = None
     supersedes: tuple[ParentSpec, ...] = ()
+    backing: ItemFileBacking | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +196,8 @@ class PlannedAction:
     crossref_journal: str | None
     already_applied: bool
     superseded_articles: tuple[Article, ...] = ()
+    backing_item: ItemFile | None = None
+    backing_digest: tuple[int, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,6 +430,64 @@ def _parse_file(value: Any, line: int) -> FileSpec:
     return FileSpec(source_path, destination_folder, sha256, size, source_root)
 
 
+def _parse_backing(value: Any, line: int) -> ItemFileBacking:
+    data = _object(value, "article.backing", line)
+    target = _object(_required(data, "item_file", line), "backing.item_file", line)
+    if "ref" in target:
+        if (
+            set(target) - {"model", "ref", "label"}
+            or target.get("model") != "ItemFile"
+            or not isinstance(target.get("ref"), str)
+            or not target["ref"]
+        ):
+            raise RecommendationError(
+                f"line {line}: backing requires a typed ItemFile ref"
+            )
+    elif set(target) != {"id", "filename"}:
+        raise RecommendationError(
+            f"line {line}: backing requires ItemFile id and filename guards"
+        )
+    else:
+        _required_int(target, "id", line)
+        _required_str(target, "filename", line)
+    if set(data) - {"item_file", "start_page", "end_page", "auxiliary_ranges"}:
+        raise RecommendationError(f"line {line}: unsupported article.backing keys")
+
+    def page_range(value: Any) -> tuple[int, int]:
+        value = _object(value, "PDF page range", line)
+        if set(value) != {"start_page", "end_page"}:
+            raise RecommendationError(
+                f"line {line}: PDF range requires start_page and end_page"
+            )
+        start, end = (
+            _required_int(value, key, line) for key in ("start_page", "end_page")
+        )
+        if start < 1 or end < start:
+            raise RecommendationError(
+                f"line {line}: PDF page range must be positive and ordered"
+            )
+        return start, end
+
+    start, end = page_range(
+        {key: _required(data, key, line) for key in ("start_page", "end_page")}
+    )
+    extra = data.get("auxiliary_ranges", [])
+    if not isinstance(extra, list):
+        raise RecommendationError(f"line {line}: auxiliary_ranges must be a list")
+    ranges = tuple(page_range(value) for value in extra)
+    ordered = sorted(((start, end), *ranges))
+    if any(left[1] >= right[0] for left, right in pairwise(ordered)):
+        raise RecommendationError(f"line {line}: PDF ranges must not overlap")
+    return ItemFileBacking(target, start, end, ranges)
+
+
+def _get_item_file_by_id(item_id: int) -> ItemFile:
+    try:
+        return ItemFile.get(ItemFile.id == item_id)
+    except ItemFile.DoesNotExist as exc:
+        raise RecommendationError(f"ItemFile {item_id} does not exist") from exc
+
+
 def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendation:
     version = _required_int(data, "schema_version", line_number)
     if version != SCHEMA_VERSION:
@@ -432,6 +510,15 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             f"line {line_number}: article.ref must be a nonempty string"
         )
     file = _parse_file(data["file"], line_number) if "file" in data else None
+    backing = (
+        _parse_backing(article["backing"], line_number)
+        if "backing" in article
+        else None
+    )
+    if backing is not None and file is not None:
+        raise RecommendationError(
+            f"line {line_number}: file and article.backing are mutually exclusive"
+        )
     parser = get_name_parser(name)
     if errors := parser.get_errors():
         raise RecommendationError(
@@ -505,6 +592,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             f"line {line_number}: supersedes requires a DOI and an electronic file"
         )
     unknown_article = set(article) - {
+        "backing",
         "name",
         "doi",
         "type",
@@ -554,6 +642,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         file=file,
         ref=ref,
         supersedes=supersedes,
+        backing=backing,
     )
 
 
@@ -738,6 +827,10 @@ def build_plan(
     ] = _citation_groups_named,
     get_region: Callable[[int], Region] = _get_region,
     expand_doi: Callable[[str], Mapping[str, Any]] = expand_doi_json,
+    item_file_references: Mapping[str, BaseModel] | None = None,
+    item_file_paths: Mapping[str, Path] | None = None,
+    get_item_file_by_id: Callable[[int], ItemFile] = _get_item_file_by_id,
+    initial_citation_groups: Iterable[PlannedCitationGroup] = (),
 ) -> RecommendationPlan:
     resolved_options: OptionsLike = options or config.get_options()
     rows = _order_by_parent_refs(list(recommendations))
@@ -747,7 +840,12 @@ def build_plan(
     seen_dois: set[str] = set()
     seen_sources: set[Path] = set()
     seen_superseded_ids: set[int] = set()
-    planned_new_citation_groups: dict[str, PlannedCitationGroup] = {}
+    backing_digests: dict[Path, tuple[int, str]] = {}
+    planned_new_citation_groups = {
+        planned.spec.name: planned
+        for planned in initial_citation_groups
+        if planned.citation_group is None
+    }
     planned_actions_by_name: dict[str, PlannedAction] = {}
     planned_actions_by_ref: dict[str, PlannedAction] = {}
     for recommendation in rows:
@@ -859,7 +957,11 @@ def build_plan(
         kind = (
             ArticleKind.electronic
             if recommendation.file is not None
-            else ArticleKind.no_copy
+            else (
+                ArticleKind.reference
+                if recommendation.backing is not None
+                else ArticleKind.no_copy
+            )
         )
         if kind is ArticleKind.no_copy and article_type is not ArticleType.BOOK:
             raise RecommendationError(f"line {line}: only BOOK Articles may omit file")
@@ -1017,6 +1119,80 @@ def build_plan(
                     f"line {line}: {article_type.name} parent must be a BOOK Article"
                 )
 
+        backing_item: ItemFile | None = None
+        backing_digest: tuple[int, str] | None = None
+        if backing := recommendation.backing:
+            target = backing.item_file
+            if "ref" in target:
+                item = (item_file_references or {}).get(target["ref"])
+                if not isinstance(item, ItemFile):
+                    raise RecommendationError(
+                        f"line {line}: unknown ItemFile ref {target['ref']!r}"
+                    )
+                if target.get("label", item.filename) != item.filename:
+                    raise RecommendationError(
+                        f"line {line}: ItemFile ref label mismatch"
+                    )
+                path = (item_file_paths or {}).get(target["ref"], item.get_path())
+            else:
+                item = get_item_file_by_id(target["id"])
+                if (
+                    item.id != target["id"]
+                    or item.filename != target["filename"]
+                    or item.is_invalid()
+                ):
+                    raise RecommendationError(
+                        f"line {line}: ItemFile identity guard mismatch"
+                    )
+                path = item.get_path()
+            if any(
+                isinstance(tag, (ArticleTag.ItemFile, ArticleTag.AuxiliaryPageRange))
+                for tag in tags
+            ):
+                raise RecommendationError(
+                    f"line {line}: specify ItemFile ranges only through article.backing"
+                )
+            try:
+                PDFSource(
+                    path, backing.start_page, backing.end_page, backing.auxiliary_ranges
+                ).validate()
+                if path not in backing_digests:
+                    backing_digests[path] = _file_digest(path)
+                backing_digest = backing_digests[path]
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise RecommendationError(
+                    f"line {line}: invalid ItemFile backing: {exc}"
+                ) from exc
+            if (
+                planned_cg is not None
+                and planned_cg.spec.name != item.citation_group.name
+            ):
+                raise RecommendationError(
+                    f"line {line}: CitationGroup mismatch with ItemFile"
+                )
+            if fields.get("series") != item.series or (
+                (volume := fields.get("volume")) is not None
+                and volume not in item.get_allowed_volumes()
+            ):
+                raise RecommendationError(
+                    f"line {line}: series or volume mismatch with ItemFile"
+                )
+            if (
+                fields.get("issue") is not None
+                and item.issue is not None
+                and fields["issue"] != item.issue
+            ):
+                raise RecommendationError(f"line {line}: issue mismatch with ItemFile")
+            backing_item = item
+            tags = (
+                *tags,
+                ArticleTag.ItemFile(item, backing.start_page, backing.end_page),
+                *(
+                    ArticleTag.AuxiliaryPageRange(start, end)
+                    for start, end in backing.auxiliary_ranges
+                ),
+            )
+
         existing = get_article(recommendation.name)
         superseded_articles = []
         for superseded_spec in recommendation.supersedes:
@@ -1077,6 +1253,8 @@ def build_plan(
             ),
             already_applied=False,
             superseded_articles=tuple(superseded_articles),
+            backing_item=backing_item,
+            backing_digest=backing_digest,
         )
         if existing is not None:
             _check_field_snapshot(existing, action)
@@ -1168,6 +1346,10 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
             generic_recommendations._print_review_detail("supersedes", repr(spec))
         if row.file is not None:
             generic_recommendations._print_review_detail("file", repr(row.file))
+        if row.backing is not None:
+            generic_recommendations._print_review_detail(
+                "ItemFile backing", repr(row.backing)
+            )
 
 
 def add_virtual_models(
@@ -1307,7 +1489,7 @@ def _install_file(source: Path, destination: Path, expected_sha256: str) -> None
 
 
 def _run_auxiliary(article: Article, *, add_history: bool) -> None:
-    if get_name_parser(article.name).extension == "pdf":
+    if article.has_pdf():
         article.store_pdf_content()
         article.index_pdf_for_search()
     if add_history:
@@ -1333,10 +1515,12 @@ def execute_plan(
     run_auxiliary: Callable[..., None] = _run_auxiliary,
     add_article_history: Callable[[Article], None] = _add_article_history,
     created_citation_groups: dict[str, CitationGroup] | None = None,
+    replacements: Mapping[int, BaseModel] | None = None,
 ) -> Mapping[str, BaseModel]:
     if created_citation_groups is None:
         created_citation_groups = {}
     resolved_articles: dict[str, Article] = {}
+    backing_digests: dict[Path, tuple[int, str]] = {}
     for action in plan.actions:
         status = (
             "ALREADY_APPLIED"
@@ -1364,6 +1548,22 @@ def execute_plan(
             )
         if not apply:
             continue
+        tags = generic_recommendations._replace_created_models(
+            action.tags, replacements or {}
+        )
+        if action.backing_item is not None:
+            item = generic_recommendations._replace_created_models(
+                action.backing_item, replacements or {}
+            )
+            if item.is_virtual and item._clirm_virtual_origin is None:
+                raise RecommendationError(
+                    "ItemFile backing must be installed before creating its Article"
+                )
+            path = item.get_path()
+            if path not in backing_digests:
+                backing_digests[path] = _file_digest(path)
+            if backing_digests[path] != action.backing_digest:
+                raise RecommendationError("ItemFile backing changed after planning")
         cg = action.citation_group.citation_group if action.citation_group else None
         if action.citation_group is not None and cg is None:
             cg = created_citation_groups.get(action.citation_group.spec.name)
@@ -1395,13 +1595,15 @@ def execute_plan(
                 "author_tags": tuple(
                     AuthorTag.Author(person=person) for person in people
                 ),
-                "tags": action.tags,
+                "tags": tags,
                 **action.fields,
             }
             article = create_article(action.recommendation.name, values)
         resolved_articles[action.recommendation.name] = article
         if file is None:
-            if action.article is None:
+            if action.backing_item is not None:
+                run_auxiliary(article, add_history=True)
+            elif action.article is None:
                 add_article_history(article)
             continue
         assert action.source_path is not None and action.destination_path is not None

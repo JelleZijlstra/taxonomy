@@ -23,7 +23,7 @@ from taxonomy.db.models.collection import MULTIPLE_COLLECTION
 from taxonomy.db.models.name_complex import SpeciesNameComplex
 from taxonomy.db.models.tags import TaxonTag
 
-from .name import TypeTag, TypeTagCons
+from .name import NameTag, TypeTag, TypeTagCons
 from .required_fields import (
     Requiredness,
     get_missing_requirements,
@@ -60,9 +60,7 @@ def make_name(*, group: Group = Group.species, year: str = "2021") -> Name:
     )
 
 
-@pytest.mark.parametrize(
-    "tag_cls", [TypeTag.EtymologyDetail, TypeTag.LocationDetail, TypeTag.SpecimenDetail]
-)
+@pytest.mark.parametrize("tag_cls", [TypeTag.EtymologyDetail, TypeTag.SpecimenDetail])
 def test_detail_enforcement_starts_with_original_data(tag_cls: TypeTagCons) -> None:
     nam = make_name()
     original = nam.original_citation
@@ -134,11 +132,11 @@ def test_detail_experimental_cutoff(year: str, expected: Requiredness) -> None:
     nam = make_name(year=year)
     nam.type_tags = (TypeTag.CitationDetail("Evidence", nam.original_citation),)  # type: ignore[assignment]
     assert (
-        get_type_tag_requiredness(nam, TypeTag.LocationDetail).requiredness is expected
+        get_type_tag_requiredness(nam, TypeTag.SpecimenDetail).requiredness is expected
     )
     assert (
         get_type_tag_requiredness(
-            nam, TypeTag.LocationDetail, cfg=EXPERIMENTAL
+            nam, TypeTag.SpecimenDetail, cfg=EXPERIMENTAL
         ).requiredness
         is Requiredness.required_high_coverage
     )
@@ -152,12 +150,12 @@ def test_detail_id_cutoffs(
     nam.type_tags = (TypeTag.CitationDetail("Evidence", nam.original_citation),)  # type: ignore[assignment]
     monkeypatch.setattr(model, "id", property(lambda _: cutoff - 1))
     assert (
-        get_type_tag_requiredness(nam, TypeTag.LocationDetail).requiredness
+        get_type_tag_requiredness(nam, TypeTag.SpecimenDetail).requiredness
         is Requiredness.pending_required_high_coverage
     )
     monkeypatch.setattr(model, "id", property(lambda _: cutoff))
     assert (
-        get_type_tag_requiredness(nam, TypeTag.LocationDetail).requiredness
+        get_type_tag_requiredness(nam, TypeTag.SpecimenDetail).requiredness
         is Requiredness.required_high_coverage
     )
 
@@ -388,6 +386,51 @@ def test_named_after_retains_applicability_conditions(case: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "relation", [NameTag.UnavailableVersionOf, NameTag.NameCombinationOf]
+)
+@pytest.mark.parametrize("evidence", [False, True])
+def test_named_after_optional_on_linked_unavailable_names(
+    relation: Callable[[Name], NameTag], *, evidence: bool
+) -> None:
+    nam = make_name()
+    nam.nomenclature_status = NomenclatureStatus.nomen_nudum
+    nam.species_name_complex = SpeciesNameComplex.virtual(
+        kind=SpeciesNameKind.patronym_masculine
+    )
+    if evidence:
+        nam.type_tags = (  # type: ignore[assignment]
+            TypeTag.EtymologyDetail("Named for Example", nam.original_citation),
+        )
+    nam.tags = (relation(make_name()),)  # type: ignore[assignment]
+    assert (
+        get_type_tag_requiredness(nam, TypeTag.NamedAfter).requiredness
+        is Requiredness.optional
+    )
+
+
+@pytest.mark.parametrize(
+    "status", [NomenclatureStatus.nomen_nudum, NomenclatureStatus.nomen_novum]
+)
+def test_named_after_still_required_for_independent_patronyms(
+    status: NomenclatureStatus,
+) -> None:
+    nam = make_name()
+    nam.nomenclature_status = status
+    nam.species_name_complex = SpeciesNameComplex.virtual(
+        kind=SpeciesNameKind.patronym_masculine
+    )
+    nam.type_tags = (  # type: ignore[assignment]
+        TypeTag.EtymologyDetail("Named for Example", nam.original_citation),
+    )
+    if status is NomenclatureStatus.nomen_novum:
+        nam.tags = (NameTag.NomenNovumFor(make_name()),)  # type: ignore[assignment]
+    assert (
+        get_type_tag_requiredness(nam, TypeTag.NamedAfter).requiredness
+        is Requiredness.required
+    )
+
+
 def test_no_specimen_enables_presence_lint() -> None:
     from .lint.other import check_type_tags_presence
 
@@ -554,10 +597,10 @@ def test_type_tag_status_passes_config_and_leaves_coverage_to_caller() -> None:
     nam = make_name(year="2000")
     nam.taxon.tags = (TaxonTag.Coverage(CoverageLevel.low),)
     nam.type_tags = (TypeTag.SpecimenDetail("Evidence", nam.original_citation),)  # type: ignore[assignment]
-    status = get_type_tag_status(nam, TypeTag.LocationDetail)
+    status = get_type_tag_status(nam, TypeTag.EtymologyDetail)
     assert status.requiredness is Requiredness.pending_required_high_coverage
     assert not status.is_nonempty
-    status = get_type_tag_status(nam, TypeTag.LocationDetail, cfg=EXPERIMENTAL)
+    status = get_type_tag_status(nam, TypeTag.EtymologyDetail, cfg=EXPERIMENTAL)
     assert status.requiredness is Requiredness.required_high_coverage
     assert not status.is_nonempty
 
@@ -573,12 +616,15 @@ def test_pending_requirements_are_desired_but_not_linted() -> None:
         is Requiredness.desired
     )
     assert (
-        get_type_tag_requiredness(nam, TypeTag.LocationDetail).requiredness
+        get_type_tag_requiredness(nam, TypeTag.SpecimenDetail).requiredness
         is Requiredness.pending_required_high_coverage
     )
-    # Without source data, detail tags stay pending and derived tags stay desired,
-    # even in experimental mode.
-    assert list(check_type_tags_presence(nam, EXPERIMENTAL)) == []
+    # For legacy citations, specimen/etymology details stay pending and derived
+    # tags stay desired, even in experimental mode. LocationDetail is stricter.
+    assert all(
+        "LocationDetail" in str(issue)
+        for issue in check_type_tags_presence(nam, EXPERIMENTAL)
+    )
     nam.year = None
     assert (
         get_requiredness(nam, "year")[0] is Requiredness.pending_required_high_coverage
@@ -675,3 +721,134 @@ def test_data_level_preserves_exemptions(reason: str) -> None:
             ArticleTag.NeedsTranslation(SourceLanguage.russian),
         )
     assert list(check_data_level(nam, CFG)) == []
+
+
+@pytest.mark.parametrize("recent_kind", ["persisted", "staged"])
+@pytest.mark.parametrize("year", ["1850", "1950", "2000"])
+def test_recent_original_preserves_detail_applicability(
+    monkeypatch: pytest.MonkeyPatch, recent_kind: str, year: str
+) -> None:
+    nam = make_name(year=year)
+    assert nam.original_citation is not None
+    if recent_kind == "persisted":
+        monkeypatch.setattr(Article, "id", property(lambda _: 70_000))
+    else:
+        nam.original_citation.addyear = "2026"
+    nam.type_tags = (TypeTag.CitationDetail("Evidence", nam.original_citation),)  # type: ignore[assignment]
+    for tag_cls, applicable in (
+        (TypeTag.EtymologyDetail, int(year) >= 1990),
+        (TypeTag.SpecimenDetail, int(year) >= 1900),
+        (TypeTag.LocationDetail, int(year) >= 1900),
+    ):
+        assert get_type_tag_requiredness(
+            nam, tag_cls, cfg=EXPERIMENTAL
+        ).requiredness is (
+            Requiredness.required_high_coverage if applicable else Requiredness.optional
+        )
+    # The ordinary-field promotion still applies to both kinds of recent source.
+    nam.year = None
+    assert get_requiredness(nam, "year")[0] is Requiredness.required_high_coverage
+
+
+@pytest.mark.parametrize("tag_cls", [TypeTag.EtymologyDetail, TypeTag.SpecimenDetail])
+def test_recent_original_details_require_started_extraction(
+    monkeypatch: pytest.MonkeyPatch, tag_cls: TypeTagCons
+) -> None:
+    nam = make_name()
+    monkeypatch.setattr(Article, "id", property(lambda _: 70_000))
+    assert (
+        get_type_tag_requiredness(nam, tag_cls, cfg=EXPERIMENTAL).requiredness
+        is Requiredness.pending_required_high_coverage
+    )
+    nam.type_tags = (TypeTag.CitationDetail("Evidence", nam.original_citation),)  # type: ignore[assignment]
+    assert (
+        get_type_tag_requiredness(nam, tag_cls).requiredness
+        is Requiredness.required_high_coverage
+    )
+
+
+@pytest.mark.parametrize(
+    ("tag_cls", "without_evidence"),
+    [
+        (TypeTag.Organ, Requiredness.desired),
+        (TypeTag.NamedAfter, Requiredness.pending_required_high_coverage),
+    ],
+)
+def test_recent_original_derived_tags_require_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    tag_cls: TypeTagCons,
+    without_evidence: Requiredness,
+) -> None:
+    nam = make_name(year="1850")
+    monkeypatch.setattr(Article, "id", property(lambda _: 70_000))
+    nam.type_specimen = "BMNH 1"
+    nam.species_type_kind = SpeciesGroupType.holotype
+    nam.species_name_complex = SpeciesNameComplex.virtual(
+        kind=SpeciesNameKind.patronym_masculine
+    )
+    assert (
+        get_type_tag_requiredness(nam, tag_cls, cfg=EXPERIMENTAL).requiredness
+        is without_evidence
+    )
+    nam.type_tags = (  # type: ignore[assignment]
+        TypeTag.NoSpecimen(nam.original_citation),
+        TypeTag.NoEtymology(nam.original_citation),
+    )
+    assert (
+        get_type_tag_requiredness(nam, tag_cls).requiredness
+        is Requiredness.required_high_coverage
+    )
+
+
+@pytest.mark.parametrize(
+    "kind", [kind for kind in SpeciesNameKind if kind.is_patronym()]
+)
+def test_historical_patronyms_still_require_etymology(
+    monkeypatch: pytest.MonkeyPatch, kind: SpeciesNameKind
+) -> None:
+    from .lint.other import check_type_tags_presence
+
+    nam = make_name(year="1850")
+    monkeypatch.setattr(Article, "id", property(lambda _: 70_000))
+    nam.species_name_complex = SpeciesNameComplex.virtual(kind=kind)
+    nam.type_tags = (TypeTag.CitationDetail("Evidence", nam.original_citation),)  # type: ignore[assignment]
+    assert any(
+        "missing required type tag EtymologyDetail" in str(issue)
+        for issue in check_type_tags_presence(nam, CFG)
+    )
+    nam.type_tags += (TypeTag.NoEtymology(nam.original_citation),)
+    assert not any(
+        "missing required type tag EtymologyDetail" in str(issue)
+        for issue in check_type_tags_presence(nam, CFG)
+    )
+
+
+def test_recent_original_field_cutoff_and_exemptions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nam = make_name(year="1850")
+    assert nam.original_citation is not None
+    nam.year = None
+    monkeypatch.setattr(Article, "id", property(lambda _: 70_000))
+    assert get_requiredness(nam, "year")[0] is Requiredness.required_high_coverage
+    nam.original_citation.tags = (ArticleTag.NeedsTranslation(SourceLanguage.russian),)
+    assert (
+        get_requiredness(nam, "year")[0] is Requiredness.pending_required_high_coverage
+    )
+    nam.original_citation.tags = ()
+    monkeypatch.setattr(Article, "id", property(lambda _: 69_999))
+    assert (
+        get_requiredness(nam, "year")[0] is Requiredness.pending_required_high_coverage
+    )
+
+
+def test_recent_original_does_not_require_later_genus_type_fixation() -> None:
+    nam = make_name(group=Group.genus, year="1846")
+    assert nam.original_citation is not None
+    nam.original_citation.addyear = "2026"
+    nam.type = make_name(year="1846")
+    nam.genus_type_kind = None
+    assert (
+        get_requiredness(nam, "genus_type_kind")[0]
+        is Requiredness.pending_required_high_coverage
+    )

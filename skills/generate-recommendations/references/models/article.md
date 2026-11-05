@@ -6,9 +6,10 @@ authors from other rows. General Article semantics remain in
 
 ## Creation
 
-`create_article` (schema version 1) creates one electronic Article, optionally creates
-its ordinary CitationGroup, creates unchecked Persons for its authors, installs a staged
-PDF, and runs PDF text extraction and search indexing.
+`create_article` (schema version 1) creates an Article, optionally creates its ordinary
+CitationGroup, and creates unchecked Persons for its authors. It can install a staged
+file or use verified ItemFile page ranges; readable PDFs receive text extraction and
+search indexing. A no-copy BOOK parent is also supported.
 
 Use the [add-article skill](../../../add-article/SKILL.md) to research and generate this
 action. It owns a checksum- and size-guarded file move, so do not emulate it with
@@ -85,3 +86,61 @@ fails, the replacement, backup and intake source remain recoverable and the same
 be retried. The backup is the disposition of the corrupt original; do not add a second
 file-move row for it. Record every other campaign-created intake file's disposition as
 usual.
+
+## ItemFile-backed Articles
+
+`create_article` also accepts `article.backing` instead of a top-level `file`. Use an
+extensionless Article name; the action creates `ArticleKind.reference` with no path and
+an `ArticleTag.ItemFile`. Bibliographic metadata, authors, CitationGroup, Article refs,
+and parent rules otherwise work as usual. This is a readable copy, not a no-copy BOOK.
+
+```json
+{
+  "schema_version": 1,
+  "action": "create_article",
+  "confidence": "high",
+  "reason": "The volume contains the verified paper and its plate.",
+  "evidence": [
+    {
+      "kind": "source",
+      "text": "Record BHL item/page URLs and verified printed-to-PDF page mapping."
+    }
+  ],
+  "article": {
+    "ref": "paper",
+    "name": "Mammalia-example",
+    "type": "JOURNAL",
+    "fields": {
+      "title": "Example paper",
+      "year": "1900",
+      "volume": "12",
+      "start_page": "25",
+      "end_page": "30"
+    },
+    "authors": [{ "family_name": "Example", "given_names": "Ada" }],
+    "citation_group": { "id": 123, "name": "Journal name" },
+    "backing": {
+      "item_file": { "model": "ItemFile", "ref": "volume" },
+      "start_page": 41,
+      "end_page": 46,
+      "auxiliary_ranges": [{ "start_page": 201, "end_page": 202 }]
+    }
+  }
+}
+```
+
+The ItemFile target is either a typed manifest-local ref declared by `create_item_file`
+(`item_file.ref`) or an existing `{"id": 123, "filename": "Exact volume.pdf"}` guard. A
+typed ref may include a `label` matching the ItemFile filename. Primary and auxiliary
+ranges are inclusive, one-based physical PDF positions, not printed pagination or BHL
+page IDs. Ranges must be nonoverlapping and within the verified PDF. Auxiliary pages are
+indexed after the primary text, in physical-page order, and are intended for plates or
+supporting material, not separately published installments. Omit `auxiliary_ranges` when
+there are none. Do not duplicate backing tags in `article.tags`.
+
+Planning checks ItemFile identity, metadata compatibility and PDF ranges and snapshots
+its bytes. Application verifies the installed backing still matches before creating or
+indexing the Article. A bundled ItemFile is installed first regardless of manifest row
+order. The Article's `ref` can then be used in Name fields and structured tags through
+the generic schema-v2 actions. Static review, virtual lint, dry run and retries work for
+the combined bundle; staging and review do not install files or write database records.

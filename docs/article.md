@@ -54,7 +54,14 @@ Articles have the following fields:
     Article's DOI even though that profile belongs to none of the Article's authors.
     Unlike a general lint ignore, this does not suppress other ORCID profiles that may
     later provide valid author evidence for the same Article.
-  - _ItemFile_: A page range in an ItemFile that the Article corresponds to.
+  - _ItemFile_: The primary text range in an ItemFile, using inclusive, one-based
+    physical PDF positions. A `reference` Article can read and index these pages without
+    owning a separate PDF; its name has no extension and its path is empty.
+  - _AuxiliaryPageRange_: Additional inclusive physical PDF positions in the same
+    ItemFile, usually plates. These nonoverlapping ranges are read after the primary
+    text in physical-page order. Separately published installments are distinct
+    Articles, not auxiliary ranges. Printed bibliographic pagination remains in the
+    usual fields.
 
 ## Publication bounds
 

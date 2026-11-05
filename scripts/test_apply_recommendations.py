@@ -683,7 +683,7 @@ def test_build_plans_passes_separately_planned_target_name(
     )
 
     monkeypatch.setattr(
-        article_recommendations, "build_plan", lambda rows: expected_plans[0]
+        article_recommendations, "build_plan", lambda rows, **_kwargs: expected_plans[0]
     )
 
     monkeypatch.setattr(

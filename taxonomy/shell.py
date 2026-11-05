@@ -51,7 +51,7 @@ from taxonomy.search import search as internal_search
 
 from . import getinput, summary_tree, urlparse
 from .command_set import CommandSet
-from .db import constants, derived_data, export, helpers, models
+from .db import constants, derived_data, export, helpers, lint_report, models
 from .db.constants import (
     NEED_TEXTUAL_RANK,
     AgeClass,
@@ -1989,6 +1989,34 @@ def run_linter_and_fix(
             except getinput.StopException:
                 return
             obj.load()
+
+
+@command
+def fix_lint_report(path: str | Path = lint_report.DEFAULT_OUTPUT) -> None:
+    """Re-lint objects saved by scripts/lint_all_models.py and edit remaining issues.
+
+    Uses the script's default output path unless another JSONL file is supplied.
+    Like run_linter_and_fix(), applies autofixes and opens the editor only for
+    objects that still have issues. Deleted objects are skipped.
+    """
+    ids_by_model = lint_report.load_object_ids(Path(path))
+    for model_cls, object_ids in ids_by_model.items():
+        getinput.print_header(model_cls.__name__)
+        run_linter_and_fix(
+            model_cls, query=_get_lint_report_objects(model_cls, object_ids)
+        )
+
+
+def _get_lint_report_objects(
+    model_cls: type[ModelT], object_ids: Iterable[int]
+) -> Iterable[ModelT]:
+    for object_id in object_ids:
+        try:
+            obj = model_cls.get(id=object_id)
+        except clirm.DoesNotExist:
+            print(f"Skipping deleted {model_cls.__name__} #{object_id}")
+            continue
+        yield obj
 
 
 @command

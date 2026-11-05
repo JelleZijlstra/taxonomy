@@ -69,6 +69,66 @@ def test_multiple_orcids() -> None:
     assert "multiple ORCID tags" in str(issues[0])
 
 
+@pytest.mark.parametrize("shared_with_target", [True, False])
+def test_duplicate_orcid_publication_alias(
+    monkeypatch: pytest.MonkeyPatch, *, shared_with_target: bool
+) -> None:
+    orcid_tag = models.tags.PersonTag.ORCID("0000-0002-1694-233X")
+    canonical = Person.virtual(
+        family_name="Beeston",
+        given_names="Samantha",
+        initials=None,
+        tussenvoegsel=None,
+        suffix=None,
+        naming_convention=NamingConvention.english,
+        type=PersonType.checked,
+        tags=(orcid_tag,) if shared_with_target else (),
+        target=None,
+    )
+    alias = Person.virtual(
+        family_name="Rigby",
+        given_names="Samantha",
+        initials=None,
+        tussenvoegsel=None,
+        suffix=None,
+        naming_convention=NamingConvention.english,
+        type=PersonType.alias,
+        tags=(orcid_tag,),
+        target=canonical,
+    )
+    unrelated = Person.virtual(
+        family_name="Smith",
+        given_names="Jane",
+        initials=None,
+        tussenvoegsel=None,
+        suffix=None,
+        naming_convention=NamingConvention.english,
+        type=PersonType.checked,
+        tags=(orcid_tag,),
+        target=None,
+    )
+    people = [canonical, alias, unrelated]
+    monkeypatch.setattr(Person, "select_valid", Mock(return_value=people))
+    Person.clear_lint_caches()
+    cfg = LintConfig(autofix=False, interactive=False)
+    try:
+        issues = [
+            str(issue)
+            for person in people
+            for issue in lint.duplicate_orcid.linter(person, cfg)
+        ]
+        # The unrelated identity must still be detected, including when only
+        # the publication alias carries the conflicting identifier.
+        assert len(issues) == 1
+        assert "0000-0002-1694-233X" in issues[0]
+        if shared_with_target:
+            assert "Rigby" not in issues[0]
+        else:
+            assert "Rigby" in issues[0] or "Smith" in issues[0]
+    finally:
+        Person.clear_lint_caches()
+
+
 @pytest.mark.parametrize(
     "convention",
     [

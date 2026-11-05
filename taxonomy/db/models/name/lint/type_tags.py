@@ -1452,18 +1452,36 @@ def infer_detail_pages_from_text(obj: Name, cfg: LintConfig) -> Iterable[LintRes
 
 @LINT.add("infer_named_after")
 def infer_named_after(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
-    if (not nam.has_type_tag(TypeTag.NoEtymology)) or nam.has_type_tag(
-        TypeTag.NamedAfter
+    if (
+        not nam.has_type_tag(TypeTag.NoEtymology)
+        or nam.has_type_tag(TypeTag.NamedAfter)
+        or nam.group is not Group.species
+        or not nam.is_patronym()
+        or nam.nomenclature_status.is_variant()
+        or nam.get_variant_base_name() is not None
     ):
         return
-    tag = nam.get_type_tag(TypeTag.CollectedBy)
-    if tag is None:
-        return
-    family_name = tag.person.family_name.lower()
-    candidates = {family_name + "i", family_name + "ii", family_name + "ae"}
 
-    if nam.root_name in candidates:
-        message = f"likely named after {tag.person}"
+    root_name = helpers.simplify_string(nam.root_name, clean_words=False)
+    matches = set()
+    for tag in nam.get_tags(nam.type_tags, TypeTag.CollectedBy):
+        family_name = helpers.simplify_string(tag.person.family_name, clean_words=False)
+        if family_name and any(
+            root_name == family_name + ending
+            for ending in ("i", "ii", "ae", "orum", "arum")
+        ):
+            matches.add(tag.person)
+
+    # An exact surname match cannot distinguish two collectors with that surname.
+    # Leave their identities for review rather than arbitrarily choosing one.
+    if len(matches) > 1:
+        people = ", ".join(
+            str(person) for person in sorted(matches, key=lambda p: p.id)
+        )
+        yield f"multiple collectors match patronym {nam.root_name}: {people}"
+        return
+    for person in matches:
+        message = f"likely named after {person}"
         yield add_tag_issue(
-            message, nam, TypeTag.NamedAfter(person=tag.person), field="type_tags"
+            message, nam, TypeTag.NamedAfter(person=person), field="type_tags"
         )

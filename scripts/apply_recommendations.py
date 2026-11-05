@@ -1855,7 +1855,10 @@ def _uses_unified_plan(recommendations: Recommendations) -> bool:
         or recommendations.staged_file_rows
         or recommendations.taxon_rows
         or recommendations.coverage_rows
-        or any(row.ref is not None for row in recommendations.article_rows)
+        or any(
+            row.ref is not None or row.backing is not None
+            for row in recommendations.article_rows
+        )
         or any(row.schema_version == 2 for row in recommendations.generic_rows)
     )
 
@@ -1909,13 +1912,33 @@ def build_plans(
 ) -> AnyRecommendationPlans:
     # Validate every family before any executor is allowed to write.
     try:
-        article_plan = article_recommendations.build_plan(recommendations.article_rows)
+        builder = virtual_proposals.ProposalBuilder()
+        new_citation_groups: dict[str, CitationGroup] = {}
+        references: dict[str, BaseModel] = dict(initial_references or {})
         item_file_plan = item_file_recommendations.build_plan(
-            recommendations.item_file_rows,
+            recommendations.item_file_rows
+        )
+        item_references = item_file_recommendations.add_virtual_models(
+            item_file_plan, builder, new_citation_groups=new_citation_groups
+        )
+        if references.keys() & item_references.keys():
+            raise RecommendationError("duplicate ItemFile reference")
+        references.update(item_references)
+        item_paths = {
+            action.recommendation.ref: (
+                action.source_path
+                if action.source_path.exists()
+                else action.destination_path
+            )
+            for action in item_file_plan.actions
+            if action.recommendation.ref is not None
+        }
+        article_plan = article_recommendations.build_plan(
+            recommendations.article_rows,
+            item_file_references=references,
+            item_file_paths=item_paths,
             initial_citation_groups=(
-                action.citation_group
-                for action in article_plan.actions
-                if action.citation_group is not None
+                action.citation_group for action in item_file_plan.actions
             ),
         )
         staged_file_plan = staged_file_recommendations.build_plan(
@@ -1943,10 +1966,10 @@ def build_plans(
             _validate_unique_intake_sources(
                 article_plan, item_file_plan, staged_file_plan
             )
-        if initial_references or _uses_unified_plan(recommendations):
-            builder = virtual_proposals.ProposalBuilder()
-            new_citation_groups: dict[str, CitationGroup] = {}
-            references: dict[str, BaseModel] = dict(initial_references or {})
+        use_unified_plan = bool(initial_references) or _uses_unified_plan(
+            recommendations
+        )
+        if use_unified_plan:
             article_references = article_recommendations.add_virtual_models(
                 article_plan, builder, new_citation_groups=new_citation_groups
             )
@@ -1975,7 +1998,6 @@ def build_plans(
             )
             references.update(generic_plan.references or {})
         else:
-            builder = None
             references = {}
             taxon_plan = taxon_recommendations.RecommendationPlan((), Counter(), {})
             generic_plan = generic_recommendations.build_plan(
@@ -2004,13 +2026,10 @@ def build_plans(
             recommendations.type_locality_rows,
             allowed_target_names=allowed_target_names,
         )
-        if builder is not None:
+        if use_unified_plan:
             type_recommendations.add_virtual_models(type_plan, builder)
             location_recommendations.add_virtual_models(location_plan, builder)
             generic_recommendations.add_virtual_models(generic_plan, builder)
-            item_file_recommendations.add_virtual_models(
-                item_file_plan, builder, new_citation_groups=new_citation_groups
-            )
             coverage_plan = coverage_recommendations.build_plan(
                 recommendations.coverage_rows, references=references
             )
@@ -2193,26 +2212,34 @@ def execute_plans(plans: AnyRecommendationPlans, *, apply: bool) -> ExecutionRes
         if isinstance(plans, UnifiedRecommendationPlan):
             replacements: dict[int, BaseModel] = {}
             created_citation_groups: dict[str, CitationGroup] = {}
+            if plans.item_file.action_counts:
+                print("ITEM FILE PLAN")
+                item_outputs = item_file_recommendations.execute_plan(
+                    plans.item_file,
+                    apply=apply,
+                    created_citation_groups=created_citation_groups,
+                )
+                for action, item_actual in zip(
+                    plans.item_file.actions, item_outputs, strict=apply
+                ):
+                    ref = action.recommendation.ref
+                    proposed = plans.references.get(ref) if ref is not None else None
+                    if proposed is not None:
+                        replacements[id(proposed)] = item_actual
             if plans.article.action_counts:
+                if plans.item_file.action_counts:
+                    print()
                 print("ARTICLE PLAN")
                 article_outputs = article_recommendations.execute_plan(
                     plans.article,
                     apply=apply,
                     created_citation_groups=created_citation_groups,
+                    replacements=replacements,
                 )
                 for ref, actual in article_outputs.items():
                     proposed = plans.references.get(ref)
                     if proposed is not None:
                         replacements[id(proposed)] = actual
-            if plans.item_file.action_counts:
-                if plans.article.action_counts:
-                    print()
-                print("ITEM FILE PLAN")
-                item_file_recommendations.execute_plan(
-                    plans.item_file,
-                    apply=apply,
-                    created_citation_groups=created_citation_groups,
-                )
             if plans.staged_file.action_counts:
                 if plans.article.action_counts or plans.item_file.action_counts:
                     print()

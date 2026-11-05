@@ -65,19 +65,18 @@ def test_report_missing_requiredness_scope_counts_and_options(
     result = shell.report_missing_requiredness([high, low], include_fields=False)
     assert result == {
         "type tag EtymologyDetail": [high],
-        "type tag LocationDetail": [high],
         "type tag SpecimenDetail": [high],
     }
     output = capsys.readouterr().out
     assert "1/1 names" in output
-    assert "3 missing obligations" in output
+    assert "2 missing obligations" in output
     result = shell.report_missing_requiredness(
         [high, low], high_coverage_only=False, include_fields=False, show_names=True
     )
-    assert result["type tag LocationDetail"] == [high, low]
+    assert result["type tag EtymologyDetail"] == [high, low]
     output = capsys.readouterr().out
     assert "2/2 names" in output
-    assert "6 missing obligations" in output
+    assert "4 missing obligations" in output
     assert "Incidental" in output
     result = shell.report_missing_requiredness(
         [high], levels=(Requiredness.desired,), include_type_tags=False

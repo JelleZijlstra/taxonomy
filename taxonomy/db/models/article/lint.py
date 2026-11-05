@@ -10,6 +10,7 @@ import unicodedata
 import urllib.parse
 from collections import defaultdict
 from collections.abc import Container, Generator, Hashable, Iterable, Sequence
+from itertools import pairwise
 from typing import Any
 
 import Levenshtein
@@ -1074,10 +1075,20 @@ def bhl_part_from_page(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
 @LINT.add("item_file")
 def check_item_file(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     tags = list(art.get_tags(art.tags, ArticleTag.ItemFile))
+    extra = list(art.get_tags(art.tags, ArticleTag.AuxiliaryPageRange))
     if not tags:
+        if extra:
+            yield "AuxiliaryPageRange requires a primary ItemFile tag"
         return
     if len(tags) > 1:
-        yield "multiple ItemFile tags; only one contiguous range is supported"
+        yield "multiple ItemFile tags; only one primary range is supported"
+    ranges = sorted((tag.start_page, tag.end_page) for tag in (*tags, *extra))
+    if any(start < 1 or end < start for start, end in ranges):
+        yield "PDF page range must be positive and ordered"
+    if any(left[1] >= right[0] for left, right in pairwise(ranges)):
+        yield "ItemFile PDF ranges overlap"
+    if extra and art.kind.is_electronic():
+        yield "AuxiliaryPageRange is only supported on ItemFile-backed Articles"
     if art.kind not in (
         ArticleKind.electronic,
         ArticleKind.alternative_version,
@@ -1107,7 +1118,13 @@ def _item_file_metadata_errors(art: Article, itf: models.ItemFile) -> Iterable[s
 def check_item_file_pdf(art: Article, cfg: LintConfig) -> Iterable[str]:
     for tag in art.get_tags(art.tags, ArticleTag.ItemFile):
         try:
-            PDFSource(tag.item_file.get_path(), tag.start_page, tag.end_page).validate()
+            extra = tuple(
+                (extra.start_page, extra.end_page)
+                for extra in art.get_tags(art.tags, ArticleTag.AuxiliaryPageRange)
+            )
+            PDFSource(
+                tag.item_file.get_path(), tag.start_page, tag.end_page, extra
+            ).validate()
         except (OSError, ValueError, RuntimeError) as exc:
             yield f"Invalid ItemFile PDF backing: {exc}"
 

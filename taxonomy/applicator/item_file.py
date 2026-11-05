@@ -73,6 +73,7 @@ class Recommendation:
     serialized_tags: tuple[Any, ...]
     citation_group: CitationGroupSpec
     file: FileSpec
+    ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +191,11 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         raise RecommendationError(
             f"line {line_number}: item_file.filename must be a plain filename"
         )
+    ref = item_file.get("ref")
+    if ref is not None and (not isinstance(ref, str) or not ref):
+        raise RecommendationError(
+            f"line {line_number}: item_file.ref must be a nonempty string"
+        )
     fields_data = item_file.get("fields", {})
     if not isinstance(fields_data, dict):
         raise RecommendationError(
@@ -211,6 +217,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     if not isinstance(tags, list):
         raise RecommendationError(f"line {line_number}: item_file.tags must be a list")
     if unknown_item_keys := set(item_file) - {
+        "ref",
         "filename",
         "fields",
         "tags",
@@ -241,6 +248,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         reason=_required_str(data, "reason", line_number),
         evidence=_parse_evidence(data.get("evidence"), line_number),
         filename=filename,
+        ref=ref,
         fields=fields,
         serialized_tags=tuple(tags),
         citation_group=_parse_citation_group(
@@ -370,6 +378,7 @@ def build_plan(
     destination_root = item_file_root.resolve()
     actions: list[PlannedAction] = []
     seen_filenames: set[str] = set()
+    seen_refs: set[str] = set()
     seen_sources: set[Path] = set()
     planned_new_citation_groups = {
         planned.spec.name: planned
@@ -378,6 +387,12 @@ def build_plan(
     }
     for recommendation in rows:
         line = recommendation.line_number
+        if recommendation.ref is not None:
+            if recommendation.ref in seen_refs:
+                raise RecommendationError(
+                    f"line {line}: duplicate ItemFile ref {recommendation.ref!r}"
+                )
+            seen_refs.add(recommendation.ref)
         if recommendation.filename in seen_filenames:
             raise RecommendationError(
                 f"line {line}: duplicate create_item_file filename "
@@ -465,7 +480,7 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
     for row in rows:
         print(
             f"line={row.line_number} action={row.action} "
-            f"confidence={row.confidence} filename={row.filename!r} "
+            f"confidence={row.confidence} ref={row.ref!r} filename={row.filename!r} "
             f"citation_group={row.citation_group.name!r} "
             f"source={row.file.source_path!r}"
         )
@@ -489,15 +504,18 @@ def add_virtual_models(
     builder: ProposalBuilder,
     *,
     new_citation_groups: dict[str, CitationGroup] | None = None,
-) -> None:
+) -> Mapping[str, ItemFile]:
     if new_citation_groups is None:
         new_citation_groups = {}
+    references: dict[str, ItemFile] = {}
     for action in plan.actions:
         context = f"line {action.recommendation.line_number} {CREATE_ITEM_FILE}"
         if action.item_file is not None:
             builder.copy(action.item_file, context=context)
+            if action.recommendation.ref is not None:
+                references[action.recommendation.ref] = action.item_file
             continue
-        builder.create(
+        item = builder.create(
             ItemFile,
             context=context,
             filename=action.recommendation.filename,
@@ -516,6 +534,14 @@ def add_virtual_models(
             end_page=action.fields.get("end_page"),
             url=action.fields.get("url"),
         )
+        item._virtual_source_path = (
+            action.source_path
+            if action.source_path.exists()
+            else action.destination_path
+        )
+        if action.recommendation.ref is not None:
+            references[action.recommendation.ref] = item
+    return references
 
 
 def _create_item_file(values: Mapping[str, Any]) -> ItemFile:
