@@ -36,6 +36,11 @@ Whole journal volumes and issues use the
 [ItemFile workflow](#whole-volume-and-issue-pdfs-itemfile) below, including source
 volumes used to back individual Articles.
 
+For a target-Name-driven campaign across volumes, use
+[itemfile-campaign](../itemfile-campaign/SKILL.md) to coordinate selection, surveys,
+coverage tracking, and batch delivery. This skill remains responsible for cataloging and
+companion extraction.
+
 An Article may use a verified ItemFile page range instead of owning a separate file. The
 only supported Article without either backing is a BOOK needed as the parent of a staged
 chapter. Non-PDF files must be parented `SUPPLEMENT` Articles. Stop and explain the
@@ -214,22 +219,38 @@ new bundle workflows should use typed refs.
 
 ### 7. Review related Names and write companion recommendations
 
-Cataloging and extraction are separate outcomes. It is often appropriate to add an
-interesting Article without immediately extracting data. By default, flag passages that
-bear directly on tracked database data, such as discussions of type localities, type
-specimens, repositories, type designations, or nomenclatural acts. Record the relevant
-Names, page locators, and a brief description of the follow-up. Run classification
-ingestion only when requested. Ingest occurrences only when the user explicitly requests
-occurrence ingestion; even a full classification ingestion does not imply creating
-`OccurrenceRecord` objects. Continue extracting applicable type-locality and specimen
-evidence when completing original-citation data.
+Cataloging and full classification ingestion are separate outcomes. It is often
+appropriate to add an interesting Article without ingesting its full classification.
+That does not defer original-name data: when the paper contains original nomenclatural
+acts in the campaign's scope, complete the companion extraction below for all of them,
+including other covered taxa in a paper selected for bats or another focal group, even
+when the rest of the classification is omitted. Catalog-only treatment is suitable for
+papers without such acts, or when the user explicitly requests cataloging alone. By
+default, flag other passages that bear directly on tracked database data, such as
+discussions of type localities, type specimens, repositories, type designations, or
+nomenclatural acts. Record the relevant Names, page locators, and a brief description of
+the follow-up. Run classification ingestion only when requested. Ingest occurrences only
+when the user explicitly requests occurrence ingestion; even a full classification
+ingestion does not imply creating `OccurrenceRecord` objects. Continue extracting
+applicable type-locality and specimen evidence when completing original-citation data.
 
 When the acquisition resolves original citations, inspect every Name whose original
 nomenclatural act is actually contained in the publication, not merely the search
 target. Prepare guarded companion recommendations setting `original_citation` and
 completing its applicable source and derived data. A later mention or redescription is
 not the original citation. Existing correct original-citation links may still need
-enrichment.
+enrichment. Inventory new names across the whole paper, including other accounts and
+legends, before declaring this extraction complete. The difficulty or length of a full
+classification is not a reason to omit a readable original description. Direct guarded
+Name updates are sufficient when CE ingestion is deferred; if proposing only the
+original-act CEs and their source-supported parents, report classification coverage as
+partial. Distinguish completion of the new-name inventory from classification coverage.
+
+Defer an individual field only for a specific evidentiary obstacle, such as an
+unreadable passage, ambiguous identity, or competing original citation. Still supply the
+supported fields and quotations. An original citation already added by the user is a
+dependency to reuse, not evidence that the remaining Detail and derived data are
+complete.
 
 Use `taxonomy/db/models/name/required_fields.py` and the Name lints as the maintained
 completion policy, rather than maintaining a separate list of requirements in this
@@ -420,8 +441,10 @@ plus a separate file move: the dedicated action guards the file size and SHA-256
   interrelationships, or geographic distribution of any living or fossil tetrapod.
   Survey contents, index, and body, including short notes and plates. Record relevant
   publications as existing, proposed, or unresolved, with inspected boundaries. An OCR
-  hit list alone is not a completed volume survey. Cataloging a relevant paper does not
-  require classification ingestion or immediate extraction from that paper.
+  hit list alone is not a completed volume survey. Full classification ingestion is
+  optional. Papers with original nomenclatural acts in scope still require the companion
+  extraction in step 7 unless the user explicitly requests cataloging alone; other
+  papers may be cataloged with follow-up flags and no immediate extraction.
 - Check existing ItemFiles by source URL/identifier, CitationGroup, series, volume,
   issue, and filename. A matching title or volume number alone does not establish the
   same source, particularly across series. Reuse an appropriate existing ItemFile; do

@@ -59,7 +59,12 @@ references; avoid duplicating them in model files.
 4. Put one-off, database-dependent generators in `recs/scripts/` and new JSONL manifests
    in `recs/manifests/`. Both are intentionally untracked. Never rewrite an applied
    manifest. For partial application, build a new retry-safe follow-up from current
-   database and filesystem state; retain the old manifest.
+   database and filesystem state; retain the old manifest. If the user interrupted
+   manual review, account for every remaining review item in the follow-up: resolve it
+   with guarded changes, record that current data already settles it, or repeat a
+   concrete unresolved review row. Carry forward the exact Article names/IDs and pages.
+   Do not assume that applying the actionable rows also resolved their manual-review
+   notes.
 5. Give every row its schema version, action, confidence, reason, evidence, and IDs,
    labels, old values, or match guards sufficient to reject stale or ambiguous state.
    Reuse records only after checking relevant context, not just their labels. Preserve

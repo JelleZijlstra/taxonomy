@@ -36,6 +36,15 @@ For a whole-paper Detail/type-data campaign, read the whole paper and cover all 
 names, taxon account/section headings, and associated formal synonymies, not just the
 target Names. Reuse and enrich existing CEs where appropriate.
 
+When full classification ingestion is explicitly deferred in an
+Article/original-citation campaign, follow
+[add-article's companion extraction rule](../add-article/SKILL.md#7-review-related-names-and-write-companion-recommendations):
+all original nomenclatural acts in scope still need citation, Detail, and supported
+derived data. This can use direct Name recommendations without CEs. A limited CE
+ingestion must retain the source-supported parents and state partial coverage; it must
+not turn omitted classification work into a manual-review blocker for readable new-name
+accounts.
+
 Preserve printed subgenera, rank markers, ligatures, and mixed capitalization in
 `CE.name`: `Blarina (Cryptotis) squamipes`, `Perameles macroura var. torosus`,
 `Lepus Washingtonii`, and names containing `æ` or `œ`. Recording the rank separately
