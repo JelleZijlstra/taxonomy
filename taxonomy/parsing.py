@@ -380,6 +380,7 @@ nickname = L('"') + name + L('"')
 given_names = (
     Optional(initials + L(" "))
     + names
+    + ZeroOrMore(L(" ") + initials + L(" ") + names)
     + Optional(L(" ") + Optional(OneOf.from_strs(name_infixes)) + initials)
     + Optional(L(" ") + nickname)
 )

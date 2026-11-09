@@ -1770,8 +1770,10 @@ def check_corrected_name(
             case Group.species:
                 if ce.rank.is_synonym and re.fullmatch(r"[a-z]+", corrected_name):
                     return
+                max_epithets = 4 if ce.rank is Rank.infrasubspecific else 3
                 if not re.fullmatch(
-                    r"[A-Z][a-z]+( (?:[a-z]+|[a-z]-[a-z]+)){1,3}", corrected_name
+                    rf"[A-Z][a-z]+( (?:[a-z]+|[a-z]-[a-z]+)){{1,{max_epithets}}}",
+                    corrected_name,
                 ):
                     yield f"incorrect species name format: {corrected_name}"
             case Group.high:

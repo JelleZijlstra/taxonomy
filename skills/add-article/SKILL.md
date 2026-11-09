@@ -114,6 +114,13 @@ genus- and species-group names (and other source elements conventionally requiri
 italics) with underscores. Title typography is metadata, not a reason to alter the
 printed spelling or capitalization beyond the ordinary rules in `docs/article.md`.
 
+Look for issue numbers and precise publication dates in internal evidence, including
+issue headers, wrappers, contents, and publication notices. Set `issue` and the most
+precise supported publication date in `year` when obtainable, with an internal
+`PublicationDate` tag recording the evidence and page locator. Distinguish publication
+from meeting, receipt, collection, and dates in adjacent papers; do not infer a month or
+day from an issue number alone.
+
 ### 3. Check current database state
 
 Use `CLIRM_READONLY=1` for every inspection. Check for:
@@ -401,25 +408,24 @@ make the row verbose.
 
 ### 9. Review and validate
 
-Run all three views with the repository interpreter:
+Run review, snapshot simulation, and dry run with the repository interpreter:
 
 ```bash
 CLIRM_READONLY=1 /Users/jelle/py/venvs/taxonomy314/bin/python \
-  scripts/apply_recommendations.py recs/manifests/<file>.jsonl --review
-CLIRM_READONLY=1 /Users/jelle/py/venvs/taxonomy314/bin/python \
   scripts/apply_recommendations.py recs/manifests/<file>.jsonl \
-  --virtual-lint-issues-only
-CLIRM_READONLY=1 /Users/jelle/py/venvs/taxonomy314/bin/python \
-  scripts/apply_recommendations.py recs/manifests/<file>.jsonl --dry-run
+  --review --review-manual --simulate-apply --dry-run
 ```
 
 `--review` is database- and network-independent. Planning verifies the current database,
 expands the DOI, resolves parents in manifest order, requires an existing destination
 folder for every file, checks PDF magic bytes where applicable plus size and SHA-256 for
 all formats, and blocks name, DOI, CitationGroup, parent, or destination conflicts.
-Virtual lint is advisory; inspect every reported Article, CitationGroup, Person, and
-companion Name issue. Resolve every `VIRTUAL_LINT_ISSUES` title-formatting finding,
-including `must_have_italics`, rather than treating it as harmless advisory noise.
+Snapshot simulation uses private file copies and PDF-text caches so proposed Articles
+are visible to SQL-backed lint and their PDFs can be read. Inspect remaining Article,
+CitationGroup, Person, and companion Name issues, including title-formatting findings
+such as `must_have_italics`. Virtual lint remains useful as a preliminary check. Bundles
+containing `replace_article_file` or `move_to_not_cataloged` still require virtual lint;
+these actions are not supported by snapshot simulation.
 
 Do not use `--apply`. Tell the user where the staged file and manifest are, summarize
 CrossRef overrides, fuller author identities, representative filename choices, any new

@@ -34,10 +34,12 @@ downloads.
 
 Distinguish selection scope from extraction scope. A focus on extant bats or mammals
 normally prioritizes which volumes to acquire. Unless the user narrows the survey, the
-default relevant-Article scope is taxonomy, nomenclature, interrelationships, or
-geographic distribution of any living or fossil tetrapod. State this scope in the ledger
-before surveying. Within it, cover all original nomenclatural acts in selected papers,
-including taxa other than those that motivated acquisition.
+default relevant-Article scope is anything known to be directly relevant to the database
+(e.g., because there is a missing original_citation in the Article), plus anything
+relevant to the taxonomy, nomenclature, interrelationships, or geographic distribution
+of any high-coverage taxon, such as a mammal, turtle, or any fossil tetrapod. State this
+scope in the ledger before surveying. Within it, cover all original nomenclatural acts
+in selected papers, including taxa other than those that motivated acquisition.
 
 Honor the requested number of distinct ItemFiles, counting multiple target Names or
 Articles in one volume only once. On continuation, consult previous ledgers and current
@@ -63,10 +65,9 @@ do not substitute a different work or claim the requested count was reached.
 
 ## 3. Survey each volume and catalog its relevant Articles
 
-Inspect contents, indexes, and body, including short communications, reviews containing
-nomenclatural acts, and plates. Use OCR for discovery, then verify relevant passages and
-Article boundaries against page images. An OCR hit list is not a completed survey.
-Record uninspected page ranges explicitly.
+Inspect contents, indexes, and body, including short communications and reviews
+containing nomenclatural acts. Use OCR for discovery, then verify relevant passages and
+Article boundaries against page images.
 
 Maintain an Article ledger for each ItemFile: title, exact existing or proposed catalog
 name, ID/ref, printed pages, physical PDF range, auxiliary ranges, and status (existing,
@@ -80,6 +81,9 @@ detached plates with auxiliary ranges. Contributions published in installments o
 different dates are distinct Articles, not one Article assembled from discontinuous
 ranges. Verify each paper's authors and publication date independently of the volume's
 title-page year; retain unresolved date evidence rather than guessing release order.
+Look for issue numbers and precise publication dates in issue headers, wrappers,
+contents, and publication notices, and include them when supported by that internal
+evidence, following `add-article`'s date-evidence guidance.
 
 ## 4. Extract source-backed data
 
@@ -121,13 +125,12 @@ retry-safe rows and cross-batch integration. Preserve applied manifests unchange
 refresh live state before preparing follow-ups and account for every outstanding manual
 review, including ones the user stopped reviewing.
 
-Run native review, manual review, dry run, and complete-proposal virtual lint as
-specified by the shared skills. Article/ItemFile intake bundles currently require
-virtual lint rather than the database-only snapshot simulation. Include classification
-review and reconciliation when CEs are proposed. Resolve actionable diagnostics; report
-unresolved evidence, unavailable checks, ordinary autofixes, and simulation limitations
-distinctly. Do not add duplicate autofix rows or lint ignores to make extraction appear
-complete.
+Run native review, manual review, dry run, and complete-proposal snapshot simulation as
+specified by the shared skills. The simulation supports Article/ItemFile intake using
+private file copies. Include classification review and reconciliation when CEs are
+proposed. Resolve actionable diagnostics; report unresolved evidence, unavailable
+checks, ordinary autofixes, and simulation limitations distinctly. Do not add duplicate
+autofix rows or lint ignores to make extraction appear complete.
 
 Maintain separate coverage counts for:
 

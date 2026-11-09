@@ -71,7 +71,7 @@ references; avoid duplicating them in model files.
    idempotence and validate the complete manifest before handoff. Account for every
    staged intake file as described in the Article reference.
 6. Run review, dry run, and complete-proposal autofix simulation using the repository's
-   interpreter. For database-only manifests:
+   interpreter, including manifests that create Articles and ItemFiles:
 
    ```bash
    CLIRM_READONLY=1 /Users/jelle/py/venvs/taxonomy314/bin/python \
@@ -87,8 +87,10 @@ references; avoid duplicating them in model files.
    execution failures, and `SIMULATION_INCOMPLETE` resource checks. Simulation is
    offline and does not settle source judgments or manual-review rows.
 
-   Article/ItemFile creation and file-intake manifests are not supported by snapshot
-   simulation; use `--virtual-lint-issues-only` instead and disclose its graph
+   Article/ItemFile intake runs on private copies of the files, with PDF extraction and
+   indexing confined to the temporary workspace. File replacement and discard actions
+   (`replace_article_file`, `move_to_not_cataloged`) are not supported; for bundles
+   containing those actions, use `--virtual-lint-issues-only` and disclose its graph
    limitations. This in-memory mode also remains useful for a quick preliminary check.
    Do not treat its dependent diagnostics as manual problems when snapshot autofixes
    resolve them. Do not turn simulated or deferred autofixes into duplicate manifest

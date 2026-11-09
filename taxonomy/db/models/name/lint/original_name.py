@@ -3,7 +3,13 @@ from collections.abc import Iterable
 from typing import assert_never
 
 from taxonomy.db import helpers, models
-from taxonomy.db.constants import Group, NomenclatureStatus, SpeciesNameKind, Status
+from taxonomy.db.constants import (
+    Group,
+    NomenclatureStatus,
+    Rank,
+    SpeciesNameKind,
+    Status,
+)
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.lint import field_issue
 from taxonomy.db.models.lint_types import LintResult
@@ -18,6 +24,7 @@ def _make_con_messsage(nam: Name, text: str) -> str:
 
 
 CON_REGEX = re.compile(r"^[A-Z][a-z]+( [a-z]+){0,3}$")
+CON_INFRASUBSPECIFIC_REGEX = re.compile(r"^[A-Z][a-z]+( [a-z]+){0,4}$")
 CON_GENUS_FAMILY_REGEX = re.compile(r"^[A-Z][a-z]+$")
 CON_HIGH_REGEX = re.compile(r"^(Pan-|Apo-|Zoo-)?[A-Z][a-z]+$")
 
@@ -41,7 +48,10 @@ def check_corrected_original_name(nam: Name, cfg: LintConfig) -> Iterable[str]:
             f" {nam.corrected_original_name!r}",
         )
     if nam.group is Group.species:
-        con_regex = CON_REGEX
+        if nam.original_rank is Rank.infrasubspecific:
+            con_regex = CON_INFRASUBSPECIFIC_REGEX
+        else:
+            con_regex = CON_REGEX
     elif nam.group is Group.high:
         con_regex = CON_HIGH_REGEX
     else:
@@ -68,7 +78,9 @@ def check_corrected_original_name(nam: Name, cfg: LintConfig) -> Iterable[str]:
             yield _make_con_messsage(nam, f"does not match root_name {nam.root_name!r}")
     elif nam.group is Group.species:
         parts = nam.corrected_original_name.split(" ")
-        if len(parts) not in (2, 3, 4):
+        if len(parts) not in (2, 3, 4) and not (
+            len(parts) == 5 and nam.original_rank is Rank.infrasubspecific
+        ):
             yield _make_con_messsage(nam, "is not a valid species or subspecies name")
         elif parts[-1] != nam.root_name:
             emended = nam.get_tag_target(NameTag.AsEmendedBy)

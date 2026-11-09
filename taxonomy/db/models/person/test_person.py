@@ -9,6 +9,23 @@ from taxonomy.db.models.article.citations import format_authors
 from .person import Person
 
 
+def test_given_names_preserve_medial_initial() -> None:
+    assert parsing.matches_grammar("Edward A. Wood", parsing.given_names_pattern)
+    person = Person.virtual(
+        family_name="Tayler",
+        given_names="Edward A. Wood",
+        naming_convention=NamingConvention.english,
+        type=PersonType.unchecked,
+        initials=None,
+        suffix=None,
+        tussenvoegsel=None,
+    )
+    assert person.get_full_name() == "Edward A. Wood Tayler"
+    assert person.get_initials() == "E.A.W."
+    assert not parsing.matches_grammar("Edward . Wood", parsing.given_names_pattern)
+    assert not parsing.matches_grammar("Edward A.  Wood", parsing.given_names_pattern)
+
+
 def _vietnamese_person() -> Person:
     return Person.virtual(
         family_name="Nguyen",

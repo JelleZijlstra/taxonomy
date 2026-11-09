@@ -27,10 +27,11 @@ Rows already applied according to their guards are skipped without prompting. Ad
 ``--virtual-lint`` to construct the final proposed model states in memory and run
 advisory lint before the dry run or apply step. Use ``--virtual-lint-issues-only`` to
 run the same lint while printing only unresolved ``VIRTUAL_LINT_ISSUES``. Virtual
-lint cannot project new rows into SQL queries. For database-only manifests, use
+lint cannot project new rows into SQL queries. Use
 ``--simulate-apply`` to apply recommendations and run noninteractive cleanup in a
-disposable SQLite snapshot, then report final residual issues. This offline mode
-keeps the live database read-only and cannot be combined with application/editing.
+disposable SQLite snapshot, including Article/ItemFile intake on private file copies,
+then report final residual issues. This offline mode keeps the live database and
+source files unchanged and cannot be combined with application/editing.
 Virtual lint reports progress to stderr every 1,000 objects and at each pass boundary,
 including elapsed time. Flags
 compose: static review views run first, followed by the validated classification view,
@@ -2666,9 +2667,9 @@ def main() -> None:
         "--simulate-apply",
         action="store_true",
         help=(
-            "apply a database-only manifest and noninteractive lint autofixes to a "
-            "disposable SQLite snapshot, then report final residuals; offline, "
-            "source database stays read-only, no editing or file intake"
+            "apply recommendations and noninteractive lint autofixes to a disposable "
+            "SQLite snapshot with private Article/ItemFile intake copies, then report "
+            "final residuals; offline, source database and files stay unchanged"
         ),
     )
     parser.add_argument(

@@ -30,6 +30,7 @@ from taxonomy.db.models.person import AuthorTag
 
 from .lint.base import LINT
 from .lint.ce_mapping import infer_included_species, infer_tags_from_mapped_entries
+from .lint.original_name import check_corrected_original_name
 from .lint.other import duplicate_name, parse_date
 from .lint.page_link import infer_bhl_page_id
 from .lint.type_locality import (
@@ -55,6 +56,57 @@ from .lint.variants import (
     take_over_name_issue,
 )
 from .name import Name, NameTag, TypeTag
+
+
+@pytest.mark.parametrize(
+    ("name", "rank", "valid"),
+    [
+        ("Equus caballus", Rank.species, True),
+        ("Equus caballus domesticus", Rank.variety, True),
+        ("Equus caballus domesticus arabicus", Rank.subvariety, True),
+        ("Equus caballus domesticus arabicus nobilis", Rank.infrasubspecific, True),
+        ("Equus caballus domesticus arabicus nobilis", Rank.species, False),
+        ("Equus caballus domesticus arabicus nobilis", Rank.subvariety, False),
+        (
+            "Equus caballus domesticus arabicus nobilis minor",
+            Rank.infrasubspecific,
+            False,
+        ),
+        ("Equus caballus domesticus arabicus Nobilis", Rank.infrasubspecific, False),
+    ],
+)
+@pytest.mark.parametrize(
+    "status", [NomenclatureStatus.infrasubspecific, NomenclatureStatus.name_combination]
+)
+def test_corrected_original_name_infrasubspecific(
+    name: str, rank: Rank, status: NomenclatureStatus, *, valid: bool
+) -> None:
+    nam = Name.virtual(
+        group=Group.species,
+        original_name=name,
+        corrected_original_name=name,
+        original_rank=rank,
+        root_name=name.rsplit(maxsplit=1)[-1],
+        nomenclature_status=status,
+    )
+    issues = list(check_corrected_original_name(nam, LintConfig()))
+    assert bool(issues) is not valid
+
+
+def test_five_word_name_checks_root_name() -> None:
+    nam = Name.virtual(
+        group=Group.species,
+        corrected_original_name="Equus caballus domesticus arabicus nobilis",
+        original_rank=Rank.infrasubspecific,
+        root_name="vulgaris",
+        nomenclature_status=NomenclatureStatus.infrasubspecific,
+    )
+    assert list(check_corrected_original_name.linter(nam, LintConfig())) == [
+        (
+            "corrected original name 'Equus caballus domesticus arabicus nobilis'"
+            " does not match root_name 'vulgaris'"
+        )
+    ]
 
 
 def test_infer_bhl_page_from_name_and_classification_anchors(

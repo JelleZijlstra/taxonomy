@@ -398,6 +398,35 @@ def test_corrected_name_single_letter_prefix(name: str, *, valid: bool) -> None:
     assert bool(issues) is not valid
 
 
+@pytest.mark.parametrize(
+    ("name", "rank", "valid"),
+    [
+        ("Equus caballus", Rank.species, True),
+        ("Equus caballus domesticus", Rank.variety, True),
+        ("Equus caballus domesticus arabicus", Rank.subvariety, True),
+        ("Equus caballus domesticus arabicus nobilis", Rank.infrasubspecific, True),
+        ("Equus caballus domesticus arabicus nobilis", Rank.species, False),
+        ("Equus caballus domesticus arabicus nobilis", Rank.subvariety, False),
+        (
+            "Equus caballus domesticus arabicus nobilis minor",
+            Rank.infrasubspecific,
+            False,
+        ),
+        ("Equus caballus domesticus arabicus Nobilis", Rank.infrasubspecific, False),
+    ],
+)
+def test_corrected_name_infrasubspecific(name: str, rank: Rank, *, valid: bool) -> None:
+    ce = ClassificationEntry.virtual(
+        name=name,
+        rank=rank,
+        tags=(ClassificationEntryTag.NormalizedName(name),),
+        article=_ARTICLE,
+    )
+    with substitute_virtual_models([ce]):
+        issues = list(check_corrected_name(ce, LintConfig()))
+    assert bool(issues) is not valid
+
+
 def test_referenced_usage_year_considers_all_cited_sources() -> None:
     usages = [
         ClassificationEntry.virtual(article=Article.virtual(year=str(year)))

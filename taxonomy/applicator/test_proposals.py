@@ -81,6 +81,17 @@ def test_new_proposal_has_no_origin() -> None:
     assert builder.build() == (ProposedModel(location, ("new Location",)),)
 
 
+def test_update_of_new_proposal_reuses_original_preview() -> None:
+    builder = ProposalBuilder()
+    location = builder.create(Location, context="intake", name="New", tags=())
+    # Generic updates use replacement() and fall back to copy() when needed.
+    assert builder.replacement(location) is location
+    updated = builder.copy(location, context="follow-up")
+    updated.name = "Corrected"
+    assert updated is location
+    assert builder.build() == (ProposedModel(location, ("intake", "follow-up")),)
+
+
 def test_print_lint_results_marks_output_as_best_effort(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

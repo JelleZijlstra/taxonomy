@@ -6,7 +6,7 @@ editing and application require the user's explicit authorization.
 
 ## Virtual lint diagnostics
 
-For database-only manifests, prefer the complete-proposal snapshot check:
+Prefer the complete-proposal snapshot check, including Article/ItemFile creation:
 
 ```bash
 CLIRM_READONLY=1 /Users/jelle/py/venvs/taxonomy314/bin/python \
@@ -23,11 +23,13 @@ all affected/discovered objects so earlier, now-resolved messages are omitted.
 
 The caller and source database remain read-only. Only the child process enables writes,
 against its private snapshot; network access, external file writes and interactive input
-are blocked. Source caches can be read but cannot be updated. The snapshot is deleted
-afterward, including on failure. No library files are moved. Article/ItemFile creation
-and file-intake actions are rejected; use ordinary virtual lint for those manifests.
-Edits to existing Article metadata are supported. Application/editing flags and
-`--skip-invalid` cannot be combined with this mode.
+are blocked. Article/ItemFile intake runs on private file copies, and PDF text
+extraction and indexing use temporary stores. Existing source files remain available
+read-only. The snapshot and private files are deleted afterward, including on failure.
+No library or intake files are moved. File replacement and discard actions
+(`replace_article_file` and `move_to_not_cataloged`) remain unsupported; use ordinary
+virtual lint for those manifests. Edits to existing Article metadata are supported.
+Application/editing flags and `--skip-invalid` cannot be combined with this mode.
 
 Read `SIMULATION_SUMMARY` for applied structured fixes, created objects, final
 diagnostic counts, execution failures and the cleanup limit. `SIMULATION_ISSUES`
