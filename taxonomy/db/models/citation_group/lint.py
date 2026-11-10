@@ -188,7 +188,10 @@ def check_too_many_bhl_bibliographies(
         yield f"has {num_bhl_biblios} BHL bibliographies"
 
 
-@LINT.add("infer_bhl_from_children", required_resources={LintResource.SLOW})
+@LINT.add(
+    "infer_bhl_from_children",
+    required_resources={LintResource.SLOW, LintResource.NETWORK},
+)
 def infer_bhl_biblio_from_children(
     cg: CitationGroup, cfg: LintConfig
 ) -> Iterable[LintResult]:
@@ -218,7 +221,7 @@ def infer_bhl_biblio_from_children(
         yield add_tag_issue(message, cg, tag)
 
 
-@LINT.add("infer_bhl_biblio")
+@LINT.add("infer_bhl_biblio", required_resources={LintResource.NETWORK})
 def infer_bhl_biblio(cg: CitationGroup, cfg: LintConfig) -> Iterable[LintResult]:
     if cg.get_bhl_title_ids():
         return

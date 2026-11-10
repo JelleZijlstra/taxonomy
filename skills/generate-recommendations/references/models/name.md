@@ -46,6 +46,16 @@ and bibliographic evidence in `CitationDetail` as appropriate. Preserve printed 
 numbers even when catalogues or structured data disagree; explain discrepancies outside
 the quotation.
 
+Before deferring a type or original-citation question, follow concrete references in
+stored evidence and the sources, using verified Articles already in the library where
+available. Compare earlier usages and later catalogues or revisions with the original
+account. In particular, distinguish a later author's assertion of a "holotype" from an
+actual type fixation: inspect the original series and the later wording, and assess any
+claimed lectotype selection under the applicable Code provisions. Do not infer a
+designation solely from the label or override an original designation with a later
+assertion. Record the inspected source and page, the resulting judgment, and any
+specific missing comparison in recommendation evidence.
+
 When correcting existing CE evidence, inspect the mapped Name for already-transferred
 Detail tags. Include necessary guarded companion repairs so incorrect quotations do not
 survive or transfer back. Retain distinct useful evidence and record source

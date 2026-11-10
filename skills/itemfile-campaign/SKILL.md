@@ -110,7 +110,16 @@ repository, or nomenclatural discussions, with affected Names and page locators.
 full classification is requested, use `ingest-classification` for source-faithful
 coverage and reconciliation. Even then, create occurrences only when explicitly asked.
 
+Before deferring a source question, follow concrete references in stored evidence and
+the paper, checking the existing library first. Compare relevant earlier usages and
+later type discussions with the original account under the shared Name evidence rules.
+Record what was inspected and any specific source that remains unavailable.
+
 For genuine uncertainty, supply the supported fields and defer only the unresolved part.
+Use manual-review rows for a concrete unresolved decision or source comparison. When
+retaining uncertainty is the supported conclusion, record the missing information and
+reason in the ledger rather than repeatedly asking the user to review an unknown
+accession or repository. Follow the shared recommendation skill's disposition rules.
 Every manual-review note about a candidate citation must include its exact Article
 catalog name, ID or bundle ref, relevant page, and concrete unresolved question; include
 competing Articles when known. Unmapped new names also need an explicit disposition. Do
@@ -138,6 +147,10 @@ Maintain separate coverage counts for:
 - relevant Articles existing, proposed, or unresolved;
 - original acts inventoried and Names enriched, already complete, or deferred; and
 - classification coverage, if requested, separately from original-name extraction.
+
+For review follow-ups, separately count evidence-backed corrections, cases closed with a
+retain-uncertainty recommendation, and still-open questions, including newly discovered
+ones. Closing a review row does not mean the missing information has been found.
 
 A clean lint result validates modeled data constraints; the survey and original-act
 ledger establish which sources and names were actually reviewed. Audit those ledgers

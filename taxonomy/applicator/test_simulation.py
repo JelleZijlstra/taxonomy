@@ -343,7 +343,11 @@ def test_simulation_launcher_keeps_parent_readonly_and_discards_snapshot(
     roots = []
 
     def run(*args: Any, **kwargs: Any) -> Any:
-        roots.append(Path(kwargs["cwd"]))
+        root = Path(kwargs["cwd"])
+        roots.append(root)
+        worker_options = config.parse_config_file(root / "taxonomy.ini")
+        assert worker_options.data_path == root / "data"
+        assert worker_options.data_path.is_dir()
         return real_run(*args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", run)

@@ -2,7 +2,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from taxonomy.apis import issn_registry, nlmcatalog
+from taxonomy.apis import bhl, issn_registry, nlmcatalog
 from taxonomy.db.constants import ArticleType
 from taxonomy.db.issn import is_valid_issn, normalize_issn
 from taxonomy.db.models.base import LintConfig, LintResource
@@ -216,6 +216,17 @@ def test_no_coverage_is_not_an_error_and_offline_does_not_query(
     assert list(lint.populate_abbreviated_title(cg, cfg)) == []
     assert list(lint.check_issn_metadata(cg, cfg)) == []
     search.assert_not_called()
+
+
+def test_offline_bhl_inference_does_not_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    lookup = Mock(side_effect=AssertionError("offline BHL lookup"))
+    monkeypatch.setattr(bhl, "get_title_to_data", lookup)
+    monkeypatch.setattr(CitationGroup, "get_names", lookup)
+    cg = group("Example")
+    cfg = LintConfig(available_resources=frozenset({LintResource.SLOW}))
+    assert list(lint.infer_bhl_biblio(cg, cfg)) == []
+    assert list(lint.infer_bhl_biblio_from_children(cg, cfg)) == []
+    lookup.assert_not_called()
 
 
 def test_failed_external_check_preserves_ignore(

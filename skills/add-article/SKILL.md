@@ -101,6 +101,12 @@ checking that it represents the same person and preserves at least as much detai
 publication. Otherwise supply the fuller author components so application can create an
 unchecked Person; leave uncertain identities separate.
 
+Inspect the printed byline before searching for fuller author identities. For initials
+that remain, prefer institutional authority records or work-specific evidence, checking
+the person's dates, affiliation, and subject against the publication. A matching surname
+and initials alone do not establish identity; retain the printed form when plausible
+identifications conflict.
+
 Resolve `specify_authors` findings before handoff: if inspection confirms that the
 publication gives only initials and no fuller identity is verified, include
 `ArticleTag.InitialsOnly` in the Article tags and record the inspected byline in

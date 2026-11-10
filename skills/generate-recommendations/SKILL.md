@@ -56,15 +56,22 @@ references; avoid duplicating them in model files.
    no change needed, reviewed but deferred, or not yet reviewed. Give each deferral its
    evidence, unresolved question, and useful next step. Resolve routine choices from
    existing instructions; ask only for a material policy decision that remains open.
+   Reserve `manual_review` for a concrete unresolved decision or source comparison. When
+   the evidence supports retaining uncertainty, record that conclusion, the missing
+   information, and sources checked in the ledger and relevant row evidence; do not
+   create a recurring manual review solely for an unknown accession, repository, or
+   identity. Preserve genuine conflicts and unexamined concrete literature leads as open
+   questions. Report retain-uncertainty dispositions separately from corrections that
+   actually resolve the missing information.
 4. Put one-off, database-dependent generators in `recs/scripts/` and new JSONL manifests
    in `recs/manifests/`. Both are intentionally untracked. Never rewrite an applied
    manifest. For partial application, build a new retry-safe follow-up from current
    database and filesystem state; retain the old manifest. If the user interrupted
    manual review, account for every remaining review item in the follow-up: resolve it
-   with guarded changes, record that current data already settles it, or repeat a
-   concrete unresolved review row. Carry forward the exact Article names/IDs and pages.
-   Do not assume that applying the actionable rows also resolved their manual-review
-   notes.
+   with guarded changes, record that current data already settles it, document a
+   supported retain-uncertainty conclusion, or repeat a concrete unresolved review row.
+   Carry forward the exact Article names/IDs and pages. Do not assume that applying the
+   actionable rows also resolved their manual-review notes.
 5. Give every row its schema version, action, confidence, reason, evidence, and IDs,
    labels, old values, or match guards sufficient to reject stale or ambiguous state.
    Reuse records only after checking relevant context, not just their labels. Preserve
@@ -86,6 +93,11 @@ references; avoid duplicating them in model files.
    database remains read-only. Report the summary, unresolved findings, cleanup-limit or
    execution failures, and `SIMULATION_INCOMPLETE` resource checks. Simulation is
    offline and does not settle source judgments or manual-review rows.
+
+   Run the final complete-proposal validation after the last manifest edit. If resolving
+   findings changes the proposal, rerun it before handoff; an earlier clean result does
+   not cover the edited bundle. Check interactions between changed fields and existing
+   tags rather than reviewing each correction only in isolation.
 
    Article/ItemFile intake runs on private copies of the files, with PDF extraction and
    indexing confined to the temporary workspace. File replacement and discard actions

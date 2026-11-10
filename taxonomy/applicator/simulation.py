@@ -72,6 +72,10 @@ def run_simulation(manifest: Path) -> None:
             if isinstance(value, Path)
         }
         section.update(use_sqlite="true", db_filename=str(database))
+        # Even offline BHL lookups may initialize their cache directory. Keep
+        # this mutable cache inside the guarded workspace, like extracted text.
+        section["data_path"] = str(root / "data")
+        (root / "data").mkdir()
         section["pdf_text_path"] = str(root / "pdf_text")
         section["search_db_filename"] = str(root / "search.db")
         # Intake stores extracted pages here. Simulation does not run full-text
