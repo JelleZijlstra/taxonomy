@@ -73,17 +73,24 @@ def test_classification_entry_create_allows_comma_separated_pages() -> None:
     )
 
 
-def test_classification_entry_create_rejects_page_ranges() -> None:
+@pytest.mark.parametrize(
+    "page",
+    [
+        "12-13",
+        "xii",
+        "pl. iii",
+        "10, pl. i",
+        "12, @legend to pl. II",
+        "@no. 58, @no. 59",
+    ],
+)
+def test_classification_entry_create_allows_source_page_locators(page: str) -> None:
     article = Article.virtual(name="Test classification.pdf")
-
-    with pytest.raises(
-        recommendations.RecommendationError, match="comma-separated page numbers"
-    ):
-        recommendations._validate_create_invariants(
-            ClassificationEntry,
-            {"article": article, "page": "12-13", "parent": None},
-            context="line 1",
-        )
+    recommendations._validate_create_invariants(
+        ClassificationEntry,
+        {"article": article, "page": page, "parent": None},
+        context="line 1",
+    )
 
 
 def test_classification_entry_create_preserves_raw_page() -> None:
@@ -120,7 +127,8 @@ def test_classification_entry_create_preserves_raw_page() -> None:
 
 
 @pytest.mark.parametrize(
-    "page", ["@", "@ ", "@@no. 58", "@no. 58, @no. 59", "@no. 58\npage 1", "@no. 58 ["]
+    "page",
+    ["@", "@ ", "@@no. 58", "@no. 58\npage 1", "@no. 58 [", "12,", "12,,13", "twelve"],
 )
 def test_classification_entry_create_rejects_malformed_raw_page(page: str) -> None:
     with pytest.raises(recommendations.RecommendationError, match="raw page"):

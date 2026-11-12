@@ -242,10 +242,13 @@ papers without such acts, or when the user explicitly requests cataloging alone.
 default, flag other passages that bear directly on tracked database data, such as
 discussions of type localities, type specimens, repositories, type designations, or
 nomenclatural acts. Record the relevant Names, page locators, and a brief description of
-the follow-up. Run classification ingestion only when requested. Ingest occurrences only
-when the user explicitly requests occurrence ingestion; even a full classification
-ingestion does not imply creating `OccurrenceRecord` objects. Continue extracting
-applicable type-locality and specimen evidence when completing original-citation data.
+the follow-up. Run full classification ingestion only when requested. For competing
+original citations, record focused CEs for each inspected early usage under the
+[campaign's publication-comparison rule](../itemfile-campaign/SKILL.md#4-extract-source-backed-data),
+even when full classification is omitted. Ingest occurrences only when the user
+explicitly requests occurrence ingestion; even a full classification ingestion does not
+imply creating `OccurrenceRecord` objects. Continue extracting applicable type-locality
+and specimen evidence when completing original-citation data.
 
 When the acquisition resolves original citations, inspect every Name whose original
 nomenclatural act is actually contained in the publication, not merely the search

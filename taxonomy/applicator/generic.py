@@ -7,7 +7,6 @@ foreign-key and enum values use structured JSON representations.
 
 import enum
 import json
-import re
 import typing
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -1218,24 +1217,16 @@ def _validate_create_invariants(
 ) -> None:
     if model.__name__ == "ClassificationEntry":
         page = values.get("page")
-        raw_page_is_valid = False
-        if isinstance(page, str) and page.startswith("@"):
-            parts = list(parse_page_text(page))
-            raw_page_is_valid = (
-                len(parts) == 1
-                and parts[0].is_raw
-                and bool(parts[0].text)
-                and str(parts[0]) == page
-                and not any(char in page for char in "\r\n")
-                and not list(parts[0].lint())
-            )
+        parts = list(parse_page_text(page)) if isinstance(page, str) else []
         if (
-            not isinstance(page, str)
-            or re.fullmatch(r"[1-9][0-9]*(?:, [1-9][0-9]*)*", page) is None
-        ) and not raw_page_is_valid:
+            not parts
+            or any(not part.text or list(part.lint()) for part in parts)
+            or ", ".join(map(str, parts)) != page
+            or any(char in page for char in "\r\n")
+        ):
             raise RecommendationError(
-                f"{context}: ClassificationEntry.page must be one or more "
-                "comma-separated page numbers or one valid @-prefixed raw page"
+                f"{context}: ClassificationEntry.page must contain valid "
+                "comma-separated page locators (including plates and @-prefixed raw pages)"
             )
         parent = values.get("parent")
         article = values.get("article")

@@ -115,6 +115,17 @@ the paper, checking the existing library first. Compare relevant earlier usages 
 later type discussions with the original account under the shared Name evidence rules.
 Record what was inspected and any specific source that remains unavailable.
 
+When several publications compete as the original citation, record ClassificationEntries
+for all inspected early usages, including notices, abstracts, full accounts, and nomina
+nuda. Reuse existing CEs where present. Preserve each source's spelling and
+availability, and distinguish an unavailable act from the later available Name. This
+focused CE work is required even when full classification ingestion is not requested:
+retaining the competing usages lets lint reconsider priority after publication dates are
+corrected. Choose the original citation and spelling from the earliest available act
+supported by the evidence; an earlier nomen nudum does not establish priority. Leave
+unresolved publication order explicit rather than suppressing a valid date-comparison
+lint.
+
 For genuine uncertainty, supply the supported fields and defer only the unresolved part.
 Use manual-review rows for a concrete unresolved decision or source comparison. When
 retaining uncertainty is the supported conclusion, record the missing information and
