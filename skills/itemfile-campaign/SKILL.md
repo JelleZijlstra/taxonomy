@@ -2,26 +2,29 @@
 name: itemfile-campaign
 description: >-
   Run a target-Name-driven literature campaign: locate and download whole volumes or
-  issues as ItemFiles, survey them for relevant Articles, and extract original-citation
-  and source-backed Name data into reviewed, unapplied recommendations. Use for batches
-  of BHL or other online volumes selected to fill missing citations or Detail/type data,
-  including campaigns focused on a taxonomic group.
+  issues as ItemFiles, catalog Articles demonstrably needed to fill database gaps, and
+  extract original-citation and source-backed Name data into reviewed, unapplied
+  recommendations. Use for batches of BHL or other online volumes selected to fill
+  missing citations or Detail/type data, including campaigns focused on a taxonomic
+  group. Broader discovery of relevant Articles is an optional, explicitly requested
+  mode.
 ---
 
 # ItemFile campaign
 
-Use target Names to find promising volumes, then catalog the relevant papers and extract
-their data. Deliver staged files, guarded native recommendation JSONL, and a coverage
-ledger. Keep database access read-only with `CLIRM_READONLY=1`; leave application and
-catalog file moves to the user.
+Use target Names and demonstrated database gaps to select volumes and Articles, then
+extract the needed data. Deliver staged files, guarded native recommendation JSONL, and
+a coverage ledger. Keep database access read-only with `CLIRM_READONLY=1`; leave
+application and catalog file moves to the user.
 
 This skill owns campaign orchestration. Use [add-article](../add-article/SKILL.md) for
 source acquisition, ItemFile/Article creation, and companion extraction, and
 [generate-recommendations](../generate-recommendations/SKILL.md) for guards, evidence,
 validation, and delivery. Read those skills before preparing recommendations. Load
 [ingest-classification](../ingest-classification/SKILL.md) when CE work is requested;
-full classification ingestion is optional, and occurrences require a separate explicit
-request.
+the focused publication-comparison exception in section 4 also uses that skill.
+Classification ingestion is not a default campaign deliverable, and occurrences require
+a separate explicit request.
 
 ## 1. Select targets and define scope
 
@@ -32,20 +35,70 @@ citations, relevant gaps, and selection reasons. Prefer targets whose citations 
 identify an accessible volume; cluster targets sharing a volume to avoid redundant
 downloads.
 
-Distinguish selection scope from extraction scope. A focus on extant bats or mammals
-normally prioritizes which volumes to acquire. Unless the user narrows the survey, the
-default relevant-Article scope is anything known to be directly relevant to the database
-(e.g., because there is a missing original_citation in the Article), plus anything
-relevant to the taxonomy, nomenclature, interrelationships, or geographic distribution
-of any high-coverage taxon, such as a mammal, turtle, or any fossil tetrapod. State this
-scope in the ledger before surveying. Within it, cover all original nomenclatural acts
-in selected papers, including taxa other than those that motivated acquisition.
+Choose the Article-selection mode and state it in the ledger. These selection rules also
+govern campaign cataloging performed through `add-article`:
+
+- **Database gaps (default):** Add an Article only when inspected evidence demonstrates
+  its use for a concrete database gap or correction. Record the affected record IDs (or
+  justified proposed records), the missing or disputed data, and the relevant passage.
+  Examples include a missing `original_citation`, type or Detail data, or evidence
+  needed to resolve a specific publication-priority question. A necessary bibliographic
+  parent also qualifies through its documented dependency. Additional gaps discovered in
+  the volume may qualify even when unrelated to the initial target Names. General
+  taxonomic relevance, a new description, or membership in a high-coverage group alone
+  is insufficient; do not invent new database work just to justify cataloging a paper.
+- **Broader discovery (opt-in):** When explicitly requested, also trawl for other
+  relevant Articles within the user's stated taxonomic/topic scope. These may include
+  papers without new descriptions and papers on low-coverage tetrapod groups, even
+  without a demonstrated current database gap. Record their relevance separately from
+  gap-driven additions. A request for a full campaign or complete volume surveys does
+  not by itself enable this mode.
+
+The default is based on demonstrated utility, not the presence of a new description: a
+paper without original acts can qualify by supplying needed type or other evidence.
+Article selection and extraction scope remain distinct. Once a paper is selected, cover
+all original nomenclatural acts in scope within it, including taxa other than those that
+motivated its selection. Broader discovery does not enable classification or occurrence
+ingestion by default.
+
+Surface the expected scale when the inventory reveals substantially more work than the
+target-Name count suggests; continue the authorized scope without imposing an approval
+pause.
 
 Honor the requested number of distinct ItemFiles, counting multiple target Names or
 Articles in one volume only once. On continuation, consult previous ledgers and current
 database state to avoid presenting already completed volumes as new work. Use bounded
 batches when useful, but do not impose an unrequested pilot, approval pause, or fixed
 number of agents. Account for the entire requested scope.
+
+### Establish shared conventions before scaling extraction
+
+Use a small, representative end-to-end slice of the authorized work to check the shared
+generator and native schema before repeating its patterns across volumes. Include the
+different record/action types actually needed, with difficult cases such as author
+homonyms, variant Names, or competing publications when present. This is an internal
+preflight, not a reduced-scope pilot or a separate delivery checkpoint.
+
+Establish shared handling of:
+
+- Existing and proposed Article, ItemFile, and Person identities, duplicate detection,
+  stable refs, and dependency ordering. Resolve author variants and homonyms early;
+  preserve full printed names, use the model's initial formatting, and distinguish
+  source-only identities from independently checked biographies.
+- Printed pages, physical PDF positions, and source links. Keep first-act locators and
+  quotation spans distinct; verify that typed page links refer to the pages allowed by
+  their fields. Apply issue/date and title conventions consistently.
+- Name status and group-specific fields/tags, including whether a target's current
+  nomenclatural status permits an original citation. Establish CE scope separately under
+  section 4; do not generate CEs merely to make extraction visible to lint.
+- Which proposed actions the current simulator supports. Plan separate checks for
+  unsupported file actions before the final run, and disclose their validation limits.
+
+Use native review/planning and focused virtual lint or a small disposable simulation
+where needed to test these patterns. When using authorized parallel agents, share the
+same conventions, identity registry, and generator helpers; assign ownership of shared
+records. Integrate an early slice from each distinct extraction pattern so systematic
+errors are corrected once in the shared generator, before they spread.
 
 ## 2. Locate and stage the volumes
 
@@ -63,17 +116,22 @@ and intake-closure rules. Do not split out separate Article PDFs. If the source 
 incomplete or inaccessible, record the specific gap and continue with other candidates;
 do not substitute a different work or claim the requested count was reached.
 
-## 3. Survey each volume and catalog its relevant Articles
+## 3. Survey each volume and catalog Articles within the selected mode
 
-Inspect contents, indexes, and body, including short communications and reviews
-containing nomenclatural acts. Use OCR for discovery, then verify relevant passages and
-Article boundaries against page images.
+Inspect contents and indexes and search the body for candidates, including short
+communications and reviews. In default mode, check candidates against database gaps
+before undertaking full cataloging and companion extraction; general-interest hits
+outside that scope do not require exhaustive reading or catalog metadata. In broader
+discovery mode, also survey the requested topics for relevant papers. Use OCR for
+discovery, then verify qualifying passages and Article boundaries against page images.
 
 Maintain an Article ledger for each ItemFile: title, exact existing or proposed catalog
 name, ID/ref, printed pages, physical PDF range, auxiliary ranges, and status (existing,
-proposed, unresolved, or excluded with reason). Distinguish printed page numbers, BHL
-page IDs, and one-based PDF positions. Account for every relevant publication
-discovered, including ones unrelated to the original target Names.
+proposed, unresolved, or excluded with reason). For every proposed Article, include its
+demonstrated database need, necessary dependency, or opt-in discovery rationale.
+Distinguish printed page numbers, BHL page IDs, and one-based PDF positions. Account for
+qualifying publications, including ones unrelated to the initial targets. Brief
+exclusion notes suffice for inspected candidates that do not qualify.
 
 Use `add-article` to prepare each missing extensionless ItemFile-backed Article and any
 bibliographic dependencies. Reuse and, where supported, enrich existing Articles. Attach
@@ -98,14 +156,24 @@ derived data. An already correct citation does not mean the accompanying data ar
 complete. Direct guarded Name updates suffice; omitting full classification work is not
 a reason to defer readable original descriptions.
 
+Do not create CEs by default. A request for full volume surveys, Article cataloging, or
+companion Name extraction does not request classification ingestion. Keep the complete
+original-act inventory and unmapped-name evidence in source ledgers, with direct Name
+recommendations where identity is established and explicit dispositions otherwise. Do
+not turn every act, contextual mention, or unmapped name into a CE, or build genus and
+higher-rank scaffolding simply to organize that inventory. Preserve existing CEs and
+reuse them when relevant.
+
 Use the maintained Name required-field and lint policy referenced by `add-article` to
 assess the final proposed state with its Article attached. Keep quotations separate from
 interpretation, and add source-specific absence tags only after source inspection. Do
 not maintain a second list of required fields here. If an extraction obligation escapes
 lint, fix or report the missing lint rule.
 
-Papers without original acts in scope may be cataloged without immediate extraction.
-Flag passages directly relevant to tracked data, such as type-locality, type-specimen,
+For a paper selected to fill a database gap, extract the evidence needed for that gap
+even if it contains no original acts. In broader discovery mode, a paper without
+original acts or an identified gap may receive catalog-only treatment. Flag additional
+passages directly relevant to tracked data, such as type-locality, type-specimen,
 repository, or nomenclatural discussions, with affected Names and page locators. When
 full classification is requested, use `ingest-classification` for source-faithful
 coverage and reconciliation. Even then, create occurrences only when explicitly asked.
@@ -115,16 +183,19 @@ the paper, checking the existing library first. Compare relevant earlier usages 
 later type discussions with the original account under the shared Name evidence rules.
 Record what was inspected and any specific source that remains unavailable.
 
-When several publications compete as the original citation, record ClassificationEntries
-for all inspected early usages, including notices, abstracts, full accounts, and nomina
-nuda. Reuse existing CEs where present. Preserve each source's spelling and
-availability, and distinguish an unavailable act from the later available Name. This
-focused CE work is required even when full classification ingestion is not requested:
-retaining the competing usages lets lint reconsider priority after publication dates are
-corrected. Choose the original citation and spelling from the earliest available act
-supported by the evidence; an earlier nomen nudum does not establish priority. Leave
-unresolved publication order explicit rather than suppressing a valid date-comparison
-lint.
+The default has a focused exception: when several publications genuinely compete as the
+original citation, record ClassificationEntries for the inspected early usages needed to
+resolve that question, including relevant notices, abstracts, full accounts, and nomina
+nuda. A known reprint or later mention of an already established original does not by
+itself trigger this exception. Record the concrete publication question that warrants
+each CE set; include only necessary source-supported parents. Reuse existing CEs where
+present. Preserve each source's spelling and availability, and distinguish an
+unavailable act from the later available Name. This focused CE work is required even
+when full classification ingestion is not requested: retaining the competing usages lets
+lint reconsider priority after publication dates are corrected. Choose the original
+citation and spelling from the earliest available act supported by the evidence; an
+earlier nomen nudum does not establish priority. Leave unresolved publication order
+explicit rather than suppressing a valid date-comparison lint.
 
 For genuine uncertainty, supply the supported fields and defer only the unresolved part.
 Use manual-review rows for a concrete unresolved decision or source comparison. When
@@ -145,17 +216,37 @@ retry-safe rows and cross-batch integration. Preserve applied manifests unchange
 refresh live state before preparing follow-ups and account for every outstanding manual
 review, including ones the user stopped reviewing.
 
-Run native review, manual review, dry run, and complete-proposal snapshot simulation as
-specified by the shared skills. The simulation supports Article/ItemFile intake using
-private file copies. Include classification review and reconciliation when CEs are
-proposed. Resolve actionable diagnostics; report unresolved evidence, unavailable
-checks, ordinary autofixes, and simulation limitations distinctly. Do not add duplicate
-autofix rows or lint ignores to make extraction appear complete.
+Validate in increasing scope. Use cheap schema/planning checks and focused lint on
+changed records while extraction is underway. Audit the combined proposal for shared
+identities, duplicate/conflicting changes, refs, page links, Name-status compatibility,
+Article-selection evidence, CE scope, and intake closure before running the expensive
+complete simulation. Include classification review and reconciliation only when CEs are
+proposed. Do not defer author reconciliation or other campaign-wide metadata audits
+until after that run.
+
+Once the integrated bundle is stable, run native review, manual review, dry run, and
+complete-proposal snapshot simulation as specified by the shared skills. The simulation
+supports Article/ItemFile intake using private file copies. If it exposes problems,
+collect the full diagnostic set, group shared causes, and batch corrections across all
+affected records before rerunning. Check corrected subsets cheaply first. Do not rerun
+the whole snapshot after each small formatting fix or each agent's individual update.
+Reserve a final combined run for the stabilized revision; further runs need a new
+change, failure, or unresolved concern that warrants them. Do not relax final validation
+to save a run.
+
+Keep full logs as artifacts and inspect compact summaries and changed diagnostics in
+context. Track which findings were fixed, are ordinary autofixes, or remain supported
+uncertainties/resource limits, so unchanged findings are not researched repeatedly.
+Resolve actionable diagnostics; do not add duplicate autofix rows or lint ignores to
+make extraction appear complete. For unsupported actions, record exactly which checks
+were performed and which rows were excluded from simulation; identify the validated
+manifest revision and any derived subset.
 
 Maintain separate coverage counts for:
 
 - ItemFiles selected, downloaded/reused, surveyed, and still incomplete;
-- relevant Articles existing, proposed, or unresolved;
+- qualifying Articles existing, proposed, or unresolved, separating demonstrated
+  database needs/dependencies from opt-in discovery additions;
 - original acts inventoried and Names enriched, already complete, or deferred; and
 - classification coverage, if requested, separately from original-name extraction.
 

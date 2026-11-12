@@ -11,6 +11,7 @@ from taxonomy.db.models.classification_entry.ce import ClassificationEntryTag
 from taxonomy.db.models.item_file import ItemFile
 from taxonomy.db.models.lint import add_tag_issue, replace_tag_issue
 from taxonomy.db.models.lint_types import LintResult
+from taxonomy.db.models.name.citation_match import article_may_contain_pages
 from taxonomy.db.models.name.name import ExperimentalLintCondition as Exp
 from taxonomy.db.models.name.name import Name, TypeTag
 from taxonomy.db.models.name.page import get_unique_page_text
@@ -85,26 +86,49 @@ def item_file_for_authority_link(nam: Name, cfg: LintConfig) -> Iterable[str]:
     """If no original_citation but AuthorityPageLink exists, and that link maps to a
     BHL item for which we have an ItemFile, report it.
 
-    This helps surface cases where an ItemFile exists that could be used to
-    derive the original citation.
+    Interactively offer associated Articles with matching printed pages before
+    falling back to bursting the ItemFiles.
     """
     if nam.original_citation is not None:
         return
     tags = list(nam.get_tags(nam.type_tags, TypeTag.AuthorityPageLink))
-    seen: set[ItemFile] = set()
+    items: list[ItemFile] = []
     for tag in tags:
         matches = [
             itf
             for itf in models.item_file.get_matching_item_files(tag.url)
-            if itf not in seen
+            if itf not in items
         ]
-        seen.update(matches)
+        items.extend(matches)
         for itf in matches:
             message = f"authority page link points to existing ItemFile {itf}"
             yield message
-            if cfg.interactive:
-                print(f"{nam}: {message}")
-                itf.burst()
+    if not cfg.interactive or not items:
+        return
+    page_text = nam.page_described or ", ".join(
+        tag.page for tag in tags if tag.page != "NA"
+    )
+    candidates = dict.fromkeys(
+        article
+        for item in items
+        for article in item.get_articles()
+        if article_may_contain_pages(article, page_text)
+    )
+    for article in candidates:
+        print(f"{nam}: possible original citation for pages {page_text}: {article!r}")
+        if getinput.yes_no(
+            f"Set {article.name} as original_citation? ",
+            callbacks=article.get_wrapped_adt_callbacks(),
+        ):
+            nam.original_citation = article
+            return
+    if candidates:
+        return
+    for item in items:
+        print(f"{nam}: no matching Article in {item}; opening burst")
+        item.burst()
+        if nam.original_citation is not None:
+            return
 
 
 _seen_pages: set[tuple[int, str]] = set()
