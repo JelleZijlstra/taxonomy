@@ -60,6 +60,7 @@ from taxonomy.db.models.base import (
 )
 from taxonomy.db.models.citation_group import CitationGroup
 from taxonomy.db.models.item_file import ItemFile as ItemFileModel
+from taxonomy.db.models.library_file import LibraryFile
 from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.person import (
     AuthorTag,
@@ -67,6 +68,8 @@ from taxonomy.db.models.person import (
     PersonLevel,
     get_new_authors_list,
 )
+from taxonomy.library import integration as library_integration
+from taxonomy.library.references import PDFReference
 
 from . import jstor_db
 from .folder_tree import FolderTree
@@ -728,7 +731,12 @@ class Article(BaseModel):
         """Provide information for a file."""
         super().full_data()
         if self.kind == ArticleKind.electronic:
-            subprocess.call(["ls", "-l", str(self.get_path())])
+            if reference := library_integration.primary(self):
+                print(
+                    f"Library file: {reference.sha256}; {reference.size_bytes} bytes; archived={reference.version_id is not None}"
+                )
+            else:
+                subprocess.call(["ls", "-l", str(self.get_path())])
 
     def add_to_clipboard(self) -> None:
         getinput.add_to_clipboard(self.name)
@@ -740,7 +748,12 @@ class Article(BaseModel):
                 f"Are you sure you want to remove file {self.name}?"
             ):
                 return
-        if self.kind == ArticleKind.electronic and self.path:
+        library_integration.preserve_legacy(self)
+        if (
+            self.kind == ArticleKind.electronic
+            and self.path
+            and not library_integration.enabled()
+        ):
             self.get_path().unlink()
         print(f"File {self.name} removed.")
         self.kind = ArticleKind.removed
@@ -754,7 +767,9 @@ class Article(BaseModel):
         if self == target:
             print("Can't merge into yourself")
             return
-        if self.kind == ArticleKind.electronic:
+        library_integration.preserve_legacy(self)
+        library_integration.preserve_merge(self, target)
+        if self.kind == ArticleKind.electronic and not library_integration.enabled():
             if not force:
                 if not getinput.yes_no(
                     "Are you sure you want to remove the electronic copy of"
@@ -789,6 +804,16 @@ class Article(BaseModel):
     def change_folder(self) -> None:
         if self.kind is not ArticleKind.electronic:
             return
+        if library_integration.enabled():
+            library_integration.preserve_legacy(self)
+            old_folder = self.path
+            try:
+                models.article.set_path.folder_suggestions(self, allow_skip=True)
+                self.write_launcher()
+            except Exception:
+                self.path = old_folder
+                raise
+            return
         old_path = self.get_path()
         if not models.article.set_path.folder_suggestions(self, allow_skip=True):
             return
@@ -809,6 +834,16 @@ class Article(BaseModel):
         assert newname is not None, "help the type checker"
         oldname = self.name
         if oldname == newname:
+            return
+        if library_integration.enabled():
+            library_integration.preserve_legacy(self)
+            self.name = newname
+            try:
+                self.write_launcher()
+            except Exception:
+                self.name = oldname
+                raise
+            self.create_redirect_static(oldname, self)
             return
         if (
             self.kind is ArticleKind.electronic
@@ -900,10 +935,15 @@ class Article(BaseModel):
 
         # Save under item_file_path so we can create ItemFile immediately
         filename = f"{item_id}.pdf"
-        target_dir = _options.item_file_path
+        target_dir = (
+            _options.new_path
+            if library_integration.enabled()
+            else _options.item_file_path
+        )
         target_dir.mkdir(parents=True, exist_ok=True)
         path = target_dir / filename
-        path.write_bytes(resp.content)
+        with path.open("xb") as stream:
+            stream.write(resp.content)
 
         # Create ItemFile with fields derived from this Article
         item_url = f"https://www.biodiversitylibrary.org/item/{item_id}"
@@ -915,6 +955,8 @@ class Article(BaseModel):
             url=item_url,
         )
         print(f"Created {itf}")
+        if library_integration.enabled():
+            itf.promote_file(path, reason="BHL ItemFile download")
         if edit:
             print("Opening editor to fix fields…")
             itf.edit()
@@ -942,10 +984,42 @@ class Article(BaseModel):
             print("Not a PDF file")
             return None
         # https://blog.greg.technology/2024/01/02/how-do-you-ocr-on-a-mac.html
-        subprocess.check_call(["shortcuts", "run", "ocr-text", "-i", self.get_path()])
+        with library_integration.local_path(self) as path:
+            subprocess.check_call(["shortcuts", "run", "ocr-text", "-i", path])
         return subprocess.check_output(["pbpaste"], text=True)
 
     def removefirstpage(self) -> bool:
+        if library_integration.enabled():
+            from taxonomy.library.service import configured_library
+
+            library_integration.preserve_legacy(self)
+            reference = library_integration.primary(self)
+            if reference is None:
+                raise ValueError("An owned PDF is required")
+            reason = "Removed first page from a working copy"
+            with configured_library() as library:
+                replacement = library.work_copy(
+                    reference, owner="article", owner_id=self.id, reason=reason
+                )
+                with library.local_file(reference) as original:
+                    subprocess.check_call(
+                        [
+                            "gs",
+                            "-dBATCH",
+                            "-dNOPAUSE",
+                            "-q",
+                            "-sDEVICE=pdfwrite",
+                            "-dFirstPage=2",
+                            f"-sOUTPUTFILE={replacement}",
+                            str(original),
+                        ]
+                    )
+            subprocess.check_call(["open", str(replacement)])
+            if getinput.yes_no("Promote this replacement, retaining the original?"):
+                self.promote_file(replacement, reason=reason)
+                return True
+            print(f"Working copy retained for review: {replacement}")
+            return False
         temp_path = self.get_path().parent / "tmp.pdf"
         path = self.get_path()
         subprocess.check_call(
@@ -1037,10 +1111,39 @@ class Article(BaseModel):
 
     def get_path(self) -> Path:
         """Returns the full path to this file."""
+        if library_integration.primary(self) is not None:
+            raise ValueError(
+                "Managed document: use get_pdf_source().local() or openf(), not get_path()"
+            )
+        return self.get_legacy_path()
+
+    def get_legacy_path(self) -> Path:
         if not self.isfile():
             raise ValueError("path() called on a non-file")
         out = self.relative_path()
         return _options.library_path / out / self.name
+
+    @property
+    def primary_file(self) -> models.LibraryFile | None:
+        reference = library_integration.primary(self)
+        return (
+            models.LibraryFile(reference.file_id)
+            if reference is not None and reference.file_id is not None
+            else None
+        )
+
+    def get_pdf_reference(self) -> PDFReference | None:
+        return library_integration.pdf_reference(self)
+
+    def promote_file(self, path: Path, *, reason: str) -> None:
+        library_integration.promote(self, path, reason=reason)
+        self.write_launcher()
+
+    def write_launcher(self) -> None:
+        from taxonomy.library.launchers import write_article
+
+        if library_integration.enabled() and (self.isfile() or self.has_pdf()):
+            write_article(self)
 
     def path_list(self) -> list[str]:
         if self.path is None:
@@ -1060,19 +1163,19 @@ class Article(BaseModel):
 
     def burst(self) -> None:
         """Invoke the article burst workflow for this file's name in the burst folder."""
-        options = config.get_options()
-        full_path = self.get_path()
-        if not full_path.exists():
-            print(f"File does not exist: {full_path}")
-            return
-
         from .check import LsFile, burst
 
-        ls = LsFile(options.library_path / self.relative_path(), self.name)
-        # For ItemFiles, do not archive/move the original file after bursting.
-        burst(ls, archive_original=False)
+        with library_integration.local_path(self) as path:
+            burst(LsFile(path.parent, path.name), archive_original=False)
 
-    def openf(self, place: str = "catalog") -> None:
+    def openf(
+        self, place: str = "catalog", *, _seen: frozenset[int] = frozenset()
+    ) -> None:
+        if self.id in _seen:
+            raise ValueError("Cycle in Article open target")
+        seen = _seen | {self.id}
+        if place == "catalog" and library_integration.open_document(self):
+            return
         if place == "catalog" and not self.kind.is_electronic():
             source = self.get_pdf_source()
             if source is not None:
@@ -1084,7 +1187,7 @@ class Article(BaseModel):
                 return
         if self.kind not in (ArticleKind.electronic, ArticleKind.alternative_version):
             if self.parent is not None:
-                self.parent.openf()
+                self.parent.openf(_seen=seen)
             else:
                 print("openf: error: not a file, cannot open")
             return
@@ -1195,6 +1298,16 @@ class Article(BaseModel):
         PartLocation offsets are relative to the parent's selected PDF pages.
         Without a PartLocation, a part inherits its parent's entire selection.
         """
+        reference = library_integration.pdf_reference(self)
+        if reference is not None:
+            legacy = (
+                library_integration.legacy_path(self)
+                if library_integration.primary(self)
+                else None
+            )
+            return library_integration.source(reference, legacy=legacy)
+        if library_integration.primary(self) is not None:
+            return None
         identity = self.id
         if identity in _seen:
             raise ValueError("Cycle in Article PDF parent chain")
@@ -1244,21 +1357,56 @@ class Article(BaseModel):
             return f"Page {page} (PDF backing changed; reindex needed)"
         return f"Page {page}"
 
+    def get_indexed_page_label(
+        self, page: int, *, reference: PDFReference | None = None
+    ) -> str:
+        reference = reference or _search.get_indexed_source(self.id)
+        if reference is None:
+            return self.get_pdf_page_label(page)
+        source_page = PDFSource(
+            Path(), reference.start_page, reference.end_page, reference.auxiliary_ranges
+        ).page_number(page)
+        changed = reference.cache_key() != (
+            current.cache_key() if (current := self.get_pdf_reference()) else None
+        )
+        suffix = "; earlier scan" if changed else ""
+        return f"Page {page} (source PDF page {source_page}{suffix})"
+
+    def open_indexed_source(self, *, expected_source: str) -> None:
+        from taxonomy.library.references import ConflictError
+
+        reference = _search.get_indexed_source(self.id)
+        if reference is None or reference.cache_key() != expected_source:
+            raise ConflictError("Search result is stale; search again before opening")
+        from taxonomy.library.service import configured_library
+
+        with configured_library() as library:
+            # Older indexes can predate the archive receipt for the same bytes.
+            file = (
+                library.catalog.file(reference.file.file_id)
+                if reference.file.file_id is not None
+                else reference.file
+            )
+            library.open(file, name=self.name, selection=reference)
+
     def getpdfcontent(self) -> str:
         source = self.get_pdf_source()
         if source is None:
             raise ValueError(f"attempt to get PDF content for non-file {self}")
-        source.validate()
-        first_page = PDFSource(source.path, source.start_page, source.start_page)
-        return subprocess.check_output(first_page.command("-")).decode(
-            "utf-8", "replace"
-        )
+        with source.local() as local:
+            local.validate()
+            first_page = PDFSource(local.path, local.start_page, local.start_page)
+            return subprocess.check_output(first_page.command("-")).decode(
+                "utf-8", "replace"
+            )
 
     def get_all_pdf_pages(self) -> list[str]:
-        text_path = self.store_pdf_content()
-        if text_path is None:
+        source = self.get_pdf_source()
+        if source is None:
             return []
-        return split_pdf_text(text_path.read_text())
+        return split_pdf_text(
+            source.read_text(_options.pdf_text_path / f"{self.id}.txt")
+        )
 
     def store_pdf_content(self, *, force: bool = False) -> Path | None:
         source = self.get_pdf_source()
@@ -1269,10 +1417,21 @@ class Article(BaseModel):
 
     def index_pdf_for_search(self, *, force_extract: bool = False) -> int:
         """Replace indexed pages with the current selection, numbered from one."""
-        text_path = self.store_pdf_content(force=force_extract)
-        pages = [] if text_path is None else split_pdf_text(text_path.read_text())
+        source = self.get_pdf_source()
+        pages = (
+            []
+            if source is None
+            else split_pdf_text(
+                source.read_text(
+                    _options.pdf_text_path / f"{self.id}.txt", force=force_extract
+                )
+            )
+        )
         _search.replace_article_pages(
-            self.id, pages=pages, year=self.valid_numeric_year()
+            self.id,
+            pages=pages,
+            year=self.valid_numeric_year(),
+            source=source.reference if source is not None else None,
         )
         return len(pages)
 
@@ -2144,6 +2303,8 @@ class ArticleTag(adt.ADT):
 
     # Supporting pages (usually plates) in the primary ItemFile, not installments.
     AuxiliaryPageRange(start_page=int, end_page=int, tag=37)  # type: ignore[name-defined]
+
+    SecondaryFile(file=LibraryFile, role=str, source_url=str, comment=str, tag=38)  # type: ignore[name-defined]
 
 
 def citation_order_sort_key(art: Article) -> tuple[object, ...]:

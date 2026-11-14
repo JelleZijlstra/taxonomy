@@ -671,7 +671,10 @@ def test_inline_citation_group_is_planned_and_created(tmp_path: Path) -> None:
     assert created_articles == ["Endodontidae.pdf", "Endodontidae Pacific.pdf"]
 
 
-def test_completed_exact_state_is_idempotent(tmp_path: Path) -> None:
+@pytest.mark.parametrize("managed", [False, True])
+def test_completed_exact_state_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, managed: bool
+) -> None:
     pdf = _pdf_bytes()
     new_path = tmp_path / "new"
     library_path = tmp_path / "library"
@@ -679,6 +682,20 @@ def test_completed_exact_state_is_idempotent(tmp_path: Path) -> None:
     destination_dir = library_path / "Mollusca"
     destination_dir.mkdir(parents=True)
     (destination_dir / "Endodontidae.pdf").write_bytes(pdf)
+    if managed:
+        from taxonomy.library.references import FileRef
+
+        (destination_dir / "Endodontidae.pdf").unlink()
+        destination_dir.rmdir()
+        library_path.rmdir()
+        monkeypatch.setattr(recommendations, "enabled", lambda: True)
+        monkeypatch.setattr(
+            recommendations,
+            "primary",
+            lambda _: FileRef(
+                hashlib.sha256(pdf).hexdigest(), len(pdf), version_id="v1"
+            ),
+        )
     cg = _citation_group()
     person = SimpleNamespace(
         family_name="Solem",

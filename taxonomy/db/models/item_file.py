@@ -24,20 +24,24 @@ from taxonomy.db.constants import Managed, Markdown
 from taxonomy.db.models.citation_group import lint as cg_lint
 from taxonomy.db.url_cache import CacheDomain, run_query
 from taxonomy.getinput import CallbackMap
+from taxonomy.library import integration as library_integration
 
 from .base import ADTField, BaseModel, LintConfig
 from .citation_group import CitationGroup
+from .library_file import LibraryFile
 from .lint import IgnoreLint, Lint, field_issue
 from .lint_types import LintResult
 
 if TYPE_CHECKING:
     from .article import Article
+    from .article.pdf import PDFSource
 
 
 class ItemFileTag(ADT):
     IFComment(text=Markdown, tag=1)  # type: ignore[name-defined]
     IFAlternativeUrl(url=Managed, tag=2)  # type: ignore[name-defined]
     IFAdditionalVolume(text=Managed, tag=3)  # type: ignore[name-defined]
+    IFSecondaryFile(file=LibraryFile, role=str, source_url=str, comment=str, tag=4)  # type: ignore[name-defined]
 
 
 class ItemFile(BaseModel):
@@ -61,14 +65,47 @@ class ItemFile(BaseModel):
     tags = ADTField[ItemFileTag](is_ordered=False)
 
     def open(self) -> None:
+        if library_integration.open_document(self):
+            return
         subprocess.check_call(["open", str(self.get_path())])
 
     def get_path(self) -> Path:
+        if library_integration.primary(self) is not None:
+            raise ValueError("Managed ItemFile: use get_pdf_source().local() or open()")
+        return self.get_legacy_path()
+
+    def get_legacy_path(self) -> Path:
         if self.is_virtual and self._virtual_source_path is not None:
             return self._virtual_source_path
         options = get_options()
         item_file_path = options.item_file_path
         return item_file_path / self.filename
+
+    @property
+    def primary_file(self) -> LibraryFile | None:
+        from .library_file import LibraryFile
+
+        reference = library_integration.primary(self)
+        return (
+            LibraryFile(reference.file_id)
+            if reference is not None and reference.file_id is not None
+            else None
+        )
+
+    def get_pdf_source(self) -> PDFSource:
+        from taxonomy.library.references import PDFReference
+
+        from .article.pdf import PDFSource
+
+        reference = library_integration.primary(self)
+        if reference is not None:
+            return library_integration.source(
+                PDFReference(reference), legacy=self.get_legacy_path()
+            )
+        return PDFSource(self.get_path())
+
+    def promote_file(self, path: Path, *, reason: str) -> None:
+        library_integration.promote(self, path, reason=reason)
 
     def get_pdf_matching_cache_dir(self) -> Path:
         return get_options().pdf_text_path / "item_file_matching"
@@ -77,8 +114,9 @@ class ItemFile(BaseModel):
         """Prepare reusable text and labels for Article range inference."""
         from .article.pdf_matching import get_pdf_text_index
 
+        source = self.get_pdf_source()
         index = get_pdf_text_index(
-            self.get_path(), self.get_pdf_matching_cache_dir(), progress=print
+            source, self.get_pdf_matching_cache_dir(), progress=print
         )
         print(f"Cached text and labels for {len(index.pages)} PDF pages")
 
@@ -125,7 +163,8 @@ class ItemFile(BaseModel):
 
     def detect_url_suggestion(self) -> str | None:
         """Return a suggested URL for this ItemFile without mutating it."""
-        link = extract_first_page_link(self.get_path())
+        with self.get_pdf_source().local() as source:
+            link = extract_first_page_link(source.path)
         if link is not None:
             parsed = urlparse.parse_url(link)
             if isinstance(
@@ -142,14 +181,18 @@ class ItemFile(BaseModel):
         return None
 
     @classmethod
-    def create_from_filename(cls, filename: str) -> Self | None:
+    def create_from_filename(
+        cls, filename: str, *, source: Path | None = None
+    ) -> Self | None:
         cg = CitationGroup.getter(None).get_one(
             prompt="Citation group> ",
-            callbacks=_make_cb_map(get_options().item_file_path / filename),
+            callbacks=_make_cb_map(source or get_options().item_file_path / filename),
         )
         if cg is None:
             return None
         itf = cls.create(filename=filename, citation_group=cg)
+        if source is not None and library_integration.enabled():
+            itf.promote_file(source, reason="Manual ItemFile intake")
         for field in ("volume", "issue", "url"):
             itf.fill_field(field)
         itf.detect_url()
@@ -171,25 +214,24 @@ class ItemFile(BaseModel):
         """Invoke the article burst workflow for this file's name in the burst folder."""
         from .article.check import LsFile, burst
 
-        options = get_options()
-        full_path = options.item_file_path / self.filename
-        if not full_path.exists():
-            print(f"File not found in burst path: {full_path}")
-            return
-        ls = LsFile(options.item_file_path, self.filename)
-        # For ItemFiles, do not archive/move the original file after bursting.
-        burst(ls, archive_original=False, item_file=self)
+        with self.get_pdf_source().local() as source:
+            burst(
+                LsFile(source.path.parent, source.path.name),
+                archive_original=False,
+                item_file=self,
+            )
 
     def virtual_burst(self) -> None:
         """Catalog page ranges without creating separate Article PDFs."""
         from .article.check import LsFile, burst
 
-        burst(
-            LsFile(get_options().item_file_path, self.filename),
-            archive_original=False,
-            item_file=self,
-            virtual=True,
-        )
+        with self.get_pdf_source().local() as source:
+            burst(
+                LsFile(source.path.parent, source.path.name),
+                archive_original=False,
+                item_file=self,
+                virtual=True,
+            )
 
     def get_articles(self) -> Iterable["Article"]:
         from .article import Article, ArticleTag
@@ -213,6 +255,11 @@ class ItemFile(BaseModel):
 
     @classmethod
     def check(cls) -> None:
+        if library_integration.enabled():
+            from .article.check import check
+
+            check(dry_run=True)
+            return
         options = get_options()
         existing_on_disk = {
             f.name for f in options.item_file_path.iterdir() if f.is_file()
@@ -288,8 +335,12 @@ class ItemFile(BaseModel):
                     )
                 if itf is None:
                     # Fallback to manual flow
-                    shutil.move(full_path, options.item_file_path / f.name)
-                    itf = cls.create_from_filename(f.name)
+                    if not library_integration.enabled():
+                        shutil.move(full_path, options.item_file_path / f.name)
+                    itf = cls.create_from_filename(
+                        f.name,
+                        source=full_path if library_integration.enabled() else None,
+                    )
                 if itf is not None:
                     print(f"Created {itf}")
             # Ask whether to move to the "Not to be cataloged" folder
@@ -336,7 +387,7 @@ class ItemFile(BaseModel):
 
         # Move file into the item_file_path before creating DB object.
         dest = options.item_file_path / filename
-        if full_path != dest:
+        if full_path != dest and not library_integration.enabled():
             shutil.move(full_path, dest)
 
         match verdict["type"]:
@@ -359,6 +410,8 @@ class ItemFile(BaseModel):
                     volume=volume,
                     issue=issue,
                 )
+                if library_integration.enabled():
+                    itf.promote_file(full_path, reason="ItemFile intake")
                 itf.detect_url()
                 return itf
             case "book":
@@ -375,6 +428,8 @@ class ItemFile(BaseModel):
                 if cg is None:
                     return None
                 itf = cls.create(filename=filename, citation_group=cg, title=title)
+                if library_integration.enabled():
+                    itf.promote_file(full_path, reason="ItemFile intake")
                 itf.detect_url()
                 return itf
             case _:

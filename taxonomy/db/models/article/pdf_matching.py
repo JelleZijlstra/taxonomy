@@ -131,7 +131,11 @@ def _read_index(cache: Path, source_key: str) -> PDFTextIndex:
 
 
 def get_pdf_text_index(
-    path: Path, cache_dir: Path, *, progress: Callable[[str], None] | None = None
+    path: Path | PDFSource,
+    cache_dir: Path,
+    *,
+    progress: Callable[[str], None] | None = None,
+    source_key: str | None = None,
 ) -> PDFTextIndex:
     """Cache text and labels on disk, with a small in-process working set.
 
@@ -139,18 +143,27 @@ def get_pdf_text_index(
     Cache identity includes path, size, mtime and ctime. Interrupted extraction
     cannot leave a partial cache, and file changes invalidate old evidence.
     """
-    source = PDFSource(path.resolve())
+    source = (
+        path
+        if isinstance(path, PDFSource)
+        else PDFSource(path.resolve(), immutable_key=source_key)
+    )
     key = source.cache_key()
-    cache = cache_dir / f"{hashlib.sha256(str(source.path).encode()).hexdigest()}.json"
+    identity = (
+        source.immutable_key if source.immutable_key is not None else str(source.path)
+    )
+    cache = cache_dir / f"{hashlib.sha256(identity.encode()).hexdigest()}.json"
     try:
         return _read_index(cache, key)
     except OSError, ValueError:
         pass
-    with pymupdf.open(source.path) as doc:
+    with source.local(use=False) as local, pymupdf.open(local.path) as doc:
         if not doc.is_pdf or doc.needs_pass:
             raise ValueError(f"Not a readable PDF: {path}")
         if progress is not None:
-            progress(f"indexing embedded text: {path.name} ({len(doc)} PDF pages)")
+            progress(
+                f"indexing embedded text: {source.path.name} ({len(doc)} PDF pages)"
+            )
         # Some files have a partial label tree. PyMuPDF's get_label() raises
         # IndexError for pages before its first entry; those pages have no label.
         first_label = min(
@@ -225,8 +238,8 @@ class RangeMatches:
 
 
 def matching_ranges(
-    article: Path,
-    item: Path,
+    article: Path | PDFSource,
+    item: Path | PDFSource,
     *,
     cache_dir: Path,
     start_label: str | None = None,

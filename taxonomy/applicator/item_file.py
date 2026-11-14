@@ -24,6 +24,8 @@ from taxonomy.applicator.citation_group import CitationGroupSpec, PlannedCitatio
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.models import CitationGroup, ItemFile, Region
 from taxonomy.db.models.item_file import ItemFileTag
+from taxonomy.library.integration import primary
+from taxonomy.library.service import enabled
 
 SCHEMA_VERSION = 1
 CREATE_ITEM_FILE = "create_item_file"
@@ -371,7 +373,7 @@ def build_plan(
     if not rows:
         return RecommendationPlan((), Counter())
     item_file_root = resolved_options.item_file_path
-    if not item_file_root.is_dir():
+    if not enabled() and not item_file_root.is_dir():
         raise RecommendationError(
             f"ItemFile destination directory does not exist: {item_file_root}"
         )
@@ -458,13 +460,27 @@ def build_plan(
         )
         if item_file is not None:
             _check_field_snapshot(item_file, action)
+        managed = primary(item_file) if item_file is not None else None
+        if managed is not None:
+            if (managed.sha256, managed.size_bytes) != (
+                recommendation.file.sha256,
+                recommendation.file.size,
+            ):
+                raise RecommendationError(
+                    f"line {line}: existing preferred ItemFile differs"
+                )
+            action = replace(action, already_applied=True)
         if source.exists():
             _check_pdf(source, recommendation.file, line=line, label="staged file")
-        if destination.exists():
+        if destination.exists() and not enabled():
             _check_pdf(
                 destination, recommendation.file, line=line, label="destination file"
             )
-        if not source.exists() and not destination.exists():
+        if (
+            not source.exists()
+            and managed is None
+            and (enabled() or not destination.exists())
+        ):
             raise RecommendationError(
                 f"line {line}: neither staged nor destination file exists"
             )
@@ -603,7 +619,7 @@ def execute_plan(
         )
         if not apply:
             continue
-        if not action.destination_path.exists():
+        if not enabled() and not action.destination_path.exists():
             install_pdf(
                 action.source_path,
                 action.destination_path,
@@ -625,8 +641,21 @@ def execute_plan(
                     **_expected_fields(action.fields),
                 }
             )
+        if enabled():
+            current = primary(item_file)
+            if current is None:
+                item_file.promote_file(
+                    action.source_path, reason="Reviewed ItemFile intake"
+                )
+            elif (current.sha256, current.size_bytes) != (
+                action.recommendation.file.sha256,
+                action.recommendation.file.size,
+            ):
+                raise RecommendationError(
+                    "Preferred file changed since ItemFile intake planning"
+                )
         resolved.append(item_file)
-        if action.source_path.exists():
+        if action.source_path.exists() and not enabled():
             action.source_path.unlink()
     mode = "Applied" if apply else "Dry run"
     print(f"{mode}: {len(plan.actions)} {CREATE_ITEM_FILE} recommendation(s).")

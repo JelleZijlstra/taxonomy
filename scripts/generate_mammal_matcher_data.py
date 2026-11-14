@@ -4,13 +4,15 @@ import datetime
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
 from taxonomy.db.constants import AgeClass, Rank, Status
 from taxonomy.db.models import Article, Name, Taxon
 from taxonomy.db.nomenclature_book import get_taxa
+from taxonomy.library.integration import local_path
 
 DEFAULT_MDD_ARTICLE_NAME = "Mammalia-MDD 2_4.csv"
 DEFAULT_OUTPUT = Path("mammal_names.json")
@@ -18,8 +20,10 @@ COVERED_AGES = {AgeClass.extant, AgeClass.recently_extinct}
 BINOMIAL_RE = re.compile(r"^[A-Z][A-Za-z-]+ [a-z][a-z-]+$")
 
 
-def get_mdd_path(article_name: str) -> Path:
-    return Article.get(name=article_name).get_path()
+@contextmanager
+def get_mdd_path(article_name: str) -> Iterator[Path]:
+    with local_path(Article.get(name=article_name)) as path:
+        yield path
 
 
 def clean_name(text: str) -> str:
@@ -195,8 +199,13 @@ def main() -> None:
     if root is None:
         raise SystemExit(f"Unknown taxon: {args.taxon}")
 
-    mdd_path = args.mdd_csv or get_mdd_path(args.mdd_article_name)
-    data = build_data(root, mdd_path)
+    context = (
+        nullcontext(args.mdd_csv)
+        if args.mdd_csv
+        else get_mdd_path(args.mdd_article_name)
+    )
+    with context as mdd_path:
+        data = build_data(root, mdd_path)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",

@@ -272,6 +272,7 @@ CREATE TABLE `article` (
     `citation_group_id` INT UNSIGNED DEFAULT NULL,
     `author_tags` text default null,
     `article_number` varchar(255) DEFAULT NULL,
+    `primary_file_id` integer DEFAULT NULL REFERENCES library_file(id),
     PRIMARY KEY (`name`),
     INDEX(`citation_group_id`)
 );
@@ -418,8 +419,27 @@ CREATE TABLE `item_file` (
     `start_page` varchar(255) default null,
     `end_page` varchar(255) default null,
     `url` varchar(1024) default null,
+    `primary_file_id` integer DEFAULT NULL REFERENCES library_file(id),
     `tags` text default null
 );
 CREATE INDEX "idx_cg_file" on "item_file" (`citation_group_id`);
 CREATE UNIQUE INDEX "uniq_file" on "item_file" (`filename`);
 CREATE INDEX "idx_url_file" on "item_file" (`url`);
+
+-- Opt-in remote library metadata; populated by taxonomy.library schema.
+CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS library_file (
+        id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL CHECK(size_bytes >= 0), media_type TEXT NOT NULL,
+        created_at TEXT NOT NULL, archive_version_id TEXT, archive_verified_at TEXT);
+CREATE TABLE IF NOT EXISTS library_association (
+        owner_type TEXT NOT NULL, owner_id INTEGER NOT NULL, file_id INTEGER NOT NULL,
+        role TEXT NOT NULL, provenance TEXT NOT NULL,
+        PRIMARY KEY(owner_type, owner_id, file_id));
+CREATE TABLE IF NOT EXISTS library_history (
+        id INTEGER PRIMARY KEY, owner_type TEXT NOT NULL, owner_id INTEGER NOT NULL,
+        old_file INTEGER, new_file INTEGER, reason TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS library_backing (
+        article_id INTEGER PRIMARY KEY, reference TEXT NOT NULL, provenance TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS library_backup (
+        file_id INTEGER PRIMARY KEY, receipt TEXT NOT NULL, verified_at TEXT NOT NULL);

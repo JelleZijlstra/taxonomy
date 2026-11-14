@@ -8,6 +8,9 @@ from typing import Any
 
 from taxonomy import config
 from taxonomy.db import models
+from taxonomy.library.integration import primary
+from taxonomy.library.references import NotAvailableOffline
+from taxonomy.library.service import configured_library
 
 MAX_REPORTED_NAMES = 50
 MAX_CANDIDATES = 25
@@ -110,19 +113,35 @@ def build_report(article: models.Article, *, extract: bool) -> dict[str, Any]:
     warnings: list[str] = []
     file_path: Path | None = None
     text_path: Path | None = None
+    remote_source = None
 
     if file_article is None:
         warnings.append("No file-backed Article occurs in the parent chain.")
     else:
         source = file_article.get_pdf_source()
-        file_path = source.path if source is not None else file_article.get_path()
+        remote_source = (
+            source.reference.file
+            if source is not None and source.reference
+            else primary(file_article)
+        )
+        if remote_source:
+            with configured_library() as library:
+                file_path = library.cache.peek(remote_source)
+        else:
+            file_path = source.path if source is not None else file_article.get_path()
         text_path = config.get_options().pdf_text_path / f"{file_article.id}.txt"
-        if not file_path.exists():
+        if remote_source is None and file_path is not None and not file_path.exists():
             warnings.append("The resolved file path does not exist on disk.")
         if extract:
-            if file_article.has_pdf() and file_path.exists():
+            if file_article.has_pdf():
                 with contextlib.redirect_stdout(sys.stderr):
-                    extracted = file_article.store_pdf_content()
+                    try:
+                        extracted = file_article.store_pdf_content()
+                    except NotAvailableOffline:
+                        extracted = None
+                        warnings.append(
+                            "PDF and matching text are not available locally; prefetch explicitly."
+                        )
                 if extracted is not None:
                     text_path = extracted
             else:
@@ -151,6 +170,8 @@ def build_report(article: models.Article, *, extract: bool) -> dict[str, Any]:
         "citation": citation,
         "parent_chain": [article_summary(item) for item in chain],
         "file": {
+            "sha256": remote_source.sha256 if remote_source else None,
+            "archived": bool(remote_source and remote_source.version_id),
             "article_id": file_article.id if file_article is not None else None,
             "article_name": file_article.name if file_article is not None else None,
             "path": str(file_path) if file_path is not None else None,

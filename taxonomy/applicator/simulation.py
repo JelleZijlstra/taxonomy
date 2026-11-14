@@ -72,6 +72,13 @@ def run_simulation(manifest: Path) -> None:
             if isinstance(value, Path)
         }
         section.update(use_sqlite="true", db_filename=str(database))
+        section.update(
+            library_mode=options.library_mode,
+            library_bucket=options.library_bucket,
+            library_region=options.library_region,
+            library_state_path=str(root / "library"),
+            launcher_path=str(root / "launchers"),
+        )
         # Even offline BHL lookups may initialize their cache directory. Keep
         # this mutable cache inside the guarded workspace, like extracted text.
         section["data_path"] = str(root / "data")

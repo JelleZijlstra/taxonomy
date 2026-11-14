@@ -51,6 +51,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .config import get_options
+from .library.references import PDFReference
 
 
 @functools.cache
@@ -91,7 +92,11 @@ class PageRecord:
 
 
 def replace_article_pages(
-    article_id: int, *, pages: Sequence[str], year: int | None
+    article_id: int,
+    *,
+    pages: Sequence[str],
+    year: int | None,
+    source: PDFReference | None = None,
 ) -> None:
     """Replace all indexed pages for an article.
 
@@ -99,25 +104,50 @@ def replace_article_pages(
     - Inserts new rows for each page in `pages` using 1-based `page_num`.
     The FTS index is kept in sync via triggers defined in the DB schema.
     """
-    # Remove old pages first.
-    remove_article_pages(article_id)
-
-    if not pages:
-        return
-
-    # Insert new pages in a batch for efficiency.
+    # Text and its source identity must change in a single transaction. Creating
+    # this additive table is an explicit indexing operation, never a read side effect.
     rows = (
         (article_id, i, year, preprocess_page_text(text))
         for i, text in enumerate(pages, start=1)
     )
-    run_many(
-        "INSERT INTO pages(article_id, page_num, year, text) VALUES (?, ?, ?, ?)", rows
-    )
+    db = get_database()
+    with db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS article_sources (article_id INTEGER PRIMARY KEY, reference TEXT NOT NULL)"
+        )
+        db.execute("DELETE FROM pages WHERE article_id=?", (article_id,))
+        db.execute("DELETE FROM article_sources WHERE article_id=?", (article_id,))
+        db.executemany(
+            "INSERT INTO pages(article_id,page_num,year,text) VALUES (?,?,?,?)", rows
+        )
+        if pages and source is not None:
+            db.execute(
+                "INSERT INTO article_sources VALUES (?,?)",
+                (article_id, source.to_json()),
+            )
+
+
+def get_indexed_source(article_id: int) -> PDFReference | None:
+    db = get_database()
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='article_sources' AND type='table'"
+    ).fetchone():
+        return None
+    row = db.execute(
+        "SELECT reference FROM article_sources WHERE article_id=?", (article_id,)
+    ).fetchone()
+    return PDFReference.from_json(row[0]) if row else None
 
 
 def remove_article_pages(article_id: int) -> None:
     """Delete all indexed pages for an article."""
-    run_query("DELETE FROM pages WHERE article_id = ?", (article_id,))
+    db = get_database()
+    with db:
+        db.execute("DELETE FROM pages WHERE article_id = ?", (article_id,))
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='article_sources' AND type='table'"
+        ).fetchone():
+            db.execute("DELETE FROM article_sources WHERE article_id=?", (article_id,))
 
 
 @dataclass(frozen=True)
@@ -126,6 +156,7 @@ class SearchHit:
     page_num: int
     year: int | None
     snippet: str
+    source: PDFReference | None = None
 
 
 def search(
@@ -152,9 +183,21 @@ def search(
         args.append(year_max)
 
     where_clause = " AND ".join(conditions)
+    has_sources = (
+        get_database()
+        .execute(
+            "SELECT 1 FROM sqlite_master WHERE name='article_sources' AND type='table'"
+        )
+        .fetchone()
+    )
+    source_column = (
+        "(SELECT reference FROM article_sources WHERE article_id=pages.article_id)"
+        if has_sources
+        else "NULL"
+    )
     sql = f"""
         SELECT pages.article_id, pages.page_num, pages.year,
-               snippet(pages_fts, -1, '<b>', '</b>', '…', 10) as snippet
+               snippet(pages_fts, -1, '<b>', '</b>', '…', 10) as snippet, {source_column}
         FROM pages_fts
         JOIN pages ON pages_fts.rowid = pages.rowid
         WHERE {where_clause}
@@ -169,8 +212,14 @@ def search(
         traceback.print_exc()
         return []
     return [
-        SearchHit(int(a), int(p), int(y) if y is not None else None, str(s))
-        for a, p, y, s in rows
+        SearchHit(
+            int(a),
+            int(p),
+            int(y) if y is not None else None,
+            str(s),
+            PDFReference.from_json(source) if source else None,
+        )
+        for a, p, y, s, source in rows
     ]
 
 

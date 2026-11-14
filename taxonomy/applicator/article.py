@@ -16,6 +16,7 @@ import shutil
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
@@ -45,6 +46,8 @@ from taxonomy.db.models.article.lint import is_valid_doi
 from taxonomy.db.models.article.name_parser import get_name_parser
 from taxonomy.db.models.article.pdf import PDFSource
 from taxonomy.db.models.person import AuthorTag, VirtualPerson
+from taxonomy.library.integration import enabled, local_path, primary, review_path
+from taxonomy.library.references import LibraryError
 
 SCHEMA_VERSION = 1
 CREATE_ARTICLE = "create_article"
@@ -899,7 +902,7 @@ def build_plan(
                     f"line {line}: staged file is used by more than one recommendation: {source}"
                 )
             seen_sources.add(resolved_source)
-            if not destination_dir.is_dir():
+            if not enabled() and not destination_dir.is_dir():
                 raise RecommendationError(
                     f"line {line}: destination folder does not exist: {destination_dir}"
                 )
@@ -1133,7 +1136,7 @@ def build_plan(
                     raise RecommendationError(
                         f"line {line}: ItemFile ref label mismatch"
                     )
-                path = (item_file_paths or {}).get(target["ref"], item.get_path())
+                path = (item_file_paths or {}).get(target["ref"])
             else:
                 item = get_item_file_by_id(target["id"])
                 if (
@@ -1144,7 +1147,7 @@ def build_plan(
                     raise RecommendationError(
                         f"line {line}: ItemFile identity guard mismatch"
                     )
-                path = item.get_path()
+                path = None
             if any(
                 isinstance(tag, (ArticleTag.ItemFile, ArticleTag.AuxiliaryPageRange))
                 for tag in tags
@@ -1153,13 +1156,21 @@ def build_plan(
                     f"line {line}: specify ItemFile ranges only through article.backing"
                 )
             try:
-                PDFSource(
-                    path, backing.start_page, backing.end_page, backing.auxiliary_ranges
-                ).validate()
-                if path not in backing_digests:
-                    backing_digests[path] = _file_digest(path)
-                backing_digest = backing_digests[path]
-            except (OSError, ValueError, RuntimeError) as exc:
+                with (
+                    nullcontext(path)
+                    if path is not None
+                    else nullcontext(review_path(item))
+                ) as backing_path:
+                    PDFSource(
+                        backing_path,
+                        backing.start_page,
+                        backing.end_page,
+                        backing.auxiliary_ranges,
+                    ).validate()
+                    if backing_path not in backing_digests:
+                        backing_digests[backing_path] = _file_digest(backing_path)
+                    backing_digest = backing_digests[backing_path]
+            except (OSError, ValueError, RuntimeError, LibraryError) as exc:
                 raise RecommendationError(
                     f"line {line}: invalid ItemFile backing: {exc}"
                 ) from exc
@@ -1263,6 +1274,16 @@ def build_plan(
                 action = replace(action, already_applied=True)
         else:
             assert source is not None and destination is not None
+            managed = primary(existing) if existing is not None else None
+            if managed is not None:
+                if (managed.sha256, managed.size_bytes) != (
+                    recommendation.file.sha256,
+                    recommendation.file.size,
+                ):
+                    raise RecommendationError(
+                        f"line {line}: existing preferred file differs"
+                    )
+                action = replace(action, already_applied=True)
             if source.exists():
                 _check_file(
                     source,
@@ -1271,11 +1292,13 @@ def build_plan(
                     line=line,
                     label="staged file",
                 )
-            elif existing is None or not destination.exists():
+            elif managed is None and (
+                existing is None or not destination.exists() or enabled()
+            ):
                 raise RecommendationError(
                     f"line {line}: staged file does not exist: {source}"
                 )
-            if destination.exists():
+            if destination.exists() and not enabled():
                 _check_file(
                     destination,
                     recommendation.file,
@@ -1559,11 +1582,11 @@ def execute_plan(
                 raise RecommendationError(
                     "ItemFile backing must be installed before creating its Article"
                 )
-            path = item.get_path()
-            if path not in backing_digests:
-                backing_digests[path] = _file_digest(path)
-            if backing_digests[path] != action.backing_digest:
-                raise RecommendationError("ItemFile backing changed after planning")
+            with local_path(item, use=False) as path:
+                if path not in backing_digests:
+                    backing_digests[path] = _file_digest(path)
+                if backing_digests[path] != action.backing_digest:
+                    raise RecommendationError("ItemFile backing changed after planning")
         cg = action.citation_group.citation_group if action.citation_group else None
         if action.citation_group is not None and cg is None:
             cg = created_citation_groups.get(action.citation_group.spec.name)
@@ -1601,19 +1624,33 @@ def execute_plan(
             article = create_article(action.recommendation.name, values)
         resolved_articles[action.recommendation.name] = article
         if file is None:
+            if enabled():
+                from taxonomy.library.integration import bind_article
+
+                bind_article(article)
             if action.backing_item is not None:
                 run_auxiliary(article, add_history=True)
             elif action.article is None:
                 add_article_history(article)
             continue
         assert action.source_path is not None and action.destination_path is not None
-        if not action.destination_path.exists():
+        if enabled():
+            current = primary(article)
+            if current is None:
+                article.promote_file(
+                    action.source_path, reason="Reviewed Article intake"
+                )
+            elif (current.sha256, current.size_bytes) != (file.sha256, file.size):
+                raise RecommendationError(
+                    "Preferred file changed since Article intake planning"
+                )
+        elif not action.destination_path.exists():
             install_file(action.source_path, action.destination_path, file.sha256)
         run_auxiliary(article, add_history=True)
         for old in action.superseded_articles:
             if old.kind is not ArticleKind.alternative_version or old.parent != article:
                 old.make_alternative_version(article)
-        if action.source_path.exists():
+        if action.source_path.exists() and not enabled():
             action.source_path.unlink()
     mode = "Applied" if apply else "Dry run"
     print(f"{mode}: {len(plan.actions)} create_article recommendation(s).")

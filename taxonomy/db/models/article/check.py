@@ -14,6 +14,7 @@ from taxonomy.command_set import CommandSet
 from taxonomy.db import models
 from taxonomy.db.constants import ArticleKind
 from taxonomy.db.models.base import get_static_callbacks
+from taxonomy.library.service import enabled
 
 from .add_data import add_data_for_new_file
 from .article import Article, ArticleTag
@@ -117,7 +118,7 @@ def check_new() -> None:
     for file paths. On later calls, run full check() to update file paths.
 
     """
-    if not _has_run_full_check:
+    if not _has_run_full_check and not enabled():
         check()
         return
     try:
@@ -139,6 +140,19 @@ def check(*, dry_run: bool = False) -> None:
     - Checks whether there are new files in temporary storage that need to be
         added to the library
     """
+    from taxonomy.library.service import configured_library, enabled
+
+    if enabled():
+        from taxonomy.library.audit import audit
+
+        with configured_library() as library:
+            for finding in audit(
+                library.catalog,
+                config.get_options().launcher_path,
+                local_roots=[_options.library_path, _options.item_file_path],
+            ):
+                print(f"{finding.kind}: {finding.subject}: {finding.detail}")
+        return
     # always get new ls list, since changes may have occurred since previous check()
     lslist = build_lslist()
     if not lslist:
@@ -183,7 +197,8 @@ def csvcheck(lslist: LsFileList, csvlist: FileList, *, dry_run: bool = False) ->
         # if file already exists in right place
         if name in lslist:
             # update path
-            setpath(file, lslist[name])
+            if not dry_run:
+                setpath(file, lslist[name])
         else:
             print()
             header = f"Could not find file {name}"
@@ -393,6 +408,19 @@ def add_new_file(
             return False
         case "i":
             # Create an ItemFile instead of an Article, then burst it.
+            if enabled():
+                cg = models.CitationGroup.getter(None).get_one("Citation group> ")
+                if cg is None:
+                    return False
+                managed_item = models.ItemFile.create(
+                    filename=file.name, citation_group=cg
+                )
+                managed_item.promote_file(
+                    file.base_path / file.name, reason="Interactive ItemFile intake"
+                )
+                managed_item.edit()
+                managed_item.burst()
+                return True
             target_dir = _options.item_file_path
             target_dir.mkdir(parents=True, exist_ok=True)
             src = file.base_path / file.name
@@ -423,9 +451,14 @@ def add_new_file(
     if not determine_path(article):
         print("Unable to determine folder")
         return False
-    subprocess.check_call(
-        ["mv", "-n", str(file.base_path / file.name), str(article.get_path())]
-    )
+    if enabled():
+        article.promote_file(
+            file.base_path / file.name, reason="Interactive Article intake"
+        )
+    else:
+        subprocess.check_call(
+            ["mv", "-n", str(file.base_path / file.name), str(article.get_path())]
+        )
     if item_file_tag is not None:
         article.add_tag(item_file_tag)
     add_data_for_new_file(article)
@@ -472,7 +505,12 @@ def check_for_existing_file(lsfile: LsFile) -> str | None:
     def replacer(cmd: str, data: object) -> bool:
         assert existing is not None
         file = existing.resolve_redirect()
-        shutil.move(str(lsfile.base_path / lsfile.name), str(file.get_path()))
+        if enabled():
+            file.promote_file(
+                lsfile.base_path / lsfile.name, reason="Interactive replacement"
+            )
+        else:
+            shutil.move(str(lsfile.base_path / lsfile.name), str(file.get_path()))
         file.store_pdf_content(force=True)
         file.edit()
         return False
@@ -613,6 +651,10 @@ def burst(
                         issue=item_file.issue,
                     )
                     if article is not None:
+                        if enabled():
+                            from taxonomy.library.integration import bind_article
+
+                            bind_article(article)
                         add_data_for_new_file(article)
                     continue
                 output_path = _options.new_path / line
@@ -643,7 +685,8 @@ def oversized_folders(
     oversized = Article.get_foldertree().count_tree.print_if_too_big(limit=limit)
     if should_open:
         for path in oversized:
-            full_path = _options.library_path / "/".join(path)
+            root = _options.launcher_path if enabled() else _options.library_path
+            full_path = root / "/".join(path)
             subprocess.check_call(["open", full_path])
 
 
@@ -651,7 +694,8 @@ def oversized_folders(
 def open_dir() -> None:
     path = get_folder_interactively()
     if path:
-        full_path = _options.library_path / "/".join(path)
+        root = _options.launcher_path if enabled() else _options.library_path
+        full_path = root / "/".join(path)
         subprocess.check_call(["open", full_path])
 
 

@@ -63,6 +63,8 @@ from taxonomy.db.models.person.name_matching import (
     external_identity_matches_person,
     format_external_identity,
 )
+from taxonomy.library.integration import local_path
+from taxonomy.library.references import NotAvailableOffline
 
 from . import date_bounds, jstor_db
 from .article import Article, ArticleComment, ArticleTag, PresenceStatus
@@ -1122,9 +1124,16 @@ def check_item_file_pdf(art: Article, cfg: LintConfig) -> Iterable[str]:
                 (extra.start_page, extra.end_page)
                 for extra in art.get_tags(art.tags, ArticleTag.AuxiliaryPageRange)
             )
-            PDFSource(
-                tag.item_file.get_path(), tag.start_page, tag.end_page, extra
-            ).validate()
+            bound = art.get_pdf_reference()
+            if bound is not None:
+                source = art.get_pdf_source()
+                assert source is not None
+                source.validate()
+            else:
+                with local_path(tag.item_file, use=False) as path:
+                    PDFSource(path, tag.start_page, tag.end_page, extra).validate()
+        except NotAvailableOffline:
+            yield "ItemFile content unavailable offline; metadata backing is retained"
         except (OSError, ValueError, RuntimeError) as exc:
             yield f"Invalid ItemFile PDF backing: {exc}"
 
@@ -1149,9 +1158,12 @@ def infer_item_file(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
             diagnostics.extend(errors)
             continue
         try:
+            article_source = source_art.get_pdf_source()
+            if article_source is None:
+                continue
             ranges = matching_ranges(
-                source_art.get_path(),
-                item.get_path(),
+                article_source,
+                item.get_pdf_source(),
                 cache_dir=item.get_pdf_matching_cache_dir(),
                 start_label=art.start_page,
                 end_label=art.end_page,
@@ -1159,7 +1171,7 @@ def infer_item_file(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
                     f"{{{art.name}}}: {message} [infer_item_file]", flush=True
                 ),
             )
-        except (OSError, ValueError, RuntimeError) as exc:
+        except (OSError, ValueError, RuntimeError, NotAvailableOffline) as exc:
             yield f"Could not compare ItemFile {item}: {exc}"
             failed = True
             continue

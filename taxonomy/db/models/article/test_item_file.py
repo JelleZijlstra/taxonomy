@@ -207,7 +207,10 @@ def test_both_search_indexes_select_only_article_pages(
     monkeypatch.setattr(search, "replace_article_pages", replace)
     assert art.index_pdf_for_search() == 2
     replace.assert_called_with(
-        art.id, pages=["Article first page\n\n", "Article last page\n\n"], year=1900
+        art.id,
+        pages=["Article first page\n\n", "Article last page\n\n"],
+        year=1900,
+        source=None,
     )
     documents = art.get_search_dicts()
     assert [doc["text"] for doc in documents[1:]] == [
@@ -217,11 +220,16 @@ def test_both_search_indexes_select_only_article_pages(
     assert [doc["id"] for doc in documents[1:]] == [f"a/{art.id}/1", f"a/{art.id}/2"]
     art.tags = (ArticleTag.ItemFile(library, 2, 2),)  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 1
-    replace.assert_called_with(art.id, pages=["Article first page\n\n"], year=1900)
+    replace.assert_called_with(
+        art.id, pages=["Article first page\n\n"], year=1900, source=None
+    )
     art.tags = (*art.tags, ArticleTag.AuxiliaryPageRange(4, 4))  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 2
     replace.assert_called_with(
-        art.id, pages=["Article first page\n\n", "Other paper\n\n"], year=1900
+        art.id,
+        pages=["Article first page\n\n", "Other paper\n\n"],
+        year=1900,
+        source=None,
     )
     assert [doc["text"] for doc in art.get_search_dicts()[1:]] == [
         "Article first page\n\n",
@@ -229,7 +237,7 @@ def test_both_search_indexes_select_only_article_pages(
     ]
     art.tags = ()  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 0
-    replace.assert_called_with(art.id, pages=[], year=1900)
+    replace.assert_called_with(art.id, pages=[], year=1900, source=None)
 
 
 @pytest.mark.parametrize(("start", "end"), [(0, 1), (3, 2), (1, 5), (5, 5)])

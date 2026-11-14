@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from taxonomy import config
 from taxonomy.db.models import Article
+from taxonomy.library.integration import primary
 
 SCHEMA_VERSION = 1
 MOVE_TO_NOT_CATALOGED = "move_to_not_cataloged"
@@ -411,6 +412,19 @@ def _plan_replacement(
         raise RecommendationError(
             f"line {line}: Article identity, path or PDF kind changed"
         )
+    managed = primary(article)
+    if managed is not None:
+        installed = (
+            managed.sha256 == row.file.sha256 and managed.size_bytes == row.file.size
+        )
+        if not installed and (managed.sha256, managed.size_bytes) != (
+            spec.old_file.sha256,
+            spec.old_file.size,
+        ):
+            raise RecommendationError(f"line {line}: preferred file changed")
+        if not installed:
+            _check_file(source, row.file, line=line, label="replacement source")
+        return PlannedAction(row, source, source, installed, article)
     destination = options.library_path / article.relative_path() / article.name
     backup = (
         options.new_path
@@ -474,13 +488,52 @@ def _execute_replacement(
     row = action.recommendation
     spec = row.article
     article = action.article
-    assert spec is not None and article is not None and action.backup_path is not None
+    assert spec is not None and article is not None
+    if primary(article) is not None:
+        current = primary(article)
+        assert current is not None
+        if (current.sha256, current.size_bytes) == (row.file.sha256, row.file.size):
+            refresh_article(article)
+            return
+        if (current.sha256, current.size_bytes) != (
+            spec.old_file.sha256,
+            spec.old_file.size,
+        ):
+            raise RecommendationError("Preferred file changed after planning")
+        _check_file(
+            action.source_path,
+            row.file,
+            line=row.line_number,
+            label="replacement source",
+        )
+        article.promote_file(action.source_path, reason=row.reason)
+        refresh_article(article)
+        return
+    assert action.backup_path is not None
     if not article.is_virtual:
         article.reload()
     if article.name != spec.name or article.path != spec.path or not article.ispdf():
         raise RecommendationError(
             f"line {row.line_number}: Article changed after planning"
         )
+    from taxonomy.library.service import enabled
+
+    if enabled():
+        _check_file(
+            article.get_legacy_path(),
+            spec.old_file,
+            line=row.line_number,
+            label="old Article file",
+        )
+        _check_file(
+            action.source_path,
+            row.file,
+            line=row.line_number,
+            label="replacement source",
+        )
+        article.promote_file(action.source_path, reason=row.reason)
+        refresh_article(article)
+        return
     # Revalidate every byte guard at execution, including retry after indexing failure.
     installed = _file_digest(action.destination_path) == (
         row.file.size,

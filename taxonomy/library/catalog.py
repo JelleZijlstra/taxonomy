@@ -1,0 +1,349 @@
+"""Additive library schema in the taxonomy database; never migrated on import."""
+
+import json
+import os
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+from .references import ConflictError, FileRef, PDFReference
+
+SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS library_file (
+        id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL CHECK(size_bytes >= 0), media_type TEXT NOT NULL,
+        created_at TEXT NOT NULL, archive_version_id TEXT, archive_verified_at TEXT)""",
+    """CREATE TABLE IF NOT EXISTS library_association (
+        owner_type TEXT NOT NULL, owner_id INTEGER NOT NULL, file_id INTEGER NOT NULL,
+        role TEXT NOT NULL, provenance TEXT NOT NULL,
+        PRIMARY KEY(owner_type, owner_id, file_id))""",
+    """CREATE TABLE IF NOT EXISTS library_history (
+        id INTEGER PRIMARY KEY, owner_type TEXT NOT NULL, owner_id INTEGER NOT NULL,
+        old_file INTEGER, new_file INTEGER, reason TEXT NOT NULL, created_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS library_backing (
+        article_id INTEGER PRIMARY KEY, reference TEXT NOT NULL, provenance TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS library_backup (
+        file_id INTEGER PRIMARY KEY, receipt TEXT NOT NULL, verified_at TEXT NOT NULL)""",
+)
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def migrate(connection: sqlite3.Connection, *, bucket: str, region: str) -> None:
+    """Explicit, transactional and idempotent; caller owns write authorization."""
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for statement in SCHEMA:
+            connection.execute(statement)
+        for table in ("article", "item_file"):
+            columns = {
+                row[1] for row in connection.execute(f"PRAGMA table_info({table})")
+            }
+            if not columns:
+                raise ValueError(f"Missing taxonomy table {table}")
+            if "primary_file_id" not in columns:
+                connection.execute(
+                    f"ALTER TABLE {table} ADD COLUMN primary_file_id INTEGER REFERENCES library_file(id)"
+                )
+        connection.execute("""CREATE TRIGGER IF NOT EXISTS library_identity_immutable
+            BEFORE UPDATE OF sha256,size_bytes,media_type ON library_file
+            WHEN OLD.sha256 != NEW.sha256 OR OLD.size_bytes != NEW.size_bytes OR OLD.media_type != NEW.media_type
+            BEGIN SELECT RAISE(ABORT,'LibraryFile identity is immutable'); END""")
+        connection.execute(
+            """CREATE TRIGGER IF NOT EXISTS library_file_no_delete
+            BEFORE DELETE ON library_file BEGIN SELECT RAISE(ABORT,'Archived history is retained'); END"""
+        )
+        defaults = {
+            "catalog_uuid": str(uuid.uuid4()),
+            "schema_version": "1",
+            "bucket": bucket,
+            "region": region,
+        }
+        for key, value in defaults.items():
+            connection.execute(
+                "INSERT OR IGNORE INTO library_settings VALUES (?, ?)", (key, value)
+            )
+        settings = dict(connection.execute("SELECT key, value FROM library_settings"))
+        if (
+            settings["bucket"] != bucket
+            or settings["region"] != region
+            or settings["schema_version"] != "1"
+        ):
+            raise ConflictError(
+                "Library archive configuration differs from existing catalog"
+            )
+
+
+class Catalog:
+    def __init__(
+        self, connection: sqlite3.Connection, *, writable: bool = False
+    ) -> None:
+        self.connection = connection
+        self.writable = writable
+
+    @classmethod
+    def open(cls, path: Path, *, writable: bool = False) -> Catalog:
+        if writable and os.environ.get("CLIRM_READONLY", "0") != "0":
+            raise PermissionError("Library catalog writes require CLIRM_READONLY=0")
+        mode = "rw" if writable else "ro"
+        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)
+        if not writable:
+            connection.execute("PRAGMA query_only=ON")
+        return cls(connection, writable=writable)
+
+    def close(self) -> None:
+        self.connection.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        if not self.writable:
+            raise PermissionError("Read-only library catalog")
+        if self.connection.in_transaction:
+            savepoint = "library_" + uuid.uuid4().hex
+            self.connection.execute(f"SAVEPOINT {savepoint}")
+            try:
+                yield
+            except BaseException:
+                self.connection.execute(f"ROLLBACK TO {savepoint}")
+                raise
+            finally:
+                self.connection.execute(f"RELEASE {savepoint}")
+        else:
+            with self.connection:
+                self.connection.execute("BEGIN IMMEDIATE")
+                yield
+
+    @property
+    def settings(self) -> dict[str, str]:
+        return dict(self.connection.execute("SELECT key, value FROM library_settings"))
+
+    def file(self, file_id: int) -> FileRef:
+        row = self.connection.execute(
+            "SELECT sha256, size_bytes, media_type, archive_version_id, id FROM library_file WHERE id=?",
+            (file_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Unknown LibraryFile {file_id}")
+        return FileRef(*row)
+
+    def files(self) -> list[FileRef]:
+        return [
+            FileRef(*row)
+            for row in self.connection.execute(
+                "SELECT sha256, size_bytes, media_type, archive_version_id, id FROM library_file ORDER BY id"
+            )
+        ]
+
+    def register(self, reference: FileRef) -> FileRef:
+        with self.transaction():
+            self.connection.execute(
+                "INSERT OR IGNORE INTO library_file (sha256,size_bytes,media_type,created_at) VALUES (?,?,?,?)",
+                (reference.sha256, reference.size_bytes, reference.media_type, now()),
+            )
+            row = self.connection.execute(
+                "SELECT id,size_bytes,media_type FROM library_file WHERE sha256=?",
+                (reference.sha256,),
+            ).fetchone()
+            assert row is not None
+            if row[1:] != (reference.size_bytes, reference.media_type):
+                raise ConflictError(
+                    "Existing file identity has different size or media type"
+                )
+        return self.file(row[0])
+
+    @staticmethod
+    def table(owner: str) -> str:
+        if owner not in ("article", "item_file"):
+            raise ValueError("Invalid library owner")
+        return owner
+
+    def primary(self, owner: str, owner_id: int) -> FileRef | None:
+        table = self.table(owner)
+        row = self.connection.execute(
+            f"SELECT primary_file_id FROM {table} WHERE id=?", (owner_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Unknown {owner} {owner_id}")
+        return None if row[0] is None else self.file(row[0])
+
+    def promote(
+        self,
+        owner: str,
+        owner_id: int,
+        reference: FileRef,
+        *,
+        expected: int | None,
+        reason: str,
+    ) -> None:
+        table = self.table(owner)
+        if reference.file_id is None:
+            raise ValueError("Register the file before associating it")
+        registered = self.file(reference.file_id)
+        if (registered.sha256, registered.size_bytes, registered.media_type) != (
+            reference.sha256,
+            reference.size_bytes,
+            reference.media_type,
+        ):
+            raise ConflictError("Registered file identity differs")
+        with self.transaction():
+            old = self.primary(owner, owner_id)
+            if (old.file_id if old else None) != expected:
+                raise ConflictError("Primary changed since operation was planned")
+            if old is not None and old.file_id == reference.file_id:
+                return
+            columns = {
+                row[1] for row in self.connection.execute(f"PRAGMA table_info({table})")
+            }
+            if "tags" in columns:
+                # These IDs are append-only ADT variants in ArticleTag/ItemFileTag.
+                tag_id = 38 if owner == "article" else 4
+                raw = self.connection.execute(
+                    f"SELECT tags FROM {table} WHERE id=?", (owner_id,)
+                ).fetchone()[0]
+                tags = json.loads(raw) if raw else []
+                tags = [
+                    tag
+                    for tag in tags
+                    if not (
+                        tag[0] == tag_id and tag[1] in (expected, reference.file_id)
+                    )
+                ]
+                if old:
+                    tags.append([tag_id, old.file_id, "previous primary", "", reason])
+                self.connection.execute(
+                    f"UPDATE {table} SET tags=? WHERE id=?",
+                    (json.dumps(tags), owner_id),
+                )
+            for value, role in ((old, "secondary"), (reference, "primary")):
+                if value is not None:
+                    self.connection.execute(
+                        "INSERT INTO library_association VALUES (?,?,?,?,?) ON CONFLICT(owner_type,owner_id,file_id) DO UPDATE SET role=excluded.role",
+                        (owner, owner_id, value.file_id, role, reason),
+                    )
+            self.connection.execute(
+                f"UPDATE {table} SET primary_file_id=? WHERE id=?",
+                (reference.file_id, owner_id),
+            )
+            self.connection.execute(
+                "INSERT INTO library_history(owner_type,owner_id,old_file,new_file,reason,created_at) VALUES (?,?,?,?,?,?)",
+                (owner, owner_id, expected, reference.file_id, reason, now()),
+            )
+
+    def bind(self, article_id: int, reference: PDFReference, provenance: str) -> None:
+        with self.transaction():
+            row = self.connection.execute(
+                "SELECT reference FROM library_backing WHERE article_id=?",
+                (article_id,),
+            ).fetchone()
+            if (
+                row is not None
+                and PDFReference.from_json(row[0]).cache_key() != reference.cache_key()
+            ):
+                raise ConflictError(
+                    "Existing immutable backing differs; retain it and review a new primary"
+                )
+            self.connection.execute(
+                "INSERT OR IGNORE INTO library_backing VALUES (?,?,?)",
+                (article_id, reference.to_json(), provenance),
+            )
+
+    def backing(self, article_id: int) -> PDFReference | None:
+        row = self.connection.execute(
+            "SELECT reference FROM library_backing WHERE article_id=?", (article_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        old = PDFReference.from_json(row[0])
+        file = self.file(old.file.file_id) if old.file.file_id is not None else old.file
+        return PDFReference(file, old.start_page, old.end_page, old.auxiliary_ranges)
+
+    def rebind(
+        self,
+        article_id: int,
+        reference: PDFReference,
+        *,
+        expected: PDFReference | None,
+        reason: str,
+    ) -> None:
+        """Deliberate range/scan correction with a complete previous-source receipt."""
+        if (
+            reference.file.file_id is None
+            or self.file(reference.file.file_id) != reference.file
+        ):
+            raise ConflictError("Use the current registered file reference")
+        with self.transaction():
+            if self.primary("article", article_id) is not None:
+                raise ConflictError(
+                    "Article has its own primary file; rebind only reference Articles"
+                )
+            old = self.backing(article_id)
+            if (old.cache_key() if old else None) != (
+                expected.cache_key() if expected else None
+            ):
+                raise ConflictError("Backing changed since review")
+            self.connection.execute(
+                "INSERT INTO library_history(owner_type,owner_id,old_file,new_file,reason,created_at) VALUES ('article',?,?,?,?,?)",
+                (
+                    article_id,
+                    old.file.file_id if old else None,
+                    reference.file.file_id,
+                    json.dumps(
+                        {
+                            "reason": reason,
+                            "old_backing": old.to_json() if old else None,
+                            "new_backing": reference.to_json(),
+                        }
+                    ),
+                    now(),
+                ),
+            )
+            self.connection.execute(
+                "INSERT INTO library_backing VALUES (?,?,?) ON CONFLICT(article_id) DO UPDATE SET reference=excluded.reference,provenance=excluded.provenance",
+                (article_id, reference.to_json(), reason),
+            )
+
+    def archive_receipt(self, reference: FileRef, version: str) -> FileRef:
+        if reference.file_id is None:
+            raise ValueError("Unregistered file")
+        with self.transaction():
+            current = (
+                self.file(reference.file_id) if reference.file_id is not None else None
+            )
+            if current is None or (current.sha256, current.size_bytes) != (
+                reference.sha256,
+                reference.size_bytes,
+            ):
+                raise ConflictError("File identity changed")
+            if current.version_id not in (None, version):
+                raise ConflictError("Archive version differs from existing receipt")
+            self.connection.execute(
+                "UPDATE library_file SET archive_version_id=?,archive_verified_at=? WHERE id=?",
+                (version, now(), reference.file_id),
+            )
+        return self.file(reference.file_id)
+
+    def save_backup(self, reference: FileRef, receipt: dict[str, str]) -> None:
+        with self.transaction():
+            self.connection.execute(
+                "INSERT INTO library_backup VALUES (?,?,?) ON CONFLICT(file_id) DO UPDATE SET receipt=excluded.receipt,verified_at=excluded.verified_at",
+                (reference.file_id, json.dumps(receipt), now()),
+            )
+
+    def backup(self, reference: FileRef) -> dict[str, str] | None:
+        row = self.connection.execute(
+            "SELECT receipt FROM library_backup WHERE file_id=?", (reference.file_id,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def snapshot(self, target: Path) -> None:
+        """SQLite backup captures a consistent entire catalog, including WAL data."""
+        if target.exists():
+            raise FileExistsError(target)
+        with sqlite3.connect(target) as destination:
+            self.connection.backup(destination)

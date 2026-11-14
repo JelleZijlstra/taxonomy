@@ -22,6 +22,7 @@ import Levenshtein
 from taxonomy import getinput
 from taxonomy.db import helpers
 from taxonomy.db.models.article.article import Article, ArticleTag
+from taxonomy.library.integration import local_path
 
 BATLIT_CSV_ARTICLE_ID = 72754  # Chiroptera-BatLit 0.9 Zenodo refs.csv
 
@@ -100,13 +101,12 @@ class BatLitMatch:
 @cache
 def build_batlit_index() -> BatLitIndex:
     art = Article(BATLIT_CSV_ARTICLE_ID)
-    path = art.get_path()
 
     by_doi: dict[str, list[BatLitRow]] = defaultdict(list)
     by_title: dict[str, list[BatLitRow]] = defaultdict(list)
     by_journal_volume: dict[tuple[str, str], list[BatLitRow]] = defaultdict(list)
     by_id: dict[str, BatLitRow] = {}
-    with path.open() as f:
+    with local_path(art) as path, path.open() as f:
         reader = csv.DictReader(f)
         for row in reader:
             batlit_row = cast(BatLitRow, row)

@@ -249,11 +249,27 @@ def test_restart_after_file_install_creates_missing_database_object(
     assert not plan.actions[0].already_applied
 
 
-def test_existing_object_and_destination_are_idempotent(tmp_path: Path) -> None:
+@pytest.mark.parametrize("managed", [False, True])
+def test_existing_object_and_destination_are_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, managed: bool
+) -> None:
     pdf = _pdf_bytes()
     options = _options(tmp_path)
     destination = options.item_file_path / "source item.pdf"
     destination.write_bytes(pdf)
+    if managed:
+        from taxonomy.library.references import FileRef
+
+        destination.unlink()
+        options.item_file_path.rmdir()
+        monkeypatch.setattr(recommendations, "enabled", lambda: True)
+        monkeypatch.setattr(
+            recommendations,
+            "primary",
+            lambda _: FileRef(
+                hashlib.sha256(pdf).hexdigest(), len(pdf), version_id="v1"
+            ),
+        )
     tag = ItemFileTag.IFComment("Complete source item.")
     existing = cast(
         ItemFile,
