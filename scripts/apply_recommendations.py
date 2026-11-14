@@ -13,7 +13,9 @@ post-apply cleanup and manual-review editing by default. Cleanup first runs
 noninteractive lint with autofixes across affected objects and mapped Names until
 no fixes are applied (up to 10 passes), retrying only objects with applied
 fixes or new save events. Lint caches are retained between passes. It then interactively
-resolves the objects with remaining issues. In both phases, CEs are grouped by Article
+resolves the objects with remaining issues, displaying any pending manual-review notes
+before editing and omitting successfully reviewed objects from later manual review.
+In both phases, CEs are grouped by Article
 and ordered by page, preserving input order on the same page;
 use ``--no-edit-applied`` or ``--no-edit-manual`` to skip either phase. Use
 ``--edit-each`` to call ``edit()`` on every affected object during post-apply
@@ -337,6 +339,7 @@ class CleanupResult:
     failures: tuple[str, ...]
     fixes_applied: int
     limit_reached: bool
+    reviewed_manual_lines: frozenset[int] = frozenset()
 
 
 def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) -> bool:
@@ -374,11 +377,18 @@ def cleanup_applied_objects(
     edit_each: bool = False,
     interactive: bool = True,
     lint_config: LintConfig = LintConfig(),
+    manual_items: tuple[ManualReviewObject, ...] = (),
 ) -> CleanupResult:
     """Share normal cleanup with isolated simulation, without simulation prompts."""
     failures: list[str] = []
     fixes_applied = 0
     limit_reached = False
+    manual_by_object: dict[tuple[type[BaseModel], object], list[ManualReviewObject]] = (
+        {}
+    )
+    for item in manual_items:
+        manual_by_object.setdefault(_persistent_identity(item.object), []).append(item)
+    reviewed_manual_lines: set[int] = set()
     objects = list(result.affected_objects)
     seen = {_persistent_identity(obj) for obj in objects}
     # Structured lint may create related models (notably CE materialization). Keep
@@ -487,11 +497,16 @@ def cleanup_applied_objects(
             for obj, messages in pending:
                 try:
                     obj.reload()
+                    reviews = manual_by_object.get(_persistent_identity(obj), ())
                     if messages:
                         getinput.print_header(obj)
                         obj.display()
                         for message in messages:
                             print(message)
+                    for item in reviews:
+                        getinput.print_header(f"Manual review context: {obj}")
+                        _print_manual_review_for_edit(item)
+                    if messages:
                         obj.edit_until_clean(
                             cfg=replace(lint_config, interactive=True, autofix=True)
                         )
@@ -503,6 +518,10 @@ def cleanup_applied_objects(
                     ):
                         failures.append(
                             f"{type(obj).__name__}:{obj.id} has residual lint"
+                        )
+                    else:
+                        reviewed_manual_lines.update(
+                            item.line_number for item in reviews
                         )
                 except Exception as exc:
                     traceback.print_exc()
@@ -544,7 +563,12 @@ def cleanup_applied_objects(
     for failure in failures:
         print(f"  INCOMPLETE {failure}")
     return CleanupResult(
-        tuple(objects), tuple(remaining), tuple(failures), fixes_applied, limit_reached
+        tuple(objects),
+        tuple(remaining),
+        tuple(failures),
+        fixes_applied,
+        limit_reached,
+        frozenset(reviewed_manual_lines),
     )
 
 
@@ -1389,13 +1413,17 @@ def _edit_manual_review_objects(items: tuple[ManualReviewObject, ...]) -> None:
         if index > 1:
             print()
         getinput.print_header(f"Manual review {index}/{len(items)}: {item.object}")
-        if item.family == "generic":
-            _print_generic_manual_review_for_edit(item.recommendation)
-        else:
-            _print_type_locality_manual_review_for_edit(item.recommendation)
+        _print_manual_review_for_edit(item)
         print()
         print(getinput.green(f"Opening editor for {item.object}..."))
         item.object.edit()
+
+
+def _print_manual_review_for_edit(item: ManualReviewObject) -> None:
+    if item.family == "generic":
+        _print_generic_manual_review_for_edit(item.recommendation)
+    else:
+        _print_type_locality_manual_review_for_edit(item.recommendation)
 
 
 def _all_recommendation_rows(
@@ -2545,7 +2573,16 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
     if args.edit_applied and execution_result is not None:
         begin_output()
-        if not edit_applied_objects(execution_result, edit_each=args.edit_each):
+        cleanup_result = cleanup_applied_objects(
+            execution_result, edit_each=args.edit_each, manual_items=manual_items or ()
+        )
+        if cleanup_result.reviewed_manual_lines and manual_items is not None:
+            manual_items = tuple(
+                item
+                for item in manual_items
+                if item.line_number not in cleanup_result.reviewed_manual_lines
+            )
+        if cleanup_result.failures:
             print(
                 getinput.yellow(
                     "Warning: post-apply cleanup was incomplete; recommendations were already applied. Continuing."

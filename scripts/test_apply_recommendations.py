@@ -1966,9 +1966,9 @@ def test_apply_runs_cleanup_and_manual_edit_by_default(
     )
     monkeypatch.setattr(
         apply_recommendations,
-        "edit_applied_objects",
-        lambda execution_result, *, edit_each: events.append(f"cleanup:{edit_each}")  # type: ignore[func-returns-value]
-        or True,
+        "cleanup_applied_objects",
+        lambda execution_result, *, edit_each, manual_items: events.append(f"cleanup:{edit_each}")  # type: ignore[func-returns-value]
+        or apply_recommendations.CleanupResult((), (), (), 0, limit_reached=False),
     )
     monkeypatch.setattr(
         apply_recommendations,
@@ -2007,9 +2007,11 @@ def test_incomplete_cleanup_warns_and_continues_to_manual_edit(
     )
     monkeypatch.setattr(
         apply_recommendations,
-        "edit_applied_objects",
-        lambda execution_result, *, edit_each: events.append(f"cleanup:{edit_each}")  # type: ignore[func-returns-value]
-        or False,
+        "cleanup_applied_objects",
+        lambda execution_result, *, edit_each, manual_items: events.append(f"cleanup:{edit_each}")  # type: ignore[func-returns-value]
+        or apply_recommendations.CleanupResult(
+            (), (), ("cleanup failed",), 0, limit_reached=False
+        ),
     )
     monkeypatch.setattr(
         apply_recommendations,
@@ -2046,8 +2048,8 @@ def test_apply_cleanup_and_manual_edit_can_be_disabled(
     )
     monkeypatch.setattr(
         apply_recommendations,
-        "edit_applied_objects",
-        lambda execution_result, *, edit_each: pytest.fail("cleanup was not disabled"),
+        "cleanup_applied_objects",
+        lambda execution_result, **kwargs: pytest.fail("cleanup was not disabled"),
     )
     monkeypatch.setattr(
         apply_recommendations,
@@ -2100,6 +2102,123 @@ def test_cleanup_page_order_preserves_other_objects_and_same_page_order() -> Non
         entries[6],  # Missing pages come last within the Article.
         other_entry,
     ]
+
+
+@pytest.mark.parametrize(
+    "mode", ["issues", "clean", "residual", "error", "noninteractive", "edit_each"]
+)
+def test_cleanup_shows_manual_context_and_tracks_completed_reviews(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    path = tmp_path / "recommendations.jsonl"
+    generic = _generic_manual_row()
+    generic["object"] = {"model": "Name", "id": 3, "label": "Example name"}
+    _write(path, [generic, _type_row(), _generic_manual_row()])
+    recommendations = apply_recommendations.read_recommendations(path)
+    name = Name.virtual(original_name="Example name")
+    # Separate model instances for the same row must still match; a different
+    # model with the same ID must not match.
+    review_name = Name.virtual(original_name="Example name")
+    location = Location.virtual(name="Unresolved place")
+    for obj in (review_name, location):
+        obj._clirm_data["id"] = name.id
+        obj._clirm_virtual_values["id"] = name.id
+    items = (
+        apply_recommendations.ManualReviewObject(
+            1, recommendations.generic_rows[0], review_name, "generic"
+        ),
+        apply_recommendations.ManualReviewObject(
+            2, recommendations.type_locality_rows[0], review_name, "type_locality"
+        ),
+        apply_recommendations.ManualReviewObject(
+            3, recommendations.generic_rows[1], location, "generic"
+        ),
+    )
+    edits: list[str] = []
+
+    def edit(self: Name, **kwargs: object) -> None:
+        output = capsys.readouterr().out
+        assert "The earlier evidence is ambiguous." in output
+        assert "The coordinate history remains unresolved." in output
+        assert "The source is ambiguous." in output
+        assert "Manifest line:" in output
+        assert "Unresolved place" not in output
+        edits.append("edit")
+        if mode == "error":
+            raise ValueError("editor failed")
+
+    monkeypatch.setattr(Name, "__str__", lambda self: self.original_name)
+    monkeypatch.setattr(Name, "reload", lambda _: None)
+    monkeypatch.setattr(Name, "display", lambda _: None)
+    monkeypatch.setattr(
+        Name,
+        "general_lint",
+        lambda self, cfg: [] if mode in {"clean", "edit_each"} else ["lint issue"],
+    )
+    monkeypatch.setattr(Name, "edit_until_clean", edit)
+    monkeypatch.setattr(Name, "edit", edit)
+    monkeypatch.setattr(Name, "is_lint_clean", lambda *a, **kw: mode != "residual")
+
+    result = apply_recommendations.cleanup_applied_objects(
+        apply_recommendations.ExecutionResult((name,)),
+        manual_items=items,
+        interactive=mode != "noninteractive",
+        edit_each=mode == "edit_each",
+    )
+
+    assert edits == ([] if mode in {"clean", "noninteractive"} else ["edit"])
+    assert result.reviewed_manual_lines == (
+        {1, 2} if mode in {"issues", "edit_each"} else set()
+    )
+    assert bool(result.failures) == (mode in {"residual", "error"})
+    assert "Manual review context" not in capsys.readouterr().out
+
+
+def test_apply_omits_manual_reviews_completed_during_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "recommendations.jsonl"
+    _write(path, [_generic_manual_row(), _type_row()])
+    items = tuple(
+        apply_recommendations.ManualReviewObject(i, None, None, "generic")
+        for i in (1, 2)
+    )
+    execution = apply_recommendations.ExecutionResult(())
+    reviewed: list[apply_recommendations.ManualReviewObject] = []
+
+    def cleanup(
+        result: apply_recommendations.ExecutionResult,
+        *,
+        edit_each: bool,
+        manual_items: tuple[apply_recommendations.ManualReviewObject, ...],
+    ) -> apply_recommendations.CleanupResult:
+        assert result is execution
+        assert manual_items == items
+        return apply_recommendations.CleanupResult(
+            (), (), (), 0, limit_reached=False, reviewed_manual_lines=frozenset({1})
+        )
+
+    monkeypatch.setattr(
+        apply_recommendations, "build_plans", lambda _: (None, None, None)
+    )
+    monkeypatch.setattr(
+        apply_recommendations, "_resolve_manual_review_objects", lambda *args: items
+    )
+    monkeypatch.setattr(
+        apply_recommendations, "execute_plans", lambda *args, **kwargs: execution
+    )
+    monkeypatch.setattr(apply_recommendations, "cleanup_applied_objects", cleanup)
+    monkeypatch.setattr(
+        apply_recommendations, "_edit_manual_review_objects", reviewed.extend
+    )
+    monkeypatch.setattr(sys, "argv", ["apply_recommendations.py", str(path), "--apply"])
+
+    apply_recommendations.main()
+
+    assert reviewed == [items[1]]
 
 
 @pytest.mark.parametrize("interactive", [False, True])
