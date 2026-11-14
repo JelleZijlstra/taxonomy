@@ -132,6 +132,29 @@ class Catalog:
             raise ValueError(f"Unknown LibraryFile {file_id}")
         return FileRef(*row)
 
+    def refresh(self, reference: FileRef) -> FileRef:
+        if reference.file_id is None:
+            raise ConflictError("No catalog file ID")
+        try:
+            current = self.file(reference.file_id)
+        except ValueError as exc:
+            raise ConflictError(
+                "Indexed file is absent; reindex before opening"
+            ) from exc
+        if current.identity() != reference.identity():
+            raise ConflictError("Indexed file identity changed; reindex before opening")
+        return current
+
+    def owner_state(self, owner: str, owner_id: int) -> dict[str, object]:
+        table = self.table(owner)
+        fields = ("name", "path", "kind") if table == "article" else ("filename",)
+        row = self.connection.execute(
+            f"SELECT {','.join(fields)} FROM {table} WHERE id=?", (owner_id,)
+        ).fetchone()
+        if row is None:
+            raise ConflictError(f"Missing {owner} {owner_id}")
+        return dict(zip(fields, row, strict=True))
+
     def files(self) -> list[FileRef]:
         return [
             FileRef(*row)

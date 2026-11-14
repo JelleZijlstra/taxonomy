@@ -170,11 +170,15 @@ def promote(
     *,
     reason: str,
     expected: int | Literal["current"] | None = "current",
+    guard: dict[str, object] | None = None,
 ) -> FileRef:
     """Explicit offline intake/promotion; freeze dependent ranges before replacement."""
     if obj.is_virtual:
         raise ValueError("Virtual proposals cannot mutate the library")
     obj.clirm.check_writable()
+    if guard is not None:
+        with configured_library(writable=True) as library:
+            library.check_operation(guard)
     old = primary(obj)
     if expected not in ("current", old.file_id if old else None):
         raise ConflictError("Primary changed since operation was reviewed")
@@ -191,13 +195,25 @@ def promote(
                 reason="Preserve legacy primary",
             )
             old = library.stage(legacy)
-            library.catalog.promote(
-                obj.clirm_table_name,
-                obj.id,
-                old,
-                expected=None,
-                reason="Preserve legacy primary",
-            )
+            intent = json.loads(operation.read_text())
+            if old.identity() != {
+                key: intent[key] for key in ("sha256", "size_bytes", "media_type")
+            }:
+                raise ConflictError("Legacy source changed since promotion was planned")
+            with library.catalog.transaction():
+                library.check_operation(guard if guard is not None else intent)
+                library.catalog.promote(
+                    obj.clirm_table_name,
+                    obj.id,
+                    old,
+                    expected=None,
+                    reason="Preserve legacy primary",
+                )
+                if guard is not None:
+                    guard = {
+                        **guard,
+                        **library.operation_guard(obj.clirm_table_name, obj.id),
+                    }
             library.record_staging_owner(old, obj.clirm_table_name, obj.id)
             library.journal(
                 old,
@@ -219,6 +235,7 @@ def promote(
         if (new.sha256, new.size_bytes) != (intent["sha256"], intent["size_bytes"]):
             raise ConflictError("Source changed since promotion was planned")
         with library.catalog.transaction():
+            library.check_operation(guard if guard is not None else intent)
             freeze_dependents(library, obj)
             library.catalog.promote(
                 obj.clirm_table_name,
@@ -252,10 +269,14 @@ def resume_operation(identity: str) -> None:
         data = json.loads(path.read_text())
         if data["kind"] != "promote":
             raise ValueError("Review edits and use promote explicitly")
-        if data["state"] == "complete":
-            return
+        library.check_operation_owner(data)
         current = library.catalog.primary(data["owner"], data["owner_id"])
-        if current and current.sha256 == data["sha256"]:
+        if current and current.identity() == {
+            key: data[key] for key in ("sha256", "size_bytes", "media_type")
+        }:
+            if data["state"] == "complete":
+                library.finish_operation(path, current)
+                return
             if library.cache.staging_path(current).exists():
                 library.record_staging_owner(current, data["owner"], data["owner_id"])
             original = Path(data["source"])
@@ -269,10 +290,9 @@ def resume_operation(identity: str) -> None:
                 )
             library.finish_operation(path, current)
             return
-        if (current.file_id if current else None) != data["expected"]:
-            raise ConflictError(
-                "Promotion target changed; manual reconciliation required"
-            )
+        if data["state"] == "complete":
+            raise ConflictError("Completed operation no longer matches the primary")
+        library.check_operation(data)
         reference = FileRef(data["sha256"], data["size_bytes"], data["media_type"])
         source_path = Path(data["source"])
         if not source_path.exists():
@@ -284,7 +304,7 @@ def resume_operation(identity: str) -> None:
         else ItemFile(data["owner_id"])
     )
     promoted = promote(
-        obj, source_path, reason=data["reason"], expected=data["expected"]
+        obj, source_path, reason=data["reason"], expected=data["expected"], guard=data
     )
     with configured_library(writable=True) as library:
         library.finish_operation(path, promoted)

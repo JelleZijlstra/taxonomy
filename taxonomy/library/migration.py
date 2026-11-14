@@ -30,6 +30,11 @@ def inventory(*, hash_files: bool = False) -> dict[str, object]:
                 "name": obj.name if isinstance(obj, Article) else obj.filename,
                 "source": str(path.resolve()),
                 "status": "missing",
+                "owner_state": (
+                    {"name": obj.name, "path": obj.path, "kind": obj.kind.value}
+                    if isinstance(obj, Article)
+                    else {"filename": obj.filename}
+                ),
             }
             if isinstance(obj, Article):
                 row["launcher"] = str(obj.relative_path() / (obj.name + ".taxonomy"))
@@ -52,10 +57,29 @@ def inventory(*, hash_files: bool = False) -> dict[str, object]:
             rows.append(row)
     return {
         "format": "taxonomy-library-manifest",
-        "version": 1,
+        "version": 2,
         "database": str(config.get_options().db_filename.resolve()),
         "files": rows,
     }
+
+
+def check_owner(catalog: Catalog, row: dict[str, Any]) -> None:
+    from taxonomy.db.constants import ArticleKind
+
+    state = catalog.owner_state(row["owner"], row["id"])
+    if state != row.get("owner_state"):
+        raise ConflictError("Catalog owner changed since inventory")
+    if row["owner"] == "article":
+        kind = state["kind"]
+        if not isinstance(kind, int) or not ArticleKind(kind).is_electronic():
+            raise ConflictError("Migration requires an active electronic Article")
+        launcher = str(
+            Path(str(state["path"] or "")) / (str(state["name"]) + ".taxonomy")
+        )
+        if row["name"] != state["name"] or row["launcher"] != launcher:
+            raise ConflictError("Manifest launcher differs from reviewed Article")
+    elif row["name"] != state["filename"]:
+        raise ConflictError("Manifest filename differs from reviewed ItemFile")
 
 
 def plan_manifest(
@@ -63,7 +87,7 @@ def plan_manifest(
 ) -> list[tuple[dict[str, Any], FileRef, Path, FileRef | None]]:
     if (
         manifest.get("format") != "taxonomy-library-manifest"
-        or manifest.get("version") != 1
+        or manifest.get("version") != 2
     ):
         raise ValueError("Unsupported migration manifest")
     plans = []
@@ -85,12 +109,7 @@ def plan_manifest(
         if identity in owners:
             raise ConflictError("Duplicate owner in manifest")
         owners.add(identity)
-        name_column = "name" if owner == "article" else "filename"
-        record = library.catalog.connection.execute(
-            f"SELECT {name_column} FROM {owner} WHERE id=?", (row["id"],)
-        ).fetchone()
-        if record is None or record[0] != row["name"]:
-            raise ConflictError("Catalog owner changed since inventory")
+        check_owner(library.catalog, row)
         existing = library.catalog.primary(owner, row["id"])
         if existing and existing.sha256 != reference.sha256:
             raise ConflictError("Migration cannot replace a newer preferred file")
@@ -149,6 +168,7 @@ def apply_manifest(
     ):
         raise ValueError("Migration exceeds explicit batch transfer limits")
     for row, reference, source, existing in plans:
+        check_owner(library.catalog, row)
         if row["owner"] == "article":
             write(
                 launcher_root,
@@ -166,13 +186,16 @@ def apply_manifest(
         library.cache.register_source(reference, source)
         if upload:
             reference = library.archive_file(reference, source)
-        library.catalog.promote(
-            row["owner"],
-            row["id"],
-            reference,
-            expected=existing.file_id if existing else None,
-            reason="Reviewed library migration",
-        )
+        with library.catalog.transaction():
+            check_owner(library.catalog, row)
+            library.check_operation(json.loads(operation.read_text()))
+            library.catalog.promote(
+                row["owner"],
+                row["id"],
+                reference,
+                expected=existing.file_id if existing else None,
+                reason="Reviewed library migration",
+            )
         if row["owner"] == "article":
             write(
                 launcher_root,

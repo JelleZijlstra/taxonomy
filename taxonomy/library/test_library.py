@@ -48,9 +48,9 @@ def reference(data: bytes, *, archived: bool = True) -> FileRef:
 def catalog() -> Catalog:
     connection = sqlite3.connect(":memory:")
     connection.executescript("""
-        CREATE TABLE article(id INTEGER PRIMARY KEY, name TEXT, path TEXT);
+        CREATE TABLE article(id INTEGER PRIMARY KEY, name TEXT, path TEXT, kind INTEGER DEFAULT 1);
         CREATE TABLE item_file(id INTEGER PRIMARY KEY, filename TEXT);
-        INSERT INTO article VALUES (1,'paper.pdf','papers');
+        INSERT INTO article(id,name,path) VALUES (1,'paper.pdf','papers');
         INSERT INTO item_file VALUES (1,'volume.pdf');
     """)
     migrate(connection, bucket="test-bucket", region="test-region")
@@ -604,12 +604,13 @@ def make_manifest(source: Path) -> dict[str, Any]:
     sha, size = digest(source)
     return {
         "format": "taxonomy-library-manifest",
-        "version": 1,
+        "version": 2,
         "files": [
             {
                 "owner": "article",
                 "id": 1,
                 "name": "paper.pdf",
+                "owner_state": {"name": "paper.pdf", "path": "papers", "kind": 1},
                 "launcher": "papers/paper.pdf.taxonomy",
                 "source": str(source),
                 "status": "local",
@@ -941,7 +942,11 @@ def test_migration_deduplicates_itemfiles_without_launchers(
     volume.write_bytes(b"shared bytes")
     manifest = make_manifest(paper)
     row = dict(
-        manifest["files"][0], owner="item_file", name="volume.pdf", source=str(volume)
+        manifest["files"][0],
+        owner="item_file",
+        name="volume.pdf",
+        source=str(volume),
+        owner_state={"filename": "volume.pdf"},
     )
     del row["launcher"]
     manifest["files"].append(row)

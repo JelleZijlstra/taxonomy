@@ -2,6 +2,7 @@
 
 import csv
 import shutil
+import sqlite3
 import subprocess
 import textwrap
 from pathlib import Path
@@ -22,6 +23,7 @@ from taxonomy.db.models.article.pdf_matching import matching_ranges
 from taxonomy.db.models.article.test_pdf_matching import FIRST, LAST
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.lint_types import LintIssue
+from taxonomy.library.references import ConflictError, IntegrityError
 
 
 @pytest.fixture
@@ -206,11 +208,13 @@ def test_both_search_indexes_select_only_article_pages(
     replace = Mock()
     monkeypatch.setattr(search, "replace_article_pages", replace)
     assert art.index_pdf_for_search() == 2
+    source = art.get_pdf_source()
+    assert source is not None
     replace.assert_called_with(
         art.id,
         pages=["Article first page\n\n", "Article last page\n\n"],
         year=1900,
-        source=None,
+        source=source.indexed_reference(),
     )
     documents = art.get_search_dicts()
     assert [doc["text"] for doc in documents[1:]] == [
@@ -220,16 +224,23 @@ def test_both_search_indexes_select_only_article_pages(
     assert [doc["id"] for doc in documents[1:]] == [f"a/{art.id}/1", f"a/{art.id}/2"]
     art.tags = (ArticleTag.ItemFile(library, 2, 2),)  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 1
+    source = art.get_pdf_source()
+    assert source is not None
     replace.assert_called_with(
-        art.id, pages=["Article first page\n\n"], year=1900, source=None
+        art.id,
+        pages=["Article first page\n\n"],
+        year=1900,
+        source=source.indexed_reference(),
     )
     art.tags = (*art.tags, ArticleTag.AuxiliaryPageRange(4, 4))  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 2
+    source = art.get_pdf_source()
+    assert source is not None
     replace.assert_called_with(
         art.id,
         pages=["Article first page\n\n", "Other paper\n\n"],
         year=1900,
-        source=None,
+        source=source.indexed_reference(),
     )
     assert [doc["text"] for doc in art.get_search_dicts()[1:]] == [
         "Article first page\n\n",
@@ -238,6 +249,66 @@ def test_both_search_indexes_select_only_article_pages(
     art.tags = ()  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 0
     replace.assert_called_with(art.id, pages=[], year=1900, source=None)
+
+
+@pytest.mark.parametrize("change", ["none", "bytes", "ranges"])
+def test_legacy_search_opens_only_indexed_bytes_and_ranges(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    db = sqlite3.connect(":memory:")
+    db.executescript(search.__doc__.split("Schema for the database:", 1)[1])
+    monkeypatch.setattr(search, "get_database", lambda: db)
+    backend = Mock(
+        side_effect=AssertionError("legacy access must not initialize a library")
+    )
+    monkeypatch.setattr("taxonomy.library.service.configured_library", backend)
+    art = make_article(library)
+    assert art.index_pdf_for_search() == 2
+    hit = search.search("first")[0]
+    assert hit.source is not None and hit.source.file.file_id is None
+    assert (
+        art.get_indexed_page_label(1, reference=hit.source)
+        == "Page 1 (source PDF page 2)"
+    )
+    opener = Mock()
+    monkeypatch.setattr(subprocess, "run", opener)
+    if change == "bytes":
+        make_pdf(library.get_path(), ["replacement"])
+    elif change == "ranges":
+        art.tags = (ArticleTag.ItemFile(library, 3, 4),)  # type: ignore[assignment]
+    if change == "none":
+        art.open_indexed_source(expected_source=hit.source.cache_key())
+        opener.assert_called_once_with(["open", str(library.get_path())], check=True)
+    else:
+        with pytest.raises((ConflictError, IntegrityError)):
+            art.open_indexed_source(expected_source=hit.source.cache_key())
+        opener.assert_not_called()
+    backend.assert_not_called()
+
+
+def test_legacy_reindex_rejects_pdf_changed_during_extraction(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = sqlite3.connect(":memory:")
+    db.executescript(search.__doc__.split("Schema for the database:", 1)[1])
+    monkeypatch.setattr(search, "get_database", lambda: db)
+    art = make_article(library)
+    art.index_pdf_for_search()
+    indexed = search.get_indexed_source(art.id)
+    read_text = PDFSource.read_text
+
+    def replace_during_read(
+        source: PDFSource, target: Path, *, force: bool = False
+    ) -> str:
+        text = read_text(source, target, force=force)
+        make_pdf(source.path, ["replacement"])
+        return text
+
+    monkeypatch.setattr(PDFSource, "read_text", replace_during_read)
+    with pytest.raises(IntegrityError):
+        art.index_pdf_for_search(force_extract=True)
+    assert search.get_indexed_source(art.id) == indexed
+    assert len(search.get_article_pages(art.id)) == 2
 
 
 @pytest.mark.parametrize(("start", "end"), [(0, 1), (3, 2), (1, 5), (5, 5)])

@@ -82,6 +82,14 @@ class FileRef:
         if type(self.size_bytes) is not int or self.size_bytes < 0:
             raise ValueError("Invalid document size")
 
+    def identity(self) -> dict[str, str | int]:
+        """Immutable content identity, independent of database IDs and receipts."""
+        return {
+            "sha256": self.sha256,
+            "size_bytes": self.size_bytes,
+            "media_type": self.media_type,
+        }
+
     @property
     def key(self) -> str:
         return f"{self.namespace}/{self.sha256[:2]}/{self.sha256}"

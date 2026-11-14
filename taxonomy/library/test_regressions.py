@@ -5,6 +5,7 @@ import json
 import sqlite3
 import subprocess
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +20,7 @@ from taxonomy.db.models.article.pdf import PDFSource
 from . import integration
 from .cache import Cache
 from .catalog import Catalog
-from .io import receive
+from .io import receive, write_json
 from .references import (
     CapacityError,
     ConflictError,
@@ -29,7 +30,7 @@ from .references import (
     PDFReference,
 )
 from .service import Library
-from .test_library import FakeArchive, FakeBackup, reference
+from .test_library import FakeArchive, FakeBackup, make_manifest, reference
 from .test_library import catalog as catalog
 
 
@@ -480,3 +481,259 @@ def test_pin_over_budget_does_not_partially_evict(
             [ref, reference(b"more")], max_bytes=8, pin="trip"
         )
     assert cache.path(ref).exists() and cache.status()["pins"] == []
+
+
+@pytest.mark.parametrize("catalog_state", ["reused", "missing", "archived"])
+def test_indexed_open_checks_identity_before_refreshing_receipt(
+    catalog: Catalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalog_state: str,
+) -> None:
+    library = bridge(monkeypatch, catalog, tmp_path)
+    original = replace(reference(b"indexed scan", archived=False), file_id=1)
+    indexed = PDFReference(original, 2, 4, ((6, 6),))
+    monkeypatch.setattr(
+        "taxonomy.db.models.article.article._search.get_indexed_source",
+        lambda _: indexed,
+    )
+    monkeypatch.setattr(
+        "taxonomy.library.service.configured_library", lambda: nullcontext(library)
+    )
+    opener = Mock()
+    monkeypatch.setattr(library, "open", opener)
+    if catalog_state == "archived":
+        registered = catalog.register(original)
+        archived = catalog.archive_receipt(registered, "verified-version")
+        Article.open_indexed_source(article(1), expected_source=indexed.cache_key())
+        opener.assert_called_once_with(archived, name="paper-1.pdf", selection=indexed)
+    else:
+        if catalog_state == "reused":
+            assert (
+                catalog.register(reference(b"unrelated scan")).file_id
+                == original.file_id
+            )
+        with pytest.raises(ConflictError, match="Indexed file"):
+            Article.open_indexed_source(article(1), expected_source=indexed.cache_key())
+        opener.assert_not_called()
+
+
+def test_replay_rejects_primary_id_reused_after_catalog_restore(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = bridge(monkeypatch, catalog, tmp_path)
+    snapshot = tmp_path / "before-intake.sqlite3"
+    catalog.snapshot(snapshot)
+    original = catalog.register(reference(b"original"))
+    catalog.promote("article", 1, original, expected=None, reason="intake")
+    source = tmp_path / "replacement.pdf"
+    source.write_bytes(b"replacement")
+    operation = library.begin_operation(
+        source, owner="article", owner_id=1, expected=original.file_id, reason="edit"
+    )
+    with sqlite3.connect(snapshot) as connection:
+        restored = Catalog(connection, writable=True)
+        library.catalog = restored
+        unrelated = restored.register(reference(b"unrelated"))
+        assert unrelated.file_id == original.file_id
+        restored.promote("article", 1, unrelated, expected=None, reason="new intake")
+        staging = Mock(side_effect=AssertionError("must reject before staging"))
+        monkeypatch.setattr(library, "stage", staging)
+        with pytest.raises(ConflictError, match="target changed"):
+            integration.resume_operation(operation.stem)
+        assert restored.primary("article", 1) == unrelated
+        staging.assert_not_called()
+    assert json.loads(operation.read_text())["state"] == "pending"
+    assert source.read_bytes() == b"replacement"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_legacy_index_uses_managed_open_after_migration(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, changed: bool
+) -> None:
+    library = bridge(monkeypatch, catalog, tmp_path)
+    indexed = PDFReference(reference(b"indexed scan"), 2, 4)
+    managed = PDFReference(
+        catalog.register(reference(b"different scan") if changed else indexed.file),
+        2,
+        4,
+    )
+    obj = article(1)
+    obj.get_pdf_source = lambda: integration.source(managed)
+    monkeypatch.setattr(
+        "taxonomy.db.models.article.article._search.get_indexed_source",
+        lambda _: indexed,
+    )
+    monkeypatch.setattr(
+        "taxonomy.library.service.configured_library", lambda: nullcontext(library)
+    )
+    opener = Mock()
+    monkeypatch.setattr(library, "open", opener)
+    if changed:
+        with pytest.raises(ConflictError, match="Indexed PDF changed"):
+            Article.open_indexed_source(obj, expected_source=indexed.cache_key())
+        opener.assert_not_called()
+    else:
+        Article.open_indexed_source(obj, expected_source=indexed.cache_key())
+        opener.assert_called_once_with(managed.file, name=obj.name, selection=managed)
+
+
+def test_promotion_rechecks_guard_after_staging(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = bridge(monkeypatch, catalog, tmp_path)
+    original = catalog.register(reference(b"old"))
+    catalog.promote("article", 1, original, expected=None, reason="intake")
+    source = tmp_path / "new.pdf"
+    source.write_bytes(b"new")
+    stage = library.stage
+
+    def rename_while_staging(path: Path) -> FileRef:
+        staged = stage(path)
+        with catalog.connection:
+            catalog.connection.execute("UPDATE article SET path='moved' WHERE id=1")
+        return staged
+
+    monkeypatch.setattr(library, "stage", rename_while_staging)
+    with pytest.raises(ConflictError, match="target changed"):
+        integration.promote(article(1), source, reason="edit")
+    assert catalog.primary("article", 1) == original
+
+
+@pytest.mark.parametrize("already_complete", [False, True])
+def test_replay_finishes_interrupted_edit_bookkeeping(
+    catalog: Catalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    already_complete: bool,
+) -> None:
+    from . import service
+
+    library = bridge(monkeypatch, catalog, tmp_path)
+    source = tmp_path / "original.pdf"
+    source.write_bytes(b"original")
+    original = library.stage(source)
+    catalog.promote("article", 1, original, expected=None, reason="intake")
+    working = library.work_copy(
+        original, owner="article", owner_id=1, reason="annotate"
+    )
+    edit = next((library.cache.root / "operations").glob("*.json"))
+    working.write_bytes(b"annotated")
+    operation = library.begin_operation(
+        working,
+        owner="article",
+        owner_id=1,
+        expected=original.file_id,
+        reason="annotation",
+    )
+    new = library.stage(working)
+    catalog.promote("article", 1, new, expected=original.file_id, reason="annotation")
+
+    def interrupt_edit(path: Path, data: dict[str, Any]) -> None:
+        if data["kind"] == "edit":
+            raise OSError("interrupted edit completion")
+        write_json(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "write_json", interrupt_edit)
+        with pytest.raises(OSError, match="interrupted"):
+            library.finish_operation(operation, new)
+    assert json.loads(operation.read_text())["state"] == "pending"
+    assert json.loads(edit.read_text())["state"] == "editing"
+    if already_complete:
+        # Repair a partial completion written by the previous implementation too.
+        data = json.loads(operation.read_text())
+        data.update(state="complete", file_id=new.file_id)
+        write_json(operation, data)
+    integration.resume_operation(operation.stem)
+    integration.resume_operation(operation.stem)
+    assert json.loads(edit.read_text())["promoted_file_id"] == new.file_id
+    assert json.loads(edit.read_text())["state"] == "complete"
+    assert json.loads(operation.read_text())["state"] == "complete"
+    assert catalog.primary("article", 1) == new
+
+
+@pytest.mark.parametrize("change", ["catalog", "missing_guard", "receipt"])
+def test_replay_requires_identity_guards_but_allows_new_receipts(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    library = bridge(monkeypatch, catalog, tmp_path)
+    original = catalog.register(reference(b"old", archived=False))
+    catalog.promote("article", 1, original, expected=None, reason="intake")
+    source = tmp_path / "new.pdf"
+    source.write_bytes(b"new")
+    operation = library.begin_operation(
+        source, owner="article", owner_id=1, expected=original.file_id, reason="edit"
+    )
+    data = json.loads(operation.read_text())
+    if change == "catalog":
+        data["catalog_uuid"] = "different catalog"
+    elif change == "missing_guard":
+        del data["expected_file"]
+    else:
+        catalog.archive_receipt(original, "new receipt")
+    operation.write_text(json.dumps(data))
+    monkeypatch.setattr("taxonomy.db.models.Article", lambda _: article(1))
+    if change == "receipt":
+        integration.resume_operation(operation.stem)
+        current = catalog.primary("article", 1)
+        assert current is not None and current.sha256 == reference(b"new").sha256
+    else:
+        with pytest.raises(ConflictError):
+            integration.resume_operation(operation.stem)
+        assert catalog.primary("article", 1) == original
+
+
+@pytest.mark.parametrize("change", ["path", "removed", "redirect", "missing"])
+def test_migration_rejects_changed_owner_before_effects(
+    catalog: Catalog, tmp_path: Path, change: str
+) -> None:
+    from .migration import apply_manifest
+
+    source = tmp_path / "original.pdf"
+    source.write_bytes(b"PDF")
+    manifest = make_manifest(source)
+    library = Library(catalog, Cache(tmp_path / "state", min_free_bytes=0))
+    with catalog.connection:
+        if change == "path":
+            catalog.connection.execute("UPDATE article SET path='elsewhere' WHERE id=1")
+        elif change == "missing":
+            catalog.connection.execute("DELETE FROM article WHERE id=1")
+        else:
+            catalog.connection.execute(
+                "UPDATE article SET kind=? WHERE id=1", (ArticleKind[change].value,)
+            )
+    launchers = tmp_path / "launchers"
+    with pytest.raises(ConflictError):
+        apply_manifest(library, manifest, launchers)
+    assert not library.cache.root.exists()
+    assert not launchers.exists()
+    assert catalog.files() == []
+    assert source.read_bytes() == b"PDF"
+
+
+def test_migration_rechecks_owner_after_transfer(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .migration import apply_manifest
+
+    source = tmp_path / "original.pdf"
+    source.write_bytes(b"PDF")
+    library = Library(catalog, Cache(tmp_path / "state", min_free_bytes=0))
+
+    def fake_transfer(ref: FileRef, path: Path) -> FileRef:
+        with catalog.connection:
+            catalog.connection.execute(
+                "UPDATE article SET kind=? WHERE id=1", (ArticleKind.removed.value,)
+            )
+        return ref
+
+    monkeypatch.setattr(library, "archive_file", fake_transfer)
+    with pytest.raises(ConflictError, match="owner changed"):
+        apply_manifest(
+            library, make_manifest(source), tmp_path / "launchers", upload=True
+        )
+    assert catalog.primary("article", 1) is None
+    operation = next((library.cache.root / "operations").glob("*.json"))
+    assert json.loads(operation.read_text())["state"] == "pending"

@@ -17,6 +17,7 @@ from taxonomy.db.models.name import TypeTag
 from taxonomy.db.models.person import AuthorTag
 from taxonomy.db.models.region import RegionTag
 from taxonomy.db.models.tags import LocationTag
+from taxonomy.library.references import FileRef, PDFReference
 
 
 def test_adt_member_graphql_names_use_model_call_signs() -> None:
@@ -24,6 +25,33 @@ def test_adt_member_graphql_names_use_model_call_signs() -> None:
     assert get_adt_member_graphql_name(Article, AuthorTag.Author) == "AuthorA"
     assert get_adt_member_graphql_name(Name, AuthorTag.Author) == "AuthorN"
     assert get_adt_member_graphql_name(Book, AuthorTag.Author) == "AuthorB"
+
+
+def test_legacy_search_source_token_round_trips_through_open_mutation() -> None:
+    from hsweb.schema import SearchResult, build_object_type_from_model
+
+    source = PDFReference(FileRef("a" * 64, 123), 2, 4)
+    article_type = build_object_type_from_model(Article)
+    art = MagicMock()
+    art.get_indexed_page_label.return_value = "Page 1 (source PDF page 2)"
+    with (
+        patch("hsweb.schema.Article", return_value=art) as article_cls,
+        patch("hsweb.schema.build_object_type_from_model", return_value=article_type),
+        patch("hsweb.schema.has_library", return_value=True),
+    ):
+        article_cls.get.return_value = art
+        hit = SearchResult.from_page_hit(1, 1, "<b>specimen</b>", source)
+        assert hit.source_token == source.cache_key()
+        result = schema.execute(
+            """mutation OpenIndexed($token: String!) {
+                openArticle(articleId: 1, indexedSource: true, sourceToken: $token) { ok }
+            }""",
+            variable_values={"token": hit.source_token},
+        )
+    assert result.errors is None
+    assert result.data == {"openArticle": {"ok": True}}
+    art.open_indexed_source.assert_called_once_with(expected_source=source.cache_key())
+    art.openf.assert_not_called()
 
 
 def test_schema_contains_model_scoped_tag_types() -> None:

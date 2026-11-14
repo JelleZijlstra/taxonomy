@@ -313,6 +313,30 @@ class Library:
                 skipped.append(reference)
         return skipped
 
+    def operation_guard(self, owner: str, owner_id: int) -> dict[str, object]:
+        primary = self.catalog.primary(owner, owner_id)
+        return {
+            "catalog_uuid": self.catalog.settings["catalog_uuid"],
+            "owner_state": self.catalog.owner_state(owner, owner_id),
+            "expected": primary.file_id if primary else None,
+            "expected_file": primary.identity() if primary else None,
+        }
+
+    def check_operation_owner(self, data: dict[str, object]) -> None:
+        if data.get("catalog_uuid") != self.catalog.settings[
+            "catalog_uuid"
+        ] or data.get("owner_state") != self.catalog.owner_state(
+            str(data["owner"]), int(str(data["owner_id"]))
+        ):
+            raise ConflictError("Operation catalog or owner changed; review required")
+
+    def check_operation(self, data: dict[str, object]) -> None:
+        guard = self.operation_guard(str(data["owner"]), int(str(data["owner_id"])))
+        if any(key not in data or data[key] != value for key, value in guard.items()):
+            raise ConflictError(
+                "Operation target changed or lacks identity guards; review required"
+            )
+
     def begin_operation(
         self,
         source: Path,
@@ -322,6 +346,9 @@ class Library:
         expected: int | None,
         reason: str,
     ) -> Path:
+        guard = self.operation_guard(owner, owner_id)
+        if guard["expected"] != expected:
+            raise ConflictError("Primary changed before operation was recorded")
         for pending in (self.cache.root / "operations").glob("*.json"):
             edit = json.loads(pending.read_text())
             if (
@@ -337,6 +364,7 @@ class Library:
                     raise ConflictError(
                         "Working-copy target changed; review before promotion"
                     )
+                self.check_operation(edit)
                 backing = self.catalog.backing(owner_id) if owner == "article" else None
                 old_backing = (
                     PDFReference.from_json(edit["expected_backing"])
@@ -354,6 +382,7 @@ class Library:
         write_json(
             operation,
             {
+                **guard,
                 "kind": "promote",
                 "state": "pending",
                 "source": str(source.resolve()),
@@ -372,8 +401,11 @@ class Library:
 
     def finish_operation(self, operation: Path, reference: FileRef) -> None:
         data = json.loads(operation.read_text())
-        data.update(state="complete", file_id=reference.file_id)
-        write_json(operation, data)
+        self.check_operation_owner(data)
+        if reference.identity() != {
+            key: data[key] for key in ("sha256", "size_bytes", "media_type")
+        }:
+            raise ConflictError("Completed file differs from operation intent")
         for path in (self.cache.root / "operations").glob("*.json"):
             edit = json.loads(path.read_text())
             if (
@@ -384,11 +416,14 @@ class Library:
             ):
                 edit.update(state="complete", promoted_file_id=reference.file_id)
                 write_json(path, edit)
+        # Last durable write: a retry must still finish edit bookkeeping.
+        data.update(state="complete", file_id=reference.file_id)
+        write_json(operation, data)
 
     def work_copy(
         self, reference: FileRef, *, owner: str, owner_id: int, reason: str
     ) -> Path:
-        preferred = self.catalog.primary(owner, owner_id)
+        guard = self.operation_guard(owner, owner_id)
         identity = uuid.uuid4().hex
         target = self.cache.root / "work" / identity / ("working" + reference.extension)
         operation = self.cache.root / "operations" / f"{identity}.json"
@@ -396,13 +431,13 @@ class Library:
         write_json(
             operation,
             {
+                **guard,
                 "kind": "edit",
                 "state": "editing",
                 "source": str(target),
                 "source_file": reference.file_id,
                 "owner": owner,
                 "owner_id": owner_id,
-                "expected": preferred.file_id if preferred else None,
                 "expected_backing": backing.to_json() if backing else None,
                 "reason": reason,
             },

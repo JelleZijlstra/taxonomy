@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pymupdf
 
-from taxonomy.library.references import DownloadPolicy, PDFReference
+from taxonomy.library.references import DownloadPolicy, FileRef, PDFReference, digest
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,14 @@ class PDFSource:
                     self.auxiliary_ranges,
                     self.immutable_key,
                 )
+
+    def indexed_reference(self) -> PDFReference:
+        if self.reference is not None:
+            return self.reference
+        sha, size = digest(self.path)
+        return PDFReference(
+            FileRef(sha, size), self.start_page, self.end_page, self.auxiliary_ranges
+        )
 
     def ranges(self) -> tuple[tuple[int, int | None], ...]:
         return ((self.start_page, self.end_page), *self.auxiliary_ranges)

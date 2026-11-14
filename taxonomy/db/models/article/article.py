@@ -1366,27 +1366,51 @@ class Article(BaseModel):
         source_page = PDFSource(
             Path(), reference.start_page, reference.end_page, reference.auxiliary_ranges
         ).page_number(page)
-        changed = reference.cache_key() != (
-            current.cache_key() if (current := self.get_pdf_reference()) else None
-        )
+        current = self.get_pdf_reference()
+        changed = current is not None and reference.cache_key() != current.cache_key()
         suffix = "; earlier scan" if changed else ""
         return f"Page {page} (source PDF page {source_page}{suffix})"
 
     def open_indexed_source(self, *, expected_source: str) -> None:
-        from taxonomy.library.references import ConflictError
+        from taxonomy.library.references import ConflictError, verify
 
         reference = _search.get_indexed_source(self.id)
         if reference is None or reference.cache_key() != expected_source:
             raise ConflictError("Search result is stale; search again before opening")
+        if reference.file.file_id is None:
+            # Legacy indexes also bind bytes and ranges, without requiring the
+            # remote-library schema or trusting a path supplied by the client.
+            source = self.get_pdf_source()
+            if source is None:
+                raise ConflictError("Indexed PDF is no longer available")
+            if source.reference is not None:
+                if (
+                    source.reference.file.identity() != reference.file.identity()
+                    or source.reference.cache_key() != reference.cache_key()
+                ):
+                    raise ConflictError("Indexed PDF changed; reindex before opening")
+                # Migration may have happened since indexing. Use managed opening
+                # so the cache retains a viewer hold for the newly managed file.
+                reference = source.reference
+            else:
+                selected = PDFReference(
+                    reference.file,
+                    source.start_page,
+                    source.end_page,
+                    source.auxiliary_ranges,
+                )
+                if selected.cache_key() != reference.cache_key():
+                    raise ConflictError(
+                        "Indexed page selection changed; reindex before opening"
+                    )
+                verify(source.path, reference.file)
+                subprocess.run(["open", str(source.path)], check=True)
+                return
         from taxonomy.library.service import configured_library
 
         with configured_library() as library:
-            # Older indexes can predate the archive receipt for the same bytes.
-            file = (
-                library.catalog.file(reference.file.file_id)
-                if reference.file.file_id is not None
-                else reference.file
-            )
+            # Receipts may advance, but an ID must never resolve to other bytes.
+            file = library.catalog.refresh(reference.file)
             library.open(file, name=self.name, selection=reference)
 
     def getpdfcontent(self) -> str:
@@ -1417,7 +1441,10 @@ class Article(BaseModel):
 
     def index_pdf_for_search(self, *, force_extract: bool = False) -> int:
         """Replace indexed pages with the current selection, numbered from one."""
+        from taxonomy.library.references import verify
+
         source = self.get_pdf_source()
+        reference = source.indexed_reference() if source is not None else None
         pages = (
             []
             if source is None
@@ -1427,11 +1454,11 @@ class Article(BaseModel):
                 )
             )
         )
+        if source is not None and source.reference is None:
+            assert reference is not None
+            verify(source.path, reference.file)
         _search.replace_article_pages(
-            self.id,
-            pages=pages,
-            year=self.valid_numeric_year(),
-            source=source.reference if source is not None else None,
+            self.id, pages=pages, year=self.valid_numeric_year(), source=reference
         )
         return len(pages)
 
