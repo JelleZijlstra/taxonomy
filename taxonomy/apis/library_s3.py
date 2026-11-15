@@ -17,6 +17,9 @@ class S3Archive:
         self.client = client
         self.bucket = bucket
 
+    def close(self) -> None:
+        self.client.close()
+
     def list_checkpoints(
         self, *, limit: int = 100, key_marker: str = "", version_marker: str = ""
     ) -> dict[str, Any]:
@@ -67,12 +70,15 @@ class S3Archive:
         finally:
             response["Body"].close()
 
-    def stat(self, reference: FileRef) -> None:
+    def stat(self, reference: FileRef, *, checksum: str | None = None) -> None:
         if not reference.version_id:
             raise ValueError("Exact S3 version required")
         try:
             data = self.client.head_object(
-                Bucket=self.bucket, Key=reference.key, VersionId=reference.version_id
+                Bucket=self.bucket,
+                Key=reference.key,
+                VersionId=reference.version_id,
+                **({"ChecksumMode": "ENABLED"} if checksum is not None else {}),
             )
         except ClientError as exc:
             if exc.response["Error"]["Code"] in ("NoSuchKey", "NoSuchVersion", "404"):
@@ -83,6 +89,10 @@ class S3Archive:
             or data.get("ObjectLockLegalHoldStatus") != "ON"
         ):
             raise IntegrityError("S3 size or legal hold differs")
+        if checksum is not None and data.get("ChecksumSHA256") != checksum:
+            raise IntegrityError(
+                "S3 checksum differs or is unavailable; check the multipart layout"
+            )
 
     def upload(
         self, reference: FileRef, path: Path, *, part_size: int = 16 * 1024**2
@@ -93,6 +103,32 @@ class S3Archive:
         # Stay below S3's 10,000-part maximum for large documents.
         part_size = max(part_size, (reference.size_bytes + 9998) // 9999)
         common = {"Bucket": self.bucket, "Key": reference.key}
+        expected_checksum = base64.b64encode(bytes.fromhex(reference.sha256)).decode()
+        # Adopt uploads completed before a crash without sending their bytes again.
+        try:
+            existing = self.client.head_object(**common)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] not in ("404", "NoSuchKey", "NotFound"):
+                raise
+        else:
+            version = existing.get("VersionId")
+            if not version or version == "null":
+                raise IntegrityError("S3 did not return a version ID")
+            if reference.size_bytes > part_size:
+                composite = hashlib.sha256()
+                count = 0
+                with path.open("rb") as stream:
+                    while chunk := stream.read(part_size):
+                        composite.update(hashlib.sha256(chunk).digest())
+                        count += 1
+                expected_checksum = (
+                    base64.b64encode(composite.digest()).decode() + f"-{count}"
+                )
+            self.stat(
+                replace(reference, version_id=version), checksum=expected_checksum
+            )
+            verify(path, reference)
+            return version
         try:
             if reference.size_bytes <= part_size:
                 with path.open("rb") as stream:
@@ -102,9 +138,7 @@ class S3Archive:
                         ContentType=reference.media_type,
                         ObjectLockLegalHoldStatus="ON",
                         IfNoneMatch="*",
-                        ChecksumSHA256=base64.b64encode(
-                            bytes.fromhex(reference.sha256)
-                        ).decode(),
+                        ChecksumSHA256=expected_checksum,
                     )
             else:
                 upload = self.client.create_multipart_upload(
@@ -116,12 +150,13 @@ class S3Archive:
                 upload_id = upload["UploadId"]
                 try:
                     parts: list[dict[str, object]] = []
+                    composite = hashlib.sha256()
                     with path.open("rb") as stream:
                         while chunk := stream.read(part_size):
                             number = len(parts) + 1
-                            checksum = base64.b64encode(
-                                hashlib.sha256(chunk).digest()
-                            ).decode()
+                            part_digest = hashlib.sha256(chunk).digest()
+                            composite.update(part_digest)
+                            checksum = base64.b64encode(part_digest).decode()
                             result = self.client.upload_part(
                                 **common,
                                 UploadId=upload_id,
@@ -136,6 +171,11 @@ class S3Archive:
                                     "ChecksumSHA256": checksum,
                                 }
                             )
+                    # S3's SHA-256 multipart checksum hashes the binary part
+                    # digests, then appends the part count (not the file SHA).
+                    expected_checksum = (
+                        base64.b64encode(composite.digest()).decode() + f"-{len(parts)}"
+                    )
                     verify(path, reference)
                     response = self.client.complete_multipart_upload(
                         **common,
@@ -161,7 +201,7 @@ class S3Archive:
         if not version or version == "null":
             raise IntegrityError("S3 did not return a version ID")
         archived = replace(reference, version_id=version)
-        self.stat(archived)
-        self.download(archived, None)
+        # Includes duplicate adoption: never trust the hash in the key alone.
+        self.stat(archived, checksum=expected_checksum)
         verify(path, reference)
         return version

@@ -201,7 +201,7 @@ class ItemFile(BaseModel):
 
     def should_exempt_from_string_cleaning(self, field: str) -> bool:
         """If this returns True, we won't call clean_string() on the field in lint."""
-        return field == "name"
+        return field == "filename"
 
     def lint(self, cfg: LintConfig) -> Iterable[LintResult]:
         yield from LINT.run(self, cfg)

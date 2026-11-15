@@ -3,13 +3,17 @@
 import json
 import os
 import sqlite3
+import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from .references import ConflictError, FileRef, PDFReference
+
+LOCK_WAIT_SECONDS = 120
+LOCK_RETRY_SECONDS = 5
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -86,6 +90,7 @@ class Catalog:
     ) -> None:
         self.connection = connection
         self.writable = writable
+        self.progress: Callable[[str], None] | None = None
 
     @classmethod
     def open(cls, path: Path, *, writable: bool = False) -> Catalog:
@@ -99,6 +104,43 @@ class Catalog:
 
     def close(self) -> None:
         self.connection.close()
+
+    def _execute_with_lock_retry(self, statement: str) -> None:
+        """Retry transaction boundaries, never replay the body or remote I/O."""
+        started = time.monotonic()
+        deadline = started + LOCK_WAIT_SECONDS
+        timeout = self.connection.execute("PRAGMA busy_timeout").fetchone()[0]
+        retried = False
+        try:
+            while True:
+                attempt = time.monotonic()
+                wait = max(0, min(LOCK_RETRY_SECONDS, deadline - attempt))
+                self.connection.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
+                try:
+                    self.connection.execute(statement)
+                    break
+                except sqlite3.OperationalError as exc:
+                    # Extended BUSY errors (e.g. BUSY_SNAPSHOT) require restarting
+                    # a transaction, which is not safe to do automatically here.
+                    if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                        raise
+                    elapsed = time.monotonic() - started
+                    expired = time.monotonic() >= deadline
+                    if self.progress is not None:
+                        status = "lock wait expired" if expired else "retrying"
+                        self.progress(
+                            f"Database locked during {statement}; {status} "
+                            f"({elapsed:.0f}s / {LOCK_WAIT_SECONDS:g}s)"
+                        )
+                    if expired:
+                        raise
+                    retried = True
+                    # Avoid spinning if SQLite returns BUSY without waiting.
+                    time.sleep(max(0, wait - (time.monotonic() - attempt)))
+            if retried and self.progress is not None:
+                self.progress(f"Database lock cleared; {statement} succeeded")
+        finally:
+            self.connection.execute(f"PRAGMA busy_timeout={timeout}")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -115,9 +157,13 @@ class Catalog:
             finally:
                 self.connection.execute(f"RELEASE {savepoint}")
         else:
-            with self.connection:
-                self.connection.execute("BEGIN IMMEDIATE")
+            try:
+                self._execute_with_lock_retry("BEGIN IMMEDIATE")
                 yield
+                self._execute_with_lock_retry("COMMIT")
+            except BaseException:
+                self.connection.rollback()
+                raise
 
     @property
     def settings(self) -> dict[str, str]:

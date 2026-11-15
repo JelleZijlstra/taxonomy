@@ -1,17 +1,21 @@
 """Reviewed, resumable migration and a separate single-original retirement gate."""
 
+import fcntl
 import json
 import mimetypes
 import shutil
+import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
 from .catalog import Catalog
+from .checkpoints import validate_checkpoint
 from .launchers import Launcher, safe_path, write
 from .references import ConflictError, FileRef, digest, verify
 from .service import Library, make_archive, make_backup
+from .transfers import transfer_many
 
 
 def inventory(*, hash_files: bool = False) -> dict[str, object]:
@@ -83,7 +87,11 @@ def check_owner(catalog: Catalog, row: dict[str, Any]) -> None:
 
 
 def plan_manifest(
-    library: Library, manifest: dict[str, Any], launcher_root: Path
+    library: Library,
+    manifest: dict[str, Any],
+    launcher_root: Path,
+    *,
+    verify_sources: bool = True,
 ) -> list[tuple[dict[str, Any], FileRef, Path, FileRef | None]]:
     if (
         manifest.get("format") != "taxonomy-library-manifest"
@@ -94,7 +102,10 @@ def plan_manifest(
     owners = set()
     launcher_paths: dict[str, str] = {}
     # Validate the complete batch before any association or filesystem changes.
-    for row in manifest["files"]:
+    total = len(manifest["files"])
+    action = "validating and hashing" if verify_sources else "checking metadata for"
+    library.report(f"Preflight: {action} {total} source files")
+    for index, row in enumerate(manifest["files"], 1):
         if row["status"] != "local" or "sha256" not in row:
             raise ValueError("Apply requires a reviewed, fully hashed local manifest")
         reference = FileRef(row["sha256"], row["size_bytes"], row["media_type"])
@@ -103,7 +114,14 @@ def plan_manifest(
             raise ValueError("Manifest requires absolute, nonsymlink source files")
         if getattr(source.stat(), "st_flags", 0) & 0x40000000:
             raise ValueError("Online-only source requires explicit materialization")
-        verify(source, reference)
+        if verify_sources:
+            verify(source, reference)
+        else:
+            info = source.stat()
+            if info.st_size != reference.size_bytes or (
+                "mtime_ns" in row and info.st_mtime_ns != row["mtime_ns"]
+            ):
+                raise ConflictError(f"Source changed since inventory: {source}")
         owner = library.catalog.table(row["owner"])
         identity = (owner, row["id"])
         if identity in owners:
@@ -134,19 +152,35 @@ def plan_manifest(
             ):
                 raise ConflictError("Launcher destination belongs to another Article")
         plans.append((row, reference, source, existing))
+        if index % 10 == 0 or index == total:
+            library.report(f"Preflight: validated {index}/{total} files")
     return plans
 
 
-def bind_ranges(library: Library) -> None:
+def bind_ranges(library: Library, owners: Iterable[Any] | None = None) -> None:
     from taxonomy.db.models import Article
 
-    from .integration import pdf_reference
+    from .integration import dependents, pdf_reference
 
-    for article in Article.select_valid():
+    # clirm streams from a separate connection. Finish its read cursor before
+    # committing catalog writes, which otherwise block on our own SQLite reader.
+    bindings = []
+    articles = (
+        Article.select_valid()
+        if owners is None
+        else (article for owner in owners for article in dependents(owner))
+    )
+    seen = set()
+    for article in articles:
+        if article.id in seen:
+            continue
+        seen.add(article.id)
         if library.catalog.primary("article", article.id) is None:
             backing = pdf_reference(article)
             if backing:
-                library.catalog.bind(article.id, backing, "Migration range binding")
+                bindings.append((article.id, backing))
+    for article_id, backing in bindings:
+        library.catalog.bind(article_id, backing, "Migration range binding")
 
 
 def apply_manifest(
@@ -157,17 +191,164 @@ def apply_manifest(
     upload: bool = False,
     max_bytes: int = 1_000_000_000,
     max_files: int = 100,
-    freeze_ranges: Callable[[Library], None] = bind_ranges,
+    freeze_ranges: Callable[[Library], None] | None = None,
+    full: bool = False,
+    workers: int = 1,
+    dropbox_batch_size: int = 1,
 ) -> None:
+    """One invocation, bounded checkpoints; rerun the same manifest to resume."""
     if not library.catalog.writable:
         raise PermissionError("Explicit writable catalog required")
+    if max_files < 1 or max_bytes < 1:
+        raise ValueError("Positive batch limits are required")
+    if workers < 1:
+        raise ValueError("At least one transfer worker is required")
+    if not 1 <= dropbox_batch_size <= 1000:
+        raise ValueError("Dropbox batch size must be between 1 and 1000")
+    if full and not upload:
+        raise ValueError("Full migration requires --upload")
+    plans = plan_manifest(library, manifest, launcher_root, verify_sources=not full)
+    if (
+        not full
+        and upload
+        and (
+            len(plans) > max_files
+            or sum(ref.size_bytes for _, ref, _, _ in plans) > max_bytes
+        )
+    ):
+        raise ValueError("Migration exceeds explicit batch transfer limits")
+    library.cache.root.mkdir(parents=True, exist_ok=True)
+    with (library.cache.root / "migration.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ConflictError("Another migration is running") from exc
+        if not full:
+            with library.migration_operations():
+                _apply_manifest(
+                    library,
+                    manifest,
+                    launcher_root,
+                    upload=upload,
+                    max_bytes=max_bytes,
+                    max_files=max_files,
+                    freeze_ranges=freeze_ranges,
+                    workers=workers,
+                    dropbox_batch_size=dropbox_batch_size,
+                )
+            return
+        pending = [
+            row
+            for row, ref, _, _ in plans
+            if not migration_complete(library, row, ref, launcher_root)
+        ]
+        library.report(
+            f"Full migration: {len(plans) - len(pending)} already checkpointed; {len(pending)} remaining"
+        )
+        chunk: list[dict[str, Any]] = []
+        size = 0
+
+        def apply_chunk() -> None:
+            if not chunk:
+                return
+            with library.migration_operations():
+                _apply_manifest(
+                    library,
+                    {**manifest, "files": chunk},
+                    launcher_root,
+                    upload=True,
+                    max_files=max_files,
+                    max_bytes=max(max_bytes, size),
+                    freeze_ranges=freeze_ranges,
+                    workers=workers,
+                    dropbox_batch_size=dropbox_batch_size,
+                )
+
+        for row in pending:
+            if chunk and (
+                len(chunk) >= max_files or size + row["size_bytes"] > max_bytes
+            ):
+                apply_chunk()
+                chunk = []
+                size = 0
+            chunk.append(row)
+            size += row["size_bytes"]
+        apply_chunk()
+        library.report(f"Full migration complete: {len(plans)} files")
+
+
+def migration_complete(
+    library: Library, row: dict[str, Any], ref: FileRef, launcher_root: Path
+) -> bool:
+    check_owner(library.catalog, row)
+    if row["owner"] == "article" and not (launcher_root / row["launcher"]).exists():
+        return False
+    current = library.catalog.primary(row["owner"], row["id"])
+    if (
+        current is None
+        or current.identity() != ref.identity()
+        or not current.version_id
+    ):
+        return False
+    if library.catalog.backup(current) is None:
+        return False
+    if "mtime_ns" not in row:
+        verify(Path(row["source"]), ref)
+    path = library.cache.root / "jobs" / f"{ref.sha256}.json"
+    if not path.exists():
+        return False
+    job = json.loads(path.read_text())
+    return (
+        job.get("state") == "checkpoint_verified"
+        and job.get("checkpoint", {}).get("catalog_uuid")
+        == library.catalog.settings["catalog_uuid"]
+        and job.get("originals", {}).get(row["source"])
+        == {"owner": row["owner"], "owner_id": row["id"]}
+    )
+
+
+def _apply_manifest(
+    library: Library,
+    manifest: dict[str, Any],
+    launcher_root: Path,
+    *,
+    upload: bool,
+    max_bytes: int,
+    max_files: int,
+    freeze_ranges: Callable[[Library], None] | None,
+    workers: int,
+    dropbox_batch_size: int,
+) -> None:
     plans = plan_manifest(library, manifest, launcher_root)
     if upload and (
         len(plans) > max_files
         or sum(ref.size_bytes for _, ref, _, _ in plans) > max_bytes
     ):
         raise ValueError("Migration exceeds explicit batch transfer limits")
-    for row, reference, source, existing in plans:
+    plans = [
+        plan
+        for plan in plans
+        if not (upload and migration_complete(library, plan[0], plan[1], launcher_root))
+    ]
+    if not plans:
+        library.report("All files already checkpointed; nothing to migrate")
+        return
+    library.cache.register_sources([(ref, source) for _, ref, source, _ in plans])
+    total_bytes = sum(ref.size_bytes for _, ref, _, _ in plans)
+    completed_bytes = 0
+    last_report_bytes = 0
+    started = time.monotonic()
+    prepared_count = 0
+    completed_count = 0
+
+    def prepare(
+        row: dict[str, Any], reference: FileRef, source: Path, existing: FileRef | None
+    ) -> tuple[Path, FileRef]:
+        nonlocal prepared_count
+        prepared_count += 1
+        library.report(
+            f"File {prepared_count}/{len(plans)}: {row['owner']} {row['id']} — {source.name}"
+        )
         check_owner(library.catalog, row)
         if row["owner"] == "article":
             write(
@@ -183,12 +364,26 @@ def apply_manifest(
             reason="Reviewed library migration",
         )
         reference = library.catalog.register(reference)
-        library.cache.register_source(reference, source)
-        if upload:
-            reference = library.archive_file(reference, source)
+        return operation, reference
+
+    def finish(
+        row: dict[str, Any],
+        reference: FileRef,
+        source: Path,
+        existing: FileRef | None,
+        operation: Path,
+    ) -> None:
+        nonlocal completed_bytes, last_report_bytes, completed_count
+        # A duplicate-content owner may not have supplied the transferred path.
+        # Recheck every original before associating it, including on resume.
+        verify(source, reference)
         with library.catalog.transaction():
             check_owner(library.catalog, row)
-            library.check_operation(json.loads(operation.read_text()))
+            current = library.catalog.primary(row["owner"], row["id"])
+            if existing is None or existing.file_id != reference.file_id:
+                library.check_operation(json.loads(operation.read_text()))
+            elif current is None or current.file_id != reference.file_id:
+                raise ConflictError("Primary changed while resuming migration")
             library.catalog.promote(
                 row["owner"],
                 row["id"],
@@ -206,26 +401,79 @@ def apply_manifest(
             reference, owner=row["owner"], owner_id=row["id"], original=str(source)
         )
         library.finish_operation(operation, reference)
-    freeze_ranges(library)
-    if upload:
-        checkpoint = library.checkpoint()
-        for row, ref, source, _ in plans:
-            reference = library.catalog.register(ref)
-            library.journal(
-                reference,
-                checkpoint=checkpoint,
-                state="checkpoint_verified",
-                original=str(source),
-                owner=row["owner"],
-                owner_id=row["id"],
+        completed_count += 1
+        completed_bytes += reference.size_bytes
+        if (
+            completed_count % 10 == 0
+            or completed_bytes - last_report_bytes >= 100_000_000
+            or completed_count == len(plans)
+        ):
+            library.report(
+                f"Completed {completed_count}/{len(plans)} files; "
+                f"{completed_bytes / 1e6:.1f}/{total_bytes / 1e6:.1f} MB "
+                f"of source payload in {time.monotonic() - started:.0f}s"
             )
+            last_report_bytes = completed_bytes
+
+    if upload and workers > 1:
+        library.report(
+            f"Parallel transfers: {workers} workers; one Dropbox write at a time"
+        )
+        # One transfer per hash; every owner still gets its own guarded operation.
+        groups: dict[
+            str, list[tuple[dict[str, Any], FileRef, Path, FileRef | None]]
+        ] = {}
+        operations: dict[tuple[str, int], Path] = {}
+        for plan in plans:
+            groups.setdefault(plan[1].sha256, []).append(plan)
+
+        def sources() -> Iterator[tuple[FileRef, Path]]:
+            for group in groups.values():
+                for row, ref, source, existing in group:
+                    operation, registered = prepare(row, ref, source, existing)
+                    operations[row["owner"], row["id"]] = operation
+                yield registered, group[0][2]
+
+        def complete(reference: FileRef) -> None:
+            for row, _, source, existing in groups[reference.sha256]:
+                finish(
+                    row,
+                    reference,
+                    source,
+                    existing,
+                    operations[row["owner"], row["id"]],
+                )
+
+        transfer_many(
+            library, sources(), complete, workers=workers, batch_size=dropbox_batch_size
+        )
+    else:
+        for row, reference, source, existing in plans:
+            operation, reference = prepare(row, reference, source, existing)
+            if upload:
+                reference = library.archive_file(reference, source)
+            finish(row, reference, source, existing, operation)
+    library.report("Binding dependent Article page ranges")
+    if freeze_ranges is None:
+        from taxonomy.db.models import Article, ItemFile
+
+        bind_ranges(
+            library,
+            (
+                (Article if row["owner"] == "article" else ItemFile)(row["id"])
+                for row, _, _, _ in plans
+            ),
+        )
+    else:
+        freeze_ranges(library)
+    if upload:
+        library.checkpoint()
+    library.report(f"Migration complete: {len(plans)} files")
 
 
 def retirement_eligible(library: Library, reference: FileRef, original: Path) -> bool:
     """Read-only preliminary gate; retire_original rechecks before deletion."""
     if reference.version_id is None or library.catalog.backup(reference) is None:
-        return False
-    if (reference.sha256,) in library.cache.status()["viewers"]:
         return False
     verify(original, reference)
     journal = library.cache.root / "jobs" / f"{reference.sha256}.json"
@@ -302,6 +550,7 @@ def retire_original(
     verify(snapshot, snapshot_ref)
     restored = Catalog.open(snapshot)
     try:
+        validate_checkpoint(restored)
         if (
             restored.settings["catalog_uuid"]
             != library.catalog.settings["catalog_uuid"]
@@ -323,7 +572,7 @@ def retire_original(
                 )
     finally:
         restored.close()
-    # Copy/admit first. Capacity failure leaves the original intact, including pins.
+    # Copy/admit first. Capacity failure leaves the original intact, on capacity failure.
     with library.cache.acquire(
         reference,
         lambda target: shutil.copyfile(original, target),

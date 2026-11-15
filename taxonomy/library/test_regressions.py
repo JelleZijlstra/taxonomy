@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import subprocess
+from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -32,6 +33,97 @@ from .references import (
 from .service import Library
 from .test_library import FakeArchive, FakeBackup, make_manifest, reference
 from .test_library import catalog as catalog
+
+
+def test_migration_reports_progress_through_checkpoint(
+    catalog: Catalog, tmp_path: Path
+) -> None:
+    from .migration import apply_manifest
+
+    messages: list[str] = []
+    library = Library(
+        catalog,
+        Cache(tmp_path / "state", min_free_bytes=0),
+        archive=FakeArchive(),
+        backup=FakeBackup(),
+        progress=messages.append,
+    )
+    rows = []
+    for identity in range(1, 12):
+        name = f"paper-{identity}.pdf"
+        catalog.connection.execute(
+            "INSERT OR REPLACE INTO article(id,name,path) VALUES(?,?,'papers')",
+            (identity, name),
+        )
+        source = tmp_path / name
+        source.write_bytes(f"document {identity}".encode())
+        row = make_manifest(source)["files"][0]
+        row.update(id=identity, name=name, launcher=f"papers/{name}.taxonomy")
+        row["owner_state"]["name"] = name
+        rows.append(row)
+    catalog.connection.commit()
+    apply_manifest(
+        library,
+        {"format": "taxonomy-library-manifest", "version": 2, "files": rows},
+        tmp_path / "launchers",
+        upload=True,
+        freeze_ranges=lambda _: None,
+    )
+
+    assert messages[0] == "Preflight: validating and hashing 11 source files"
+    assert "Preflight: validated 10/11 files" in messages
+    assert "Preflight: validated 11/11 files" in messages
+    assert sum(message.startswith("S3 upload:") for message in messages) == 11
+    assert sum(message.startswith("Dropbox verified:") for message in messages) == 11
+    assert any(message.startswith("Completed 10/11 files;") for message in messages)
+    assert any(message.startswith("Completed 11/11 files;") for message in messages)
+    assert messages.index("Binding dependent Article page ranges") < messages.index(
+        "Preparing library-metadata checkpoint"
+    )
+    assert messages[-2:] == [
+        "Checkpoint verified on S3 and Dropbox",
+        "Migration complete: 11 files",
+    ]
+
+
+def test_migration_progress_identifies_failed_provider(
+    catalog: Catalog, tmp_path: Path
+) -> None:
+    from .migration import apply_manifest
+
+    source = tmp_path / "paper.pdf"
+    source.write_bytes(b"document")
+    backup = FakeBackup()
+    backup.fail = True
+    messages: list[str] = []
+    library = Library(
+        catalog,
+        Cache(tmp_path / "state", min_free_bytes=0),
+        archive=FakeArchive(),
+        backup=backup,
+        progress=messages.append,
+    )
+    with pytest.raises(RuntimeError, match="quota"):
+        apply_manifest(
+            library,
+            make_manifest(source),
+            tmp_path / "launchers",
+            upload=True,
+            freeze_ranges=lambda _: None,
+        )
+    assert messages[-1] == "S3 verified; Dropbox backup: paper.pdf"
+    assert not any(message.startswith("Completed") for message in messages)
+    assert not any("Migration complete" in message for message in messages)
+
+
+def test_cli_progress_flushes_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    from . import cli
+
+    stderr = Mock()
+    monkeypatch.setattr(cli, "stderr", stderr)
+    cli.report_progress("Uploading")
+    assert "Uploading" in "".join(call.args[0] for call in stderr.write.call_args_list)
+    stderr.flush.assert_called_once_with()
 
 
 def article(
@@ -99,30 +191,18 @@ def test_rebind_freezes_descendants_atomically(
     assert library.catalog.connection.in_transaction is False
 
 
-def test_index_loss_preserves_staging_pins_and_viewer_holds(
-    catalog: Catalog, tmp_path: Path
-) -> None:
+def test_index_loss_preserves_staging(catalog: Catalog, tmp_path: Path) -> None:
     library = Library(catalog, Cache(tmp_path / "state", min_free_bytes=0))
     source = tmp_path / "input.pdf"
     source.write_bytes(b"staged")
     ref = library.stage(source)
-    library.cache.pin(ref, "trip")
-    with library.local_file(ref, viewer=True):
-        pass
     (library.cache.root / "cache.sqlite3").unlink()
     library.cache.rebuild(catalog.files())
     with library.local_file(ref) as recovered:
         assert recovered.read_bytes() == b"staged"
-    assert library.cache.status()["pins"] == [(ref.sha256, "trip")]
-    assert library.cache.status()["viewers"] == [(ref.sha256,)]
-    library.cache.pin(ref, "trip", remove=True)
-    library.cache.release_viewer(ref)
-    (library.cache.root / "cache.sqlite3").unlink()
-    library.cache.rebuild(catalog.files())
-    assert library.cache.status()["pins"] == library.cache.status()["viewers"] == []
 
 
-def test_unpinned_prefetch_keeps_warm_content(
+def test_prefetch_evicts_lru_and_becomes_most_recent(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cache = Cache(tmp_path, max_bytes=4, min_free_bytes=0)
@@ -135,22 +215,21 @@ def test_unpinned_prefetch_keeps_warm_content(
         "taxonomy.library.service.config.is_network_available", lambda: True
     )
     library = Library(catalog, cache, archive=archive)
-    assert library.prefetch([cold], max_bytes=4) == [cold]
-    assert cache.path(warm).read_bytes() == b"warm"
-    assert not cache.path(cold).exists()
+    assert library.prefetch([cold], max_bytes=4) == []
+    assert not cache.path(warm).exists()
+    assert cache.path(cold).read_bytes() == b"cold"
+    before = cache.status()["entries"][0][2]
+    assert before > 0
+    assert library.prefetch([cold], max_bytes=4) == []
+    assert cache.status()["entries"][0][2] > before
 
 
-@pytest.mark.parametrize("existing_hold", [False, True])
-def test_failed_open_does_not_touch_or_leak_hold(
-    catalog: Catalog,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    existing_hold: bool,
+def test_failed_open_does_not_touch(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cache = Cache(tmp_path, min_free_bytes=0)
     ref = reference(b"PDF")
-    with cache.acquire(ref, lambda p: p.write_bytes(b"PDF"), viewer=existing_hold):
+    with cache.acquire(ref, lambda p: p.write_bytes(b"PDF")):
         pass
     before = cache.status()
     monkeypatch.setattr(
@@ -160,6 +239,51 @@ def test_failed_open_does_not_touch_or_leak_hold(
     with pytest.raises(subprocess.CalledProcessError):
         Library(catalog, cache).open(ref)
     assert cache.status() == before
+
+
+def test_open_refreshes_lru_without_preventing_eviction(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = Cache(tmp_path, max_bytes=8, min_free_bytes=0)
+    first, second = reference(b"aaaa"), reference(b"bbbb")
+    for ref, data in ((first, b"aaaa"), (second, b"bbbb")):
+        with cache.acquire(ref, lambda p, data=data: p.write_bytes(data)):  # type: ignore[misc]
+            pass
+    monkeypatch.setattr("taxonomy.library.service.subprocess.run", Mock())
+    Library(catalog, cache).open(first, policy=DownloadPolicy.LOCAL_ONLY)
+    assert cache.prune(target=4) == [second.sha256]
+    assert cache.prune(target=0) == [first.sha256]
+
+
+@pytest.mark.parametrize("lose_index", [False, True])
+def test_legacy_holds_are_ignored_and_source_intent_survives(
+    tmp_path: Path, *, lose_index: bool
+) -> None:
+    cache = Cache(tmp_path / "state", min_free_bytes=0)
+    ref = reference(b"cached")
+    with cache.acquire(ref, lambda p: p.write_bytes(b"cached")):
+        pass
+    with cache.locked() as db:
+        db.executescript("CREATE TABLE pin(sha,name); CREATE TABLE viewer(sha);")
+        db.execute("INSERT INTO pin VALUES (?, 'trip')", (ref.sha256,))
+        db.execute("INSERT INTO viewer VALUES (?)", (ref.sha256,))
+        db.commit()
+    sources = [[ref.sha256, str(tmp_path / "original.pdf")]]
+    write_json(
+        cache.root / "intent.json",
+        {"pin": [[ref.sha256, "trip"]], "viewer": [[ref.sha256]], "source": sources},
+    )
+    if lose_index:
+        (cache.root / "cache.sqlite3").unlink()
+        cache.rebuild([ref])
+    with cache.acquire(ref, evictable=True):
+        pass
+    assert set(cache.status()) == {"bytes", "entries"}
+    with cache.locked() as db:
+        assert db.execute("SELECT * FROM source").fetchall() == [tuple(sources[0])]
+        cache.save_intent(db)
+    assert json.loads((cache.root / "intent.json").read_text()) == {"source": sources}
+    assert cache.prune(target=0) == [ref.sha256]
 
 
 def test_promotion_intent_survives_failure_and_index_loss(
@@ -344,6 +468,35 @@ def test_streaming_backup_verification_never_materializes(tmp_path: Path) -> Non
     response.close.assert_called_once()
 
 
+def test_archive_batch_and_checkpoint_do_not_download_payloads(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive, backup = FakeArchive(), FakeBackup()
+    downloads = Mock(
+        side_effect=AssertionError("Routine archiving must not read back payloads")
+    )
+    monkeypatch.setattr(archive, "download", downloads)
+    monkeypatch.setattr(backup, "download", downloads)
+    monkeypatch.setattr(backup, "verify", downloads)
+    library = Library(
+        catalog,
+        Cache(tmp_path / "state", min_free_bytes=0),
+        archive=archive,
+        backup=backup,
+    )
+    source = tmp_path / "source.pdf"
+    source.write_bytes(b"PDF")
+    ref = library.stage(source)
+    catalog.promote("article", 1, ref, expected=None, reason="intake")
+    library.record_staging_owner(ref, "article", 1)
+    assert len(library.archive_pending(max_files=1, max_bytes=3)) == 1
+    assert len(archive.data) == len(backup.data) == 2  # PDF and metadata checkpoint
+    assert catalog.backup(ref) is not None
+    job = json.loads((library.cache.root / "jobs" / f"{ref.sha256}.json").read_text())
+    assert job["state"] == "checkpoint_verified"
+    downloads.assert_not_called()
+
+
 def test_exact_file_open_and_export_after_primary_changes(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -352,7 +505,6 @@ def test_exact_file_open_and_export_after_primary_changes(
     catalog.promote("article", 1, old, expected=None, reason="original")
     with library.cache.acquire(old, lambda p: p.write_bytes(b"old")):
         pass
-    library.cache.pin(old, "trip")
     catalog.promote("article", 1, new, expected=old.file_id, reason="replacement")
     opener = Mock()
     monkeypatch.setattr("taxonomy.library.service.subprocess.run", opener)
@@ -377,6 +529,65 @@ def test_exact_file_open_and_export_after_primary_changes(
     assert exported.read_bytes() == b"old" and not exported.is_symlink()
     with pytest.raises(FileExistsError):
         library.export(new, exported)
+
+
+@pytest.mark.parametrize(
+    ("media_type", "name", "extension"),
+    [
+        ("application/rtf", "supplement.rtf", ".rtf"),
+        ("application/rtf", None, ".rtf"),
+        ("application/octet-stream", "scan.djvu", ".djvu"),
+    ],
+)
+def test_open_binary_cache_preserves_document_extension(
+    catalog: Catalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    media_type: str,
+    name: str | None,
+    extension: str,
+) -> None:
+    data = b"{\\rtf1 example}"
+    ref = catalog.register(replace(reference(data), media_type=media_type))
+    ref = catalog.archive_receipt(ref, "v1")
+    library = Library(catalog, Cache(tmp_path / "state", min_free_bytes=0))
+    with library.cache.acquire(ref, lambda p: p.write_bytes(data)) as cached:
+        assert cached.suffix == ".bin"
+    opener = Mock()
+    monkeypatch.setattr("taxonomy.library.service.subprocess.run", opener)
+
+    for _ in range(2):
+        library.open(ref, name=name, policy=DownloadPolicy.LOCAL_ONLY)
+        display = Path(opener.call_args.args[0][1])
+        assert display.suffix == extension
+        assert not display.is_symlink()  # macOS must not resolve back to .bin.
+        assert display.samefile(cached)
+        assert display.read_bytes() == data
+        assert cached.exists()  # Existing offline cache remains usable.
+
+    assert library.cache.prune(target=0) == [ref.sha256]
+    assert not cached.exists()
+    assert not display.exists()
+
+
+def test_failed_open_hardlink_does_not_prevent_eviction(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = b"{\\rtf1 example}"
+    ref = catalog.register(replace(reference(data), media_type="application/rtf"))
+    ref = catalog.archive_receipt(ref, "v1")
+    library = Library(catalog, Cache(tmp_path / "state", min_free_bytes=0))
+    with library.cache.acquire(ref, lambda p: p.write_bytes(data)) as cached:
+        pass
+    opener = Mock(side_effect=subprocess.CalledProcessError(1, "open"))
+    monkeypatch.setattr("taxonomy.library.service.subprocess.run", opener)
+    with pytest.raises(subprocess.CalledProcessError):
+        library.open(ref, name="supplement.rtf", policy=DownloadPolicy.LOCAL_ONLY)
+    display = Path(opener.call_args.args[0][1])
+    assert display.samefile(cached)
+    assert library.cache.prune(target=0) == [ref.sha256]
+    assert not display.exists()
+    assert not cached.exists()
 
 
 def test_old_extracted_text_survives_replacement_and_eviction(
@@ -436,7 +647,7 @@ def test_search_hit_keeps_source_from_the_same_query(
     assert search.search("specimen")[0].source == new
 
 
-def test_cli_opens_exact_pinned_file_offline(
+def test_cli_opens_exact_file_offline(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from . import cli
@@ -469,18 +680,16 @@ def test_promotion_compare_and_swap_precedes_staging(
     assert not library.cache.root.exists()
 
 
-def test_pin_over_budget_does_not_partially_evict(
+def test_prefetch_over_capacity_does_not_partially_evict(
     catalog: Catalog, tmp_path: Path
 ) -> None:
     cache = Cache(tmp_path, max_bytes=4, min_free_bytes=0)
     ref = catalog.register(reference(b"warm"))
     with cache.acquire(ref, lambda path: path.write_bytes(b"warm")):
         pass
-    with pytest.raises(CapacityError, match="Pin set"):
-        Library(catalog, cache).prefetch(
-            [ref, reference(b"more")], max_bytes=8, pin="trip"
-        )
-    assert cache.path(ref).exists() and cache.status()["pins"] == []
+    with pytest.raises(CapacityError, match="Prefetch exceeds cache capacity"):
+        Library(catalog, cache).prefetch([ref, reference(b"more")], max_bytes=8)
+    assert cache.path(ref).exists()
 
 
 @pytest.mark.parametrize("catalog_state", ["reused", "missing", "archived"])
@@ -737,3 +946,108 @@ def test_migration_rechecks_owner_after_transfer(
     assert catalog.primary("article", 1) is None
     operation = next((library.cache.root / "operations").glob("*.json"))
     assert json.loads(operation.read_text())["state"] == "pending"
+
+
+def test_migration_finishes_streaming_reads_before_binding_ranges(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .migration import bind_ranges
+
+    catalog.connection.executescript(
+        "INSERT INTO article(id,name) VALUES(2,'second'),(3,'third');"
+    )
+    ref = catalog.register(reference(b"volume"))
+    path = tmp_path / "catalog.sqlite3"
+    catalog.snapshot(path)
+    # Match the live DELETE journal mode and clirm's streaming select, using
+    # separate reader/writer connections to an isolated temporary database.
+    reader = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+    reader.execute("PRAGMA query_only=ON")
+    writer = sqlite3.connect(path, timeout=0.05)
+    library = Library(Catalog(writer, writable=True), Cache(tmp_path / "state"))
+
+    def selected_articles() -> Iterator[Any]:
+        cursor = reader.execute("SELECT id FROM article ORDER BY id")
+        try:
+            while rows := cursor.fetchmany():
+                for (identity,) in rows:
+                    yield article(identity)
+        finally:
+            cursor.close()
+
+    monkeypatch.setattr(Article, "select_valid", selected_articles)
+    monkeypatch.setattr(
+        integration, "pdf_reference", lambda obj: PDFReference(ref, 2, 3)
+    )
+    try:
+        assert writer.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+        bind_ranges(library)
+        assert writer.execute(
+            "SELECT article_id FROM library_backing ORDER BY article_id"
+        ).fetchall() == [(1,), (2,), (3,)]
+        bind_ranges(library)  # replay remains idempotent
+        assert writer.execute("SELECT count(*) FROM library_backing").fetchone() == (3,)
+    finally:
+        reader.close()
+        writer.close()
+
+
+def test_migration_resolves_only_manifest_dependents(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .migration import apply_manifest
+
+    library = bridge(monkeypatch, catalog, tmp_path)
+    catalog.connection.executescript(
+        "INSERT INTO article(id,name,kind) VALUES(2,'child',4),(3,'grandchild',4),(4,'item article',7),(5,'unrelated',7);"
+    )
+    parent = article(1)
+    child = article(2, parent=parent, location=(1, 2))
+    grandchild = article(3, parent=child, location=(2, 2))
+    parent.get_children = lambda: [child, grandchild]  # overlapping dependency paths
+    child.get_children = lambda: [grandchild]
+    item_article = article(4)
+    item = SimpleNamespace(
+        id=1,
+        clirm_table_name="item_file",
+        is_virtual=False,
+        get_articles=lambda: [item_article],
+    )
+    item_article.tags = (ArticleTag.ItemFile(item, 2, 3),)
+    article_model = Mock(return_value=parent)
+    article_model.select_valid.side_effect = AssertionError(
+        "Must not scan all Articles"
+    )
+    monkeypatch.setattr("taxonomy.db.models.Article", article_model)
+    monkeypatch.setattr("taxonomy.db.models.ItemFile", Mock(return_value=item))
+    original_resolver = integration.pdf_reference
+    resolved = []
+
+    def resolve(obj: Any, **kwargs: Any) -> PDFReference | None:
+        assert obj.id != 5
+        resolved.append(obj.id)
+        return original_resolver(obj, **kwargs)
+
+    monkeypatch.setattr(integration, "pdf_reference", resolve)
+    source = tmp_path / "article.pdf"
+    source.write_bytes(b"article PDF")
+    manifest = make_manifest(source)
+    volume = tmp_path / "volume.pdf"
+    volume.write_bytes(b"volume PDF")
+    item_row = make_manifest(volume)["files"][0]
+    item_row.update(
+        owner="item_file", name="volume.pdf", owner_state={"filename": "volume.pdf"}
+    )
+    item_row.pop("launcher")
+    manifest["files"].append(item_row)
+    apply_manifest(library, manifest, tmp_path / "launchers")
+    article_file, item_file = catalog.primary("article", 1), catalog.primary(
+        "item_file", 1
+    )
+    assert article_file is not None and item_file is not None
+    assert catalog.backing(2) == PDFReference(article_file, 1, 2)
+    assert catalog.backing(3) == PDFReference(article_file, 2, 2)
+    assert catalog.backing(4) == PDFReference(item_file, 2, 3)
+    assert catalog.backing(5) is None
+    article_model.select_valid.assert_not_called()
+    assert set(resolved) == {1, 2, 3, 4}

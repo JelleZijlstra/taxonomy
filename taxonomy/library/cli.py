@@ -2,13 +2,17 @@ import argparse
 import json
 import os
 import sqlite3
+import sys
 from dataclasses import asdict
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from taxonomy import config
 
 from .audit import audit
 from .catalog import migrate
+from .checkpoints import recover_catalog
 from .launchers import open_launcher, write_article
 from .migration import (
     apply_manifest,
@@ -22,6 +26,7 @@ from .service import (
     configured_library,
     make_archive,
     make_backup,
+    make_copy_backup,
     restore_checkpoint,
     validate_options,
 )
@@ -44,8 +49,27 @@ def parser() -> argparse.ArgumentParser:
     migration.add_argument("manifest", type=Path)
     migration.add_argument("--apply", action="store_true")
     migration.add_argument("--upload", action="store_true")
-    migration.add_argument("--max-bytes", type=int, default=1_000_000_000)
-    migration.add_argument("--max-files", type=int, default=100)
+    migration.add_argument("--max-bytes", type=int)
+    migration.add_argument("--max-files", type=int)
+    migration.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="Concurrent file transfers (default: 4; use 1 for sequential transfers)",
+    )
+    migration.add_argument(
+        "--full",
+        action="store_true",
+        help="Process the entire manifest in resumable checkpointed chunks",
+    )
+    migration.add_argument("--dropbox-copy-credentials", type=Path)
+    migration.add_argument(
+        "--dropbox-batch-size",
+        type=int,
+        default=20,
+        help="Server-side copies per batch with multiple workers (default: 20; 1 disables batching)",
+    )
+    migration.add_argument("--dropbox-root", type=Path, default=Path.home() / "Dropbox")
     pending = sub.add_parser(
         "archive-pending",
         help="Explicitly upload a bounded batch and checkpoint completed receipts",
@@ -56,10 +80,20 @@ def parser() -> argparse.ArgumentParser:
     opener.add_argument("launchers", nargs="+", type=Path)
     for name in ("status", "checkpoint", "rebuild-cache", "operations"):
         sub.add_parser(name)
-    restore = sub.add_parser("restore-checkpoint")
+    restore = sub.add_parser(
+        "restore-checkpoint",
+        help="Download a checkpoint for review; metadata checkpoints are not full databases",
+    )
     restore.add_argument("receipt", type=Path)
     restore.add_argument("output", type=Path)
     restore.add_argument("--dropbox", action="store_true")
+    recover = sub.add_parser(
+        "recover-catalog",
+        help="Combine a metadata checkpoint with a full database backup into a new review copy",
+    )
+    recover.add_argument("checkpoint", type=Path)
+    recover.add_argument("base", type=Path)
+    recover.add_argument("output", type=Path)
     listing = sub.add_parser(
         "list-checkpoints", help="Read one bounded page; usable without a local catalog"
     )
@@ -75,6 +109,18 @@ def parser() -> argparse.ArgumentParser:
     retire.add_argument("file", type=int)
     retire.add_argument("original", type=Path)
     retire.add_argument("--apply", action="store_true")
+    retirement_plan = sub.add_parser(
+        "plan-retirement", help="Preview scored cache retention; no library mutations"
+    )
+    retirement_plan.add_argument("manifest", type=Path)
+    retirement_plan.add_argument("--output", type=Path, required=True)
+    retirement_plan.add_argument("--max-bytes", type=int)
+    retirement = sub.add_parser(
+        "retire-bulk",
+        help="Validate a retirement plan; --apply explicitly moves/deletes originals",
+    )
+    retirement.add_argument("plan", type=Path)
+    retirement.add_argument("--apply", action="store_true")
     prune = sub.add_parser("prune")
     prune.add_argument("--target-bytes", type=int)
     checker = sub.add_parser("check")
@@ -84,21 +130,9 @@ def parser() -> argparse.ArgumentParser:
     prefetch = sub.add_parser("prefetch")
     prefetch.add_argument("files", nargs="+", type=int)
     prefetch.add_argument("--max-bytes", type=int, required=True)
-    prefetch.add_argument("--pin")
-    for name in ("pin", "unpin"):
-        command = sub.add_parser(name)
-        command.add_argument("file", type=int)
-        command.add_argument("name")
     resume = sub.add_parser("resume-operation")
     resume.add_argument("id")
-    for name in (
-        "release-viewer",
-        "restore-dropbox",
-        "archive",
-        "work-copy",
-        "open-file",
-        "export",
-    ):
+    for name in ("restore-dropbox", "archive", "work-copy", "open-file", "export"):
         command = sub.add_parser(name)
         command.add_argument("file", type=int)
         if name == "archive":
@@ -133,6 +167,11 @@ def parser() -> argparse.ArgumentParser:
     binding.add_argument("--auxiliary", type=int, nargs=2, action="append", default=[])
     binding.add_argument("--reason", required=True)
     return result
+
+
+def report_progress(message: str) -> None:
+    timestamp = datetime.now(UTC).astimezone().strftime("%H:%M:%S")
+    print(f"[{timestamp}] {message}", file=sys.stderr, flush=True)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -170,6 +209,12 @@ def main(argv: list[str] | None = None) -> None:
             json.loads(args.receipt.read_text()), args.output, from_dropbox=args.dropbox
         )
         return
+    if args.command == "recover-catalog":
+        recover_catalog(args.checkpoint, args.base, args.output)
+        print(
+            "Created a full database review copy; live database and local cache intent were not changed"
+        )
+        return
     if args.command == "list-checkpoints":
         page = (
             make_backup().list_checkpoints(limit=args.limit, cursor=args.cursor)
@@ -204,7 +249,10 @@ def main(argv: list[str] | None = None) -> None:
         if Path(data["database"]).resolve() != options.db_filename.resolve():
             raise ValueError("Manifest belongs to a different database")
         with configured_library() as library:
-            plan_manifest(library, data, options.launcher_path)
+            library.progress = report_progress
+            plan_manifest(
+                library, data, options.launcher_path, verify_sources=not args.full
+            )
         print(
             json.dumps(
                 {
@@ -224,7 +272,35 @@ def main(argv: list[str] | None = None) -> None:
             "bind",
         )
     ) as library:
-        if args.command == "operations":
+        library.progress = report_progress
+        if args.command == "plan-retirement":
+            from taxonomy.db.derived_data import load_derived_data
+
+            from .retirement import plan_retirement
+
+            manifest = json.loads(args.manifest.read_text())
+            if Path(manifest["database"]).resolve() != options.db_filename.resolve():
+                raise ValueError("Manifest belongs to a different database")
+            plan = plan_retirement(
+                library,
+                manifest,
+                options.launcher_path,
+                derived=load_derived_data(),
+                max_bytes=args.max_bytes,
+            )
+            with args.output.open("x") as stream:
+                json.dump(plan, stream, indent=2)
+            print(json.dumps(plan["summary"], indent=2))
+        elif args.command == "retire-bulk":
+            from .retirement import apply_retirement, validate_plan
+
+            plan = json.loads(args.plan.read_text())
+            validate_plan(library, plan, options.launcher_path)
+            if args.apply:
+                apply_retirement(library, plan, options.launcher_path)
+            else:
+                print(json.dumps({**plan["summary"], "apply": False}, indent=2))
+        elif args.command == "operations":
             print(
                 json.dumps(
                     {
@@ -285,20 +361,37 @@ def main(argv: list[str] | None = None) -> None:
             skipped = library.prefetch(
                 [library.catalog.file(identity) for identity in args.files],
                 max_bytes=args.max_bytes,
-                pin=args.pin,
             )
             print(json.dumps({"skipped": [ref.file_id for ref in skipped]}))
         elif args.command == "migrate":
             data = json.loads(args.manifest.read_text())
             if Path(data["database"]).resolve() != options.db_filename.resolve():
                 raise ValueError("Manifest belongs to a different database")
+            if args.dropbox_copy_credentials:
+                if not args.upload:
+                    raise ValueError("Dropbox copying requires --upload")
+                library.backup_factory = partial(
+                    make_copy_backup, args.dropbox_copy_credentials, args.dropbox_root
+                )
+                library.backup()  # Validate copy credentials before any transfers.
             apply_manifest(
                 library,
                 data,
                 options.launcher_path,
                 upload=args.upload,
-                max_bytes=args.max_bytes,
-                max_files=args.max_files,
+                max_bytes=(
+                    args.max_bytes
+                    if args.max_bytes is not None
+                    else (5_000_000_000 if args.full else 1_000_000_000)
+                ),
+                max_files=(
+                    args.max_files
+                    if args.max_files is not None
+                    else (1000 if args.full else 100)
+                ),
+                full=args.full,
+                workers=args.workers,
+                dropbox_batch_size=args.dropbox_batch_size,
             )
         elif args.command == "checkpoint":
             print(json.dumps(library.checkpoint(), indent=2))
@@ -332,12 +425,6 @@ def main(argv: list[str] | None = None) -> None:
                             }
                         )
                     )
-            elif args.command in ("pin", "unpin"):
-                library.cache.pin(reference, args.name, remove=args.command == "unpin")
-            elif args.command == "release-viewer":
-                library.cache.release_viewer(
-                    reference, evictable=library.catalog.backup(reference) is not None
-                )
             elif args.command == "restore-dropbox":
                 library.restore_backup(reference)
             elif args.command == "archive":

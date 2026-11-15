@@ -1,7 +1,7 @@
 """Machine-local cache. A process lock serializes admission, use and eviction.
 
 The conservative lock is also a read lease: it is held for the whole context, so
-pruning cannot race a consumer. Viewer holds outlive the process, until released.
+pruning cannot race a consumer. Desktop opens and prefetches update LRU recency.
 """
 
 import fcntl
@@ -65,12 +65,17 @@ class Cache:
         # This file, unlike the index, must be retained with staging/work/jobs.
         write_json(
             self.root / "intent.json",
-            {
-                table: db.execute(f"SELECT * FROM {table}").fetchall()
-                for table in ("pin", "viewer", "source")
-            },
+            {"source": db.execute("SELECT * FROM source").fetchall()},
         )
+        self.record_intent_version(db)
         db.commit()
+
+    def record_intent_version(self, db: sqlite3.Connection) -> None:
+        info = (self.root / "intent.json").stat()
+        db.execute(
+            "INSERT OR REPLACE INTO intent_version VALUES (1,?,?)",
+            (info.st_mtime_ns, info.st_size),
+        )
 
     def check_path(self, path: Path) -> None:
         current = path
@@ -144,29 +149,39 @@ class Cache:
                         evictable INTEGER NOT NULL DEFAULT 0);
                     CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);
                     INSERT OR IGNORE INTO counter VALUES (1,0);
-                    CREATE TABLE IF NOT EXISTS pin (sha TEXT, name TEXT, PRIMARY KEY(sha,name));
-                    CREATE TABLE IF NOT EXISTS viewer (sha TEXT PRIMARY KEY);
                     CREATE TABLE IF NOT EXISTS source (sha TEXT PRIMARY KEY, path TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS intent_version (id INTEGER PRIMARY KEY, mtime_ns INTEGER, size INTEGER);
                 """)
                 intent = self.root / "intent.json"
                 self.check_path(intent)
                 if intent.exists():
-                    saved = json.loads(intent.read_text())
-                    for table, columns in (("pin", 2), ("viewer", 1), ("source", 2)):
-                        db.execute(f"DELETE FROM {table}")
+                    info = intent.stat()
+                    version = db.execute(
+                        "SELECT mtime_ns,size FROM intent_version WHERE id=1"
+                    ).fetchone()
+                    if version != (info.st_mtime_ns, info.st_size):
+                        saved = json.loads(intent.read_text())
+                        db.execute("DELETE FROM source")
                         db.executemany(
-                            f"INSERT INTO {table} VALUES ({','.join('?' * columns)})",
-                            saved[table],
+                            "INSERT INTO source VALUES (?,?)", saved["source"]
                         )
-                    db.commit()
+                        self.record_intent_version(db)
+                        db.commit()
                 yield db
 
     def register_source(self, reference: FileRef, path: Path) -> None:
-        verify(path, reference)
+        self.register_sources([(reference, path)])
+
+    def register_sources(self, sources: list[tuple[FileRef, Path]]) -> None:
+        for reference, path in sources:
+            verify(path, reference)
         with self.locked() as db:
-            db.execute(
+            db.executemany(
                 "INSERT INTO source VALUES (?,?) ON CONFLICT(sha) DO UPDATE SET path=excluded.path",
-                (reference.sha256, str(path.resolve())),
+                [
+                    (reference.sha256, str(path.resolve()))
+                    for reference, path in sources
+                ],
             )
             self.save_intent(db)
 
@@ -186,12 +201,7 @@ class Cache:
         return None
 
     def _prune(
-        self,
-        db: sqlite3.Connection,
-        *,
-        incoming: int = 0,
-        target: int | None = None,
-        cold_only: bool = False,
+        self, db: sqlite3.Connection, *, incoming: int = 0, target: int | None = None
     ) -> list[str]:
         self.check_path(self.root / "cache")
         limit = self.max_bytes if target is None else min(target, self.max_bytes)
@@ -206,13 +216,8 @@ class Cache:
             if path.is_file()
         )
         candidates = iter(
-            db.execute(
-                """SELECT sha,size,path FROM entry WHERE evictable=1
-            AND sha NOT IN (SELECT sha FROM pin) AND sha NOT IN (SELECT sha FROM viewer)
-            AND (? = 0 OR used_seq = 0)
-            ORDER BY used_seq,sha""",
-                (cold_only,),
-            ).fetchall()
+            db.execute("""SELECT sha,size,path FROM entry WHERE evictable=1
+            ORDER BY used_seq,sha""").fetchall()
         )
         while (
             total + incoming > limit
@@ -221,7 +226,7 @@ class Cache:
             candidate = next(candidates, None)
             if candidate is None:
                 raise CapacityError(
-                    "Insufficient evictable space; pins, viewer holds and unverified files are protected"
+                    "Insufficient evictable space; active reads and unverified files are protected"
                 )
             sha, size, raw_path = candidate
             if sha in _local.leases[self.root.resolve()]:
@@ -239,6 +244,7 @@ class Cache:
                     db.execute("UPDATE entry SET evictable=0 WHERE sha=?", (sha,))
                     db.commit()
                     continue
+                self._remove_hardlink_views(sha, path)
                 path.unlink()
             else:
                 size = 0
@@ -252,6 +258,14 @@ class Cache:
         with self.locked() as db:
             return self._prune(db, target=target)
 
+    def _remove_hardlink_views(self, sha: str, path: Path) -> None:
+        directory = self.root / "views" / sha
+        self.check_path(directory)
+        if directory.is_dir():
+            for view in directory.iterdir():
+                if not view.is_symlink() and view.is_file() and view.samefile(path):
+                    view.unlink()
+
     @contextmanager
     def acquire(
         self,
@@ -259,11 +273,9 @@ class Cache:
         download: Callable[[Path], object] | None = None,
         *,
         use: bool = True,
-        viewer: bool = False,
         legacy: Path | None = None,
         evictable: bool | None = None,
         cache_only: bool = False,
-        cold_only: bool = False,
     ) -> Iterator[Path]:
         with self.locked() as db:
             leases = _local.leases[self.root.resolve()]
@@ -275,34 +287,15 @@ class Cache:
                     legacy=legacy,
                     evictable=evictable,
                     cache_only=cache_only,
-                    cold_only=cold_only,
                 ) as path:
-                    added_hold = (
-                        viewer
-                        and not db.execute(
-                            "SELECT 1 FROM viewer WHERE sha=?", (reference.sha256,)
-                        ).fetchone()
-                    )
-                    if added_hold:
-                        db.execute("INSERT INTO viewer VALUES (?)", (reference.sha256,))
-                        self.save_intent(db)
-                    try:
-                        yield path
-                    except BaseException:
-                        if added_hold:
-                            db.execute(
-                                "DELETE FROM viewer WHERE sha=?", (reference.sha256,)
-                            )
-                            self.save_intent(db)
-                        raise
-                    else:
-                        if use:
-                            db.execute("UPDATE counter SET value=value+1 WHERE id=1")
-                            db.execute(
-                                "UPDATE entry SET used_seq=(SELECT value FROM counter WHERE id=1),last_used_at=? WHERE sha=?",
-                                (time.time(), reference.sha256),
-                            )
-                            db.commit()
+                    yield path
+                    if use:
+                        db.execute("UPDATE counter SET value=value+1 WHERE id=1")
+                        db.execute(
+                            "UPDATE entry SET used_seq=(SELECT value FROM counter WHERE id=1),last_used_at=? WHERE sha=?",
+                            (time.time(), reference.sha256),
+                        )
+                        db.commit()
             finally:
                 leases[reference.sha256] -= 1
                 if not leases[reference.sha256]:
@@ -317,7 +310,6 @@ class Cache:
         legacy: Path | None = None,
         evictable: bool | None = None,
         cache_only: bool = False,
-        cold_only: bool = False,
     ) -> Iterator[Path]:
         with self.locked() as db:
             path = self.path(reference)
@@ -331,9 +323,13 @@ class Cache:
                         reference.sha256,
                         reference.size_bytes,
                         str(path),
-                        0,  # Lost bookkeeping also loses pins/viewer holds.
+                        0,  # Recovery requires explicit confirmation that backups exist.
                     ),
                 )
+                if evictable is True and reference.version_id is not None:
+                    db.execute(
+                        "UPDATE entry SET evictable=1 WHERE sha=?", (reference.sha256,)
+                    )
             else:
                 source = None if cache_only else self.source(db, reference)
                 if (
@@ -350,7 +346,7 @@ class Cache:
                     return
                 if download is None:
                     raise NotAvailableOffline(reference.sha256)
-                self._prune(db, incoming=reference.size_bytes, cold_only=cold_only)
+                self._prune(db, incoming=reference.size_bytes)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(
                     dir=path.parent, prefix=".download-", delete=False
@@ -380,32 +376,6 @@ class Cache:
             db.commit()
             yield path
 
-    def pin(self, reference: FileRef, name: str, *, remove: bool = False) -> None:
-        with self.locked() as db:
-            if remove:
-                db.execute(
-                    "DELETE FROM pin WHERE sha=? AND name=?", (reference.sha256, name)
-                )
-            else:
-                db.execute(
-                    "INSERT OR IGNORE INTO pin VALUES (?,?)", (reference.sha256, name)
-                )
-            self.save_intent(db)
-
-    def release_viewer(self, reference: FileRef, *, evictable: bool = False) -> None:
-        with self.locked() as db:
-            db.execute("DELETE FROM viewer WHERE sha=?", (reference.sha256,))
-            if (
-                evictable
-                and reference.version_id is not None
-                and self.path(reference).exists()
-            ):
-                verify(self.path(reference), reference)
-                db.execute(
-                    "UPDATE entry SET evictable=1 WHERE sha=?", (reference.sha256,)
-                )
-            self.save_intent(db)
-
     def rebuild(self, references: list[FileRef]) -> None:
         """Adopt only verified known bytes; unknown/modified files remain protected."""
         with self.locked() as db:
@@ -423,14 +393,7 @@ class Cache:
         # A status check must not initialize the cache or change access order.
         index = self.root / "cache.sqlite3"
         if not index.exists():
-            intent = self.root / "intent.json"
-            saved = json.loads(intent.read_text()) if intent.exists() else {}
-            return {
-                "bytes": 0,
-                "entries": [],
-                "pins": saved.get("pin", []),
-                "viewers": saved.get("viewer", []),
-            }
+            return {"bytes": 0, "entries": []}
         with closing(
             sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True)
         ) as db:
@@ -443,6 +406,4 @@ class Cache:
                         "SELECT sha,size,used_seq,last_used_at,evictable FROM entry ORDER BY used_seq"
                     ).fetchall()
                 ),
-                "pins": db.execute("SELECT sha,name FROM pin").fetchall(),
-                "viewers": db.execute("SELECT sha FROM viewer").fetchall(),
             }

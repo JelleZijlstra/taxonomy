@@ -2,19 +2,19 @@ import json
 import mimetypes
 import os
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from taxonomy import config
 
 from .cache import Cache
 from .catalog import Catalog, now
+from .checkpoints import FORMAT, VERSION, validate_checkpoint, write_checkpoint
 from .io import receive, write_json
 from .references import (
     CapacityError,
@@ -51,7 +51,6 @@ class Backup(Protocol):
         min_free_bytes: int = 0,
     ) -> None: ...
     def stat(self, receipt: dict[str, str]) -> None: ...
-    def verify(self, reference: FileRef, receipt: dict[str, str]) -> None: ...
 
 
 def enabled() -> bool:
@@ -106,14 +105,13 @@ def make_archive(*, write: bool = False) -> S3Archive:
     return S3Archive(client, options.library_bucket)
 
 
-def make_backup() -> DropboxBackup:
+def dropbox_client(path: Path) -> Any:
     import dropbox
 
-    from taxonomy.apis.library_dropbox import DropboxBackup
+    from taxonomy.apis.library_dropbox import retry_transport
 
     if not config.is_network_available():
         raise RuntimeError("Network access disabled")
-    path = config.get_options().library_dropbox_credentials
     credentials = json.loads(path.read_text())
     client = dropbox.Dropbox(
         app_key=credentials["app_key"],
@@ -122,9 +120,35 @@ def make_backup() -> DropboxBackup:
         max_retries_on_error=2,
         max_retries_on_rate_limit=2,
     )
-    if client.users_get_current_account().account_id != credentials["account_id"]:
-        raise ValueError("Dropbox account differs from configured account")
-    return DropboxBackup(client)
+    try:
+        account = retry_transport(client.users_get_current_account)()
+        if account.account_id != credentials["account_id"]:
+            raise ValueError("Dropbox account differs from configured account")
+    except BaseException:
+        client.close()
+        raise
+    return client
+
+
+def make_backup() -> DropboxBackup:
+    from taxonomy.apis.library_dropbox import DropboxBackup
+
+    return DropboxBackup(
+        dropbox_client(config.get_options().library_dropbox_credentials)
+    )
+
+
+def make_copy_backup(credentials: Path, source_root: Path) -> DropboxBackup:
+    normal = config.get_options().library_dropbox_credentials
+    if (
+        json.loads(credentials.read_text())["account_id"]
+        != json.loads(normal.read_text())["account_id"]
+    ):
+        raise ValueError("Migration credential belongs to a different Dropbox account")
+    backup = make_backup()
+    backup.copy_client = dropbox_client(credentials)
+    backup.source_root = source_root.resolve()
+    return backup
 
 
 class Library:
@@ -135,11 +159,61 @@ class Library:
         *,
         archive: Archive | None = None,
         backup: Backup | None = None,
+        archive_factory: Callable[[], Archive] | None = None,
+        backup_factory: Callable[[], Backup] | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> None:
         self.catalog = catalog
         self.cache = cache
         self.archive = archive
         self.backup_backend = backup
+        self.archive_factory = archive_factory or (
+            lambda: archive if archive is not None else make_archive(write=True)
+        )
+        self.backup_factory = backup_factory or (
+            lambda: backup if backup is not None else make_backup()
+        )
+        self.progress = progress
+        self.catalog.progress = self.report
+        self._write_archive: Archive | None = None
+        self._migration_operations: list[tuple[Path, dict[str, Any]]] | None = None
+
+    def writer(self) -> Archive:
+        if self.archive is not None:
+            return self.archive
+        if self._write_archive is None:
+            self._write_archive = self.archive_factory()
+        return self._write_archive
+
+    def backup(self) -> Backup:
+        if self.backup_backend is None:
+            self.backup_backend = self.backup_factory()
+        return self.backup_backend
+
+    def operation_records(self) -> list[tuple[Path, dict[str, Any]]]:
+        if self._migration_operations is not None:
+            return self._migration_operations
+        return [
+            (path, json.loads(path.read_text()))
+            for path in (self.cache.root / "operations").glob("*.json")
+        ]
+
+    @contextmanager
+    def migration_operations(self) -> Iterator[None]:
+        # Scan historical journals once per chunk, rather than once per file.
+        self._migration_operations = [
+            (path, data)
+            for path, data in self.operation_records()
+            if data.get("state") != "complete"
+        ]
+        try:
+            yield
+        finally:
+            self._migration_operations = None
+
+    def report(self, message: str) -> None:
+        if self.progress is not None:
+            self.progress(message)
 
     @contextmanager
     def local_file(
@@ -148,9 +222,7 @@ class Library:
         *,
         policy: DownloadPolicy = DownloadPolicy.LOCAL_ONLY,
         use: bool = True,
-        viewer: bool = False,
         legacy: Path | None = None,
-        cold_only: bool = False,
     ) -> Iterator[Path]:
         def download(target: Path) -> None:
             archive = self.archive or make_archive()
@@ -167,10 +239,8 @@ class Library:
             reference,
             download if permitted else None,
             use=use,
-            viewer=viewer,
             legacy=legacy,
             evictable=self.catalog.backup(reference) is not None,
-            cold_only=cold_only,
         ) as path:
             yield path
 
@@ -205,9 +275,7 @@ class Library:
         name: str | None = None,
         selection: PDFReference | None = None,
     ) -> None:
-        with self.local_file(
-            reference, policy=policy, viewer=True, legacy=legacy
-        ) as path:
+        with self.local_file(reference, policy=policy, legacy=legacy) as path:
             if selection is not None:
                 ranges = (
                     (selection.start_page, selection.end_page),
@@ -217,41 +285,52 @@ class Library:
                     "Source PDF pages: "
                     + ", ".join(f"{start}–{end or 'end'}" for start, end in ranges)
                 )
-            # A presentation symlink costs no second PDF copy. Its target stays
-            # protected by the viewer hold until explicitly released.
+            # Presentation links share the cached bytes and are removed on eviction.
+            # Keep cache filenames stable; successful dispatch refreshes LRU recency.
+            extension = reference.extension
+            if extension == ".bin":
+                extension = (
+                    Path(name or "").suffix
+                    or mimetypes.guess_extension(reference.media_type)
+                    or extension
+                ).lower()
             name = (
                 name
-                or f"LibraryFile-{reference.file_id or reference.sha256[:12]}{reference.extension}"
+                or f"LibraryFile-{reference.file_id or reference.sha256[:12]}{extension}"
             )
             if name:
                 if Path(name).name != name or name in (".", ".."):
                     raise ValueError("Display name must be a filename")
-                if not name.lower().endswith(reference.extension):
-                    name += reference.extension
+                if not name.lower().endswith(extension):
+                    name += extension
                 if selection and (
                     selection.start_page != 1 or selection.end_page is not None
                 ):
                     page_label = ", ".join(
                         f"{start}-{end or 'end'}" for start, end in ranges
                     )
-                    name = f"{name[:-len(reference.extension)]} (PDF pp. {page_label}){reference.extension}"
+                    name = f"{name[:-len(extension)]} (PDF pp. {page_label}){extension}"
                 # Leave room for the suffix on filesystems with a 255-byte limit.
                 name = (
-                    name[: -len(reference.extension)]
-                    .encode()[:230]
-                    .decode(errors="ignore")
-                    + reference.extension
+                    name[: -len(extension)].encode()[:230].decode(errors="ignore")
+                    + extension
                 )
                 display = self.cache.root / "views" / reference.sha256 / name
                 self.cache.check_path(display.parent)
                 display.parent.mkdir(parents=True, exist_ok=True)
+                # Launch Services resolves symlinks before choosing an app. A
+                # hard link lets it see .rtf (etc.) instead of the cache's .bin.
+                hardlink = path.suffix.lower() != extension
                 if display.is_symlink():
-                    if display.resolve() != path.resolve():
+                    if hardlink or display.resolve() != path.resolve():
                         display.unlink()
-                elif display.exists():
+                elif display.exists() and not (hardlink and display.samefile(path)):
                     raise FileExistsError(display)
-                if not display.is_symlink():
-                    display.symlink_to(path.resolve())
+                if not display.exists():
+                    if hardlink:
+                        display.hardlink_to(path)
+                    else:
+                        display.symlink_to(path.resolve())
                 path = display
             subprocess.run(["open", str(path)], check=True)
 
@@ -280,36 +359,18 @@ class Library:
             os.link(temporary, target)
         return target
 
-    def prefetch(
-        self, references: list[FileRef], *, max_bytes: int, pin: str | None = None
-    ) -> list[FileRef]:
+    def prefetch(self, references: list[FileRef], *, max_bytes: int) -> list[FileRef]:
         unique = {reference.sha256: reference for reference in references}
         if sum(ref.size_bytes for ref in unique.values()) > max_bytes:
             raise CapacityError("Prefetch exceeds explicit byte budget")
-        if pin:
-            pinned = {sha for sha, _ in self.cache.status()["pins"]} | unique.keys()
-            sizes = {ref.sha256: ref.size_bytes for ref in self.catalog.files()}
-            sizes.update({sha: ref.size_bytes for sha, ref in unique.items()})
-            if (
-                any(sha not in sizes for sha in pinned)
-                or sum(sizes[sha] for sha in pinned) > self.cache.max_bytes
-            ):
-                raise CapacityError("Pin set exceeds cache capacity")
+        if sum(ref.size_bytes for ref in unique.values()) > self.cache.max_bytes:
+            raise CapacityError("Prefetch exceeds cache capacity")
         skipped = []
         for reference in unique.values():
-            if pin:
-                self.cache.pin(reference, pin)
             try:
-                with self.local_file(
-                    reference,
-                    policy=DownloadPolicy.ALLOW,
-                    use=False,
-                    cold_only=pin is None,
-                ):
+                with self.local_file(reference, policy=DownloadPolicy.ALLOW):
                     pass
             except CapacityError:
-                if pin:
-                    raise
                 skipped.append(reference)
         return skipped
 
@@ -349,8 +410,8 @@ class Library:
         guard = self.operation_guard(owner, owner_id)
         if guard["expected"] != expected:
             raise ConflictError("Primary changed before operation was recorded")
-        for pending in (self.cache.root / "operations").glob("*.json"):
-            edit = json.loads(pending.read_text())
+        records = self.operation_records()
+        for _pending, edit in records:
             if (
                 edit.get("kind") == "edit"
                 and edit.get("source") == str(source.resolve())
@@ -378,7 +439,31 @@ class Library:
                         "Working-copy backing changed; review before promotion"
                     )
         sha, size = digest(source)
-        operation = self.cache.root / "operations" / f"{uuid.uuid4().hex}.json"
+        operation = (
+            self.cache.root
+            / "operations"
+            / (
+                f"migration-{owner}-{owner_id}-{sha}.json"
+                if self._migration_operations is not None
+                else f"{uuid.uuid4().hex}.json"
+            )
+        )
+        if operation.exists() and all(path != operation for path, _ in records):
+            records = [*records, (operation, json.loads(operation.read_text()))]
+        for pending, edit in records:
+            if (
+                edit.get("kind") == "promote"
+                and (edit.get("state") != "complete" or pending == operation)
+                and edit.get("source") == str(source.resolve())
+                and (edit.get("owner"), edit.get("owner_id")) == (owner, owner_id)
+            ):
+                self.check_operation_owner(edit)
+                if (edit.get("sha256"), edit.get("size_bytes")) != (sha, size):
+                    raise ConflictError("Pending migration source changed")
+                current = self.catalog.primary(owner, owner_id)
+                if current is None or current.sha256 != sha:
+                    self.check_operation(edit)
+                return pending
         write_json(
             operation,
             {
@@ -397,6 +482,10 @@ class Library:
                 "reason": reason,
             },
         )
+        if self._migration_operations is not None:
+            self._migration_operations.append(
+                (operation, json.loads(operation.read_text()))
+            )
         return operation
 
     def finish_operation(self, operation: Path, reference: FileRef) -> None:
@@ -406,8 +495,7 @@ class Library:
             key: data[key] for key in ("sha256", "size_bytes", "media_type")
         }:
             raise ConflictError("Completed file differs from operation intent")
-        for path in (self.cache.root / "operations").glob("*.json"):
-            edit = json.loads(path.read_text())
+        for path, edit in self.operation_records():
             if (
                 edit.get("kind") == "edit"
                 and edit.get("source") == data["source"]
@@ -419,6 +507,12 @@ class Library:
         # Last durable write: a retry must still finish edit bookkeeping.
         data.update(state="complete", file_id=reference.file_id)
         write_json(operation, data)
+        if self._migration_operations is not None:
+            self._migration_operations = [
+                (path, value)
+                for path, value in self._migration_operations
+                if path != operation and value.get("state") != "complete"
+            ]
 
     def work_copy(
         self, reference: FileRef, *, owner: str, owner_id: int, reason: str
@@ -508,18 +602,35 @@ class Library:
             raise PermissionError("Archiving requires explicit catalog write access")
         verify(path, reference)
         self.journal(reference, state="pending")
-        archive = self.archive or make_archive(write=True)
-        version = archive.upload(reference, path)
-        self.journal(reference, state="s3_verified", version_id=version)
-        archived = self.catalog.archive_receipt(reference, version)
-        backup = self.backup_backend or make_backup()
-        receipt = backup.upload(archived, path)
-        # Verify a genuine restore, not just metadata, before marking a backup complete.
-        backup.verify(archived, receipt)
-        self.journal(archived, state="backup_verified", backup=receipt)
-        self.catalog.save_backup(archived, receipt)
-        self.journal(archived, state="receipts_committed")
+        archive = self.writer()
+        reference = self.catalog.register(reference)
+        self.report(f"S3 upload: {path.name} ({reference.size_bytes / 1e6:.1f} MB)")
+        if reference.version_id:
+            archive.stat(reference)
+            version = reference.version_id
+        else:
+            version = archive.upload(reference, path)
+        archived = self.record_archive(reference, version)
+        backup = self.backup()
+        self.report(f"S3 verified; Dropbox backup: {path.name}")
+        receipt = self.catalog.backup(archived)
+        if receipt is None:
+            receipt = backup.upload(archived, path)
+        else:
+            backup.stat(receipt)
+        # upload() checks provider-reported size and Dropbox content_hash.
+        self.record_backup(archived, receipt)
+        self.report(f"Dropbox verified: {path.name}")
         return archived
+
+    def record_archive(self, reference: FileRef, version: str) -> FileRef:
+        self.journal(reference, state="s3_verified", version_id=version)
+        return self.catalog.archive_receipt(reference, version)
+
+    def record_backup(self, reference: FileRef, receipt: dict[str, str]) -> None:
+        self.journal(reference, state="backup_verified", backup=receipt)
+        self.catalog.save_backup(reference, receipt)
+        self.journal(reference, state="receipts_committed")
 
     def restore_backup(self, reference: FileRef) -> None:
         receipt = self.catalog.backup(reference)
@@ -584,14 +695,14 @@ class Library:
         )
 
     def checkpoint(self) -> dict[str, object]:
+        self.report("Preparing library-metadata checkpoint")
         directory = self.cache.root / "checkpoints"
         directory.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=directory) as temporary:
             path = Path(temporary) / "catalog.sqlite3"
-            self.catalog.snapshot(path)
             # Recovery metadata travels with the immutable checkpoint; restoring
             # it never silently installs old machine paths or overwrites drafts.
-            with self.cache.locked(), sqlite3.connect(path) as db:
+            with self.cache.locked():
                 intent = self.cache.root / "intent.json"
                 recovery = {
                     "intent": json.loads(intent.read_text()) if intent.exists() else {},
@@ -600,15 +711,10 @@ class Library:
                         for p in (self.cache.root / "operations").glob("*.json")
                     },
                 }
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS library_recovery (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-                )
-                db.execute(
-                    "INSERT OR REPLACE INTO library_recovery VALUES ('local_intent',?)",
-                    (json.dumps(recovery),),
-                )
+                write_checkpoint(self.catalog, path, recovery)
             snapshot = Catalog.open(path)
             try:
+                catalog_uuid = snapshot.settings["catalog_uuid"]
                 covered = [
                     reference
                     for reference in snapshot.files()
@@ -625,12 +731,15 @@ class Library:
             reference = FileRef(
                 sha, size, "application/vnd.sqlite3", namespace="catalog"
             )
-            version = (self.archive or make_archive(write=True)).upload(reference, path)
-            backup = self.backup_backend or make_backup()
+            self.report(f"Checkpoint: uploading {size / 1e6:.1f} MB to S3")
+            version = self.writer().upload(reference, path)
+            backup = self.backup()
+            self.report("Checkpoint: S3 verified; uploading to Dropbox")
             receipt = backup.upload(reference, path)
-            backup.verify(reference, receipt)
             result = {
-                "catalog_uuid": self.catalog.settings["catalog_uuid"],
+                "format": FORMAT,
+                "format_version": VERSION,
+                "catalog_uuid": catalog_uuid,
                 "sha256": sha,
                 "size_bytes": size,
                 "version_id": version,
@@ -653,6 +762,7 @@ class Library:
                     self.journal(
                         reference, checkpoint=result, state="checkpoint_verified"
                     )
+        self.report("Checkpoint verified on S3 and Dropbox")
         return result
 
 
@@ -664,7 +774,7 @@ def restore_checkpoint(
     archive: Archive | None = None,
     backup: Backup | None = None,
 ) -> None:
-    """Restore to a new file for review; never replace a live database."""
+    """Download a checkpoint for review, not installation as a taxonomy database."""
     if target.exists():
         raise FileExistsError(target)
     reference = FileRef(
@@ -691,10 +801,11 @@ def restore_checkpoint(
                 and restored.settings["catalog_uuid"] != receipt["catalog_uuid"]
             ):
                 raise ValueError("Restored catalog UUID differs")
-            if restored.connection.execute("PRAGMA integrity_check").fetchone() != (
-                "ok",
+            kind = validate_checkpoint(restored)
+            if receipt.get("format", kind) != kind or (
+                "format_version" in receipt and receipt["format_version"] != VERSION
             ):
-                raise ValueError("Invalid restored SQLite database")
+                raise ConflictError("Checkpoint format differs from receipt")
         finally:
             restored.close()
         os.link(temporary, target)

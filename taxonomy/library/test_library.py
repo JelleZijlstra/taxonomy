@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import sqlite3
@@ -118,18 +119,13 @@ def test_cache_lru_and_protections(tmp_path: Path) -> None:
     with cache.acquire(b, use=False):
         pass
     assert cache.status()["entries"] == before
-    cache.pin(a, "plane")
-    with cache.acquire(c, lambda p: p.write_bytes(b"cccc"), viewer=True):
+    with cache.acquire(c, lambda p: p.write_bytes(b"cccc")):
         pass
     assert cache.path(a).exists() and not cache.path(b).exists()
-    with pytest.raises(CapacityError):
-        cache.prune(target=0)
-    cache.pin(a, "plane", remove=True)
-    cache.release_viewer(c)
     assert len(cache.prune(target=0)) == 2
 
 
-def test_prefetch_is_cold_and_clock_independent(
+def test_audit_is_cold_and_lru_is_clock_independent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cache = Cache(tmp_path, max_bytes=12, min_free_bytes=0)
@@ -305,19 +301,24 @@ def test_s3_upload_and_duplicate_adoption(tmp_path: Path) -> None:
         "VersionId": "v1",
         "ContentLength": len(data),
         "ObjectLockLegalHoldStatus": "ON",
+        "ChecksumSHA256": base64.b64encode(hashlib.sha256(data).digest()).decode(),
     }
-    client.get_object.side_effect = lambda **kwargs: {
-        "Body": Mock(iter_chunks=lambda **kw: iter([data]))
-    }
+    client.get_object.side_effect = AssertionError("Uploads must not download payloads")
+    client.head_object.side_effect = [
+        ClientError({"Error": {"Code": "404"}}, "HeadObject"),
+        client.head_object.return_value,
+    ]
     archive = S3Archive(client, "bucket")
     assert archive.upload(ref, path) == "v1"
     args = client.put_object.call_args.kwargs
     assert args["IfNoneMatch"] == "*" and args["ObjectLockLegalHoldStatus"] == "ON"
-    assert client.get_object.call_args.kwargs["VersionId"] == "v1"
-    client.put_object.side_effect = ClientError(
-        {"Error": {"Code": "PreconditionFailed"}}, "PutObject"
-    )
+    client.get_object.assert_not_called()
+    assert client.head_object.call_args.kwargs["VersionId"] == "v1"
+    assert client.head_object.call_args.kwargs["ChecksumMode"] == "ENABLED"
+    client.head_object.side_effect = None
+    client.put_object.side_effect = AssertionError("duplicate payload upload")
     assert archive.upload(ref, path) == "v1"
+    client.get_object.assert_not_called()
 
 
 class FakeArchive:
@@ -462,7 +463,8 @@ def test_recovered_cache_is_conservative_and_symlinks_rejected(tmp_path: Path) -
     cache.rebuild([ref])
     with pytest.raises(CapacityError):
         cache.prune(target=0)
-    cache.release_viewer(ref, evictable=True)
+    with cache.acquire(ref, evictable=True):
+        pass
     assert cache.prune(target=0) == [ref.sha256]
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -505,13 +507,23 @@ def test_s3_multipart_conditional_completion_and_abort(tmp_path: Path) -> None:
     client.create_multipart_upload.return_value = {"UploadId": "upload"}
     client.upload_part.return_value = {"ETag": "part-etag"}
     client.complete_multipart_upload.return_value = {"VersionId": "v1"}
+    checksums = b"".join(
+        hashlib.sha256(chunk).digest()
+        for chunk in (data[: 5 * 1024**2], data[5 * 1024**2 :])
+    )
     client.head_object.return_value = {
+        "VersionId": "v1",
         "ContentLength": len(data),
         "ObjectLockLegalHoldStatus": "ON",
+        "ChecksumSHA256": (
+            base64.b64encode(hashlib.sha256(checksums).digest()).decode() + "-2"
+        ),
     }
-    client.get_object.side_effect = lambda **kwargs: {
-        "Body": Mock(iter_chunks=lambda **kw: iter([data]))
-    }
+    client.get_object.side_effect = AssertionError("Uploads must not download payloads")
+    client.head_object.side_effect = [
+        ClientError({"Error": {"Code": "404"}}, "HeadObject"),
+        client.head_object.return_value,
+    ]
     archive = S3Archive(client, "bucket")
     assert archive.upload(ref, path, part_size=5 * 1024**2) == "v1"
     assert (
@@ -520,6 +532,15 @@ def test_s3_multipart_conditional_completion_and_abort(tmp_path: Path) -> None:
     )
     assert client.upload_part.call_count == 2
     assert client.complete_multipart_upload.call_args.kwargs["IfNoneMatch"] == "*"
+    client.head_object.side_effect = None
+    client.complete_multipart_upload.side_effect = ClientError(
+        {"Error": {"Code": "PreconditionFailed"}}, "CompleteMultipartUpload"
+    )
+    assert archive.upload(ref, path, part_size=5 * 1024**2) == "v1"
+    client.get_object.assert_not_called()
+    client.head_object.side_effect = ClientError(
+        {"Error": {"Code": "404"}}, "HeadObject"
+    )
     client.upload_part.side_effect = RuntimeError("interrupted")
     client.abort_multipart_upload.side_effect = ClientError(
         {"Error": {"Code": "NoSuchUpload"}}, "AbortMultipartUpload"
@@ -544,12 +565,43 @@ def test_s3_existing_wrong_bytes_and_missing_hold_rejected(tmp_path: Path) -> No
     }
     with pytest.raises(IntegrityError):
         S3Archive(client, "bucket").upload(ref, path)
+    client.get_object.assert_not_called()
+
     client.head_object.return_value["ObjectLockLegalHoldStatus"] = "ON"
-    client.get_object.return_value = {
-        "Body": Mock(iter_chunks=lambda **kw: iter([b"evil"]))
-    }
+    client.head_object.return_value["ChecksumSHA256"] = base64.b64encode(
+        hashlib.sha256(b"evil").digest()
+    ).decode()
     with pytest.raises(IntegrityError):
         S3Archive(client, "bucket").upload(ref, path)
+    client.get_object.assert_not_called()
+
+
+@pytest.mark.parametrize("size", [4, 6 * 1024**2])
+@pytest.mark.parametrize("checksum", [None, "wrong"])
+def test_s3_upload_rejects_missing_or_wrong_checksum_without_downloading(
+    tmp_path: Path, size: int, checksum: str | None
+) -> None:
+    data = b"x" * size
+    path = tmp_path / "source.pdf"
+    path.write_bytes(data)
+    client = Mock()
+    client.put_object.return_value = {"VersionId": "v1"}
+    client.create_multipart_upload.return_value = {"UploadId": "upload"}
+    client.upload_part.return_value = {"ETag": "etag"}
+    client.complete_multipart_upload.return_value = {"VersionId": "v1"}
+    client.head_object.return_value = {
+        "ContentLength": size,
+        "ObjectLockLegalHoldStatus": "ON",
+    }
+    if checksum is not None:
+        client.head_object.return_value["ChecksumSHA256"] = checksum
+    client.head_object.side_effect = [
+        ClientError({"Error": {"Code": "404"}}, "HeadObject"),
+        client.head_object.return_value,
+    ]
+    with pytest.raises(IntegrityError, match="checksum"):
+        S3Archive(client, "bucket").upload(reference(data), path, part_size=5 * 1024**2)
+    client.get_object.assert_not_called()
 
 
 def test_dropbox_session_and_conflict_restore(tmp_path: Path) -> None:
@@ -572,6 +624,9 @@ def test_dropbox_session_and_conflict_restore(tmp_path: Path) -> None:
         session_id="session"
     )
     client.files_upload_session_finish.return_value = metadata
+    client.files_get_metadata.side_effect = ApiError(
+        "request", files.GetMetadataError.path(files.LookupError.not_found), None, None
+    )
     backup = DropboxBackup(client)
     receipt = backup.upload(ref, path, part_size=4)
     assert client.files_upload_session_append_v2.call_count == 2
@@ -587,8 +642,10 @@ def test_dropbox_session_and_conflict_restore(tmp_path: Path) -> None:
         None,
         None,
     )
+    client.files_get_metadata.side_effect = None
     client.files_get_metadata.return_value = metadata
     assert backup.upload(ref, path) == receipt
+    client.files_download.assert_not_called()
     response = Mock(iter_content=lambda **kwargs: iter([data]))
     client.files_download.return_value = (metadata, response)
     backup.download(ref, receipt, tmp_path / "restored")
@@ -678,13 +735,11 @@ def test_migration_resume_checkpoint_restore_and_separate_retirement(
         restore_checkpoint(
             job["checkpoint"], restored_path, from_dropbox=True, backup=backup
         )
-    library.cache.pin(ref, "plane")
     retire_original(library, ref, original, launchers)
     assert (
         not original.exists() and library.cache.path(ref).read_bytes() == b"fixture PDF"
     )
-    with pytest.raises(CapacityError):
-        library.cache.prune(target=0)
+    assert library.cache.prune(target=0) == [ref.sha256]
     assert len(list(launchers.rglob("*.taxonomy"))) == 1
 
 
@@ -970,10 +1025,8 @@ def test_migration_deduplicates_itemfiles_without_launchers(
     assert retirement_eligible(library, ref, paper) and retirement_eligible(
         library, ref, volume
     )
-    with library.local_file(ref, viewer=True):
+    with library.local_file(ref):
         pass
-    assert not retirement_eligible(library, ref, volume)
-    library.cache.release_viewer(ref)
     assert retirement_eligible(library, ref, volume)
 
 
