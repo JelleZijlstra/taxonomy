@@ -65,6 +65,7 @@ from taxonomy.db.models.person.name_matching import (
 )
 from taxonomy.library.integration import local_path
 from taxonomy.library.references import NotAvailableOffline
+from taxonomy.library.service import enabled as library_enabled
 
 from . import date_bounds, jstor_db
 from .article import Article, ArticleComment, ArticleTag, PresenceStatus
@@ -188,6 +189,8 @@ def check_path(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         if art.path is None or art.path == "NOFILE":
             yield "electronic article should have a path"
     elif art.path is not None:
+        if library_enabled() and art.has_pdf():
+            return  # The folder locates a launcher for a shared PDF.
         message = (
             f"non-electronic article (kind {art.kind!r}) should have no"
             f" path, but has {art.path}"

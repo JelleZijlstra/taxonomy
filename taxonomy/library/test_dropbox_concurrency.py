@@ -242,5 +242,5 @@ def test_migration_parallel_dropbox_checks_and_resume(
     assert all(catalog.primary("article", i) is not None for i in (1, 2))
     for row in manifest["files"]:
         job = json.loads((cache.root / "jobs" / f"{row['sha256']}.json").read_text())
-        assert job["state"] == "receipts_committed"
+        assert job["state"] == "complete"
         assert Path(row["source"]).read_bytes() == f"document {row['id']}".encode()

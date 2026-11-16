@@ -60,7 +60,7 @@ def parser() -> argparse.ArgumentParser:
     migration.add_argument(
         "--full",
         action="store_true",
-        help="Process the entire manifest in resumable checkpointed chunks",
+        help="Process the entire manifest in resumable chunks",
     )
     migration.add_argument("--dropbox-copy-credentials", type=Path)
     migration.add_argument(
@@ -72,13 +72,19 @@ def parser() -> argparse.ArgumentParser:
     migration.add_argument("--dropbox-root", type=Path, default=Path.home() / "Dropbox")
     pending = sub.add_parser(
         "archive-pending",
-        help="Explicitly upload a bounded batch and checkpoint completed receipts",
+        help="Explicitly upload a bounded batch and save receipts in the local database",
     )
     pending.add_argument("--max-files", type=int, default=100)
     pending.add_argument("--max-bytes", type=int, default=1_000_000_000)
     opener = sub.add_parser("open")
     opener.add_argument("launchers", nargs="+", type=Path)
-    for name in ("status", "checkpoint", "rebuild-cache", "operations"):
+    for name in (
+        "status",
+        "checkpoint",
+        "rebuild-cache",
+        "operations",
+        "organize-operations",
+    ):
         sub.add_parser(name)
     restore = sub.add_parser(
         "restore-checkpoint",
@@ -303,14 +309,14 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "operations":
             print(
                 json.dumps(
-                    {
-                        path.stem: json.loads(path.read_text())
-                        for path in sorted(
-                            (library.cache.root / "operations").glob("*.json")
-                        )
-                    },
+                    {path.stem: data for path, data in library.operation_records()},
                     indent=2,
                 )
+            )
+        elif args.command == "organize-operations":
+            library.organize_operations()
+            print(
+                "Operation journals organized; routine checks use pending records only."
             )
         elif args.command == "status":
             print(json.dumps(library.cache.status(), indent=2))

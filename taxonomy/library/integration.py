@@ -265,7 +265,8 @@ def resume_operation(identity: str) -> None:
     if not re.fullmatch(r"[a-f0-9]{32}", identity):
         raise ValueError("Expected an operation ID from the operations command")
     with configured_library(writable=True) as library:
-        path = library.cache.root / "operations" / f"{identity}.json"
+        library.organize_operations()
+        path = library.operations.path(identity)
         data = json.loads(path.read_text())
         if data["kind"] != "promote":
             raise ValueError("Review edits and use promote explicitly")

@@ -7,18 +7,16 @@ import json
 import os
 import shutil
 import sqlite3
-from contextlib import ExitStack, closing
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
-from .catalog import Catalog
-from .checkpoints import validate_checkpoint
 from .io import write_json
 from .launchers import Launcher, safe_path
 from .references import CapacityError, ConflictError, FileRef, verify
 from .retention import contributions
-from .service import Library, make_archive
+from .service import Library
 
 FORMAT = "taxonomy-library-retirement"
 
@@ -148,30 +146,18 @@ def plan_retirement(
             ),
         },
     }
-    # Preview validates all local receipts/associations/checkpoints, but no hashes
+    # Preview validates all local receipts/associations, but no hashes
     # of PDFs, provider requests, cache writes, or file mutations occur here.
     validate_plan(library, plan, launcher_root)
     return plan
 
 
 class RetirementChecks:
-    def __init__(
-        self, library: Library, launchers: Path, *, online: bool = False
-    ) -> None:
+    def __init__(self, library: Library, launchers: Path) -> None:
         self.library = library
         self.launchers = launchers
-        self.online = online
-        self.stack = ExitStack()
-        self.checkpoints: dict[str, tuple[dict[str, Any], Catalog]] = {}
-        self.operations_stamp: int | None = None
+        self.operations_stamp: tuple[int, ...] | None = None
         self.pending: set[int] = set()
-        self.archive = library.archive
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.stack.close()
 
     def check(self, row: dict[str, Any]) -> None:
         library = self.library
@@ -180,14 +166,17 @@ class RetirementChecks:
             raise ConflictError("Retirement requires a registered file")
         if library.catalog.file(ref.file_id) != ref:
             raise ConflictError("Catalog file changed since retirement preview")
-        directory = library.cache.root / "operations"
-        stamp = directory.stat().st_mtime_ns if directory.exists() else 0
+        directories = [library.operations.pending]
+        if not library.operations.marker.exists():
+            directories.append(library.operations.history)
+        stamp = tuple(
+            path.stat().st_mtime_ns if path.exists() else 0 for path in directories
+        )
         if stamp != self.operations_stamp:
             self.pending = {
                 data["source_file"]
-                for _, data in library.operation_records()
-                if data.get("kind") == "edit"
-                and data.get("state") != "complete"
+                for _, data in library.operation_records(edits_only=True)
+                if data.get("state") != "complete"
                 and isinstance(data.get("source_file"), int)
             }
             self.operations_stamp = stamp
@@ -198,50 +187,22 @@ class RetirementChecks:
         )
         receipt = library.catalog.backup(ref)
         if (
-            job.get("state") != "checkpoint_verified"
+            job.get("state")
+            not in ("complete", "receipts_committed", "checkpoint_verified")
+            or job.get("migration_pending")
             or not ref.version_id
             or not receipt
         ):
-            raise ConflictError("Original lacks verified backup/checkpoint receipts")
+            raise ConflictError("Original lacks verified backup receipts")
         if job.get("version_id") != ref.version_id or job.get("backup") != receipt:
             raise ConflictError("Migration receipts differ from catalog")
         if any(Path(path).exists() for path in job.get("work_copies", [])):
             raise ConflictError("Working copy prevents retirement")
-        checkpoint = job["checkpoint"]
-        sha = checkpoint["sha256"]
-        if sha not in self.checkpoints:
-            snapshot_ref = FileRef(
-                sha,
-                checkpoint["size_bytes"],
-                "application/vnd.sqlite3",
-                checkpoint["version_id"],
-                namespace="catalog",
-            )
-            path = library.cache.root / "checkpoints" / f"{sha}.sqlite3"
-            verify(path, snapshot_ref)
-            restored = Catalog.open(path)
-            self.stack.callback(restored.close)
-            validate_checkpoint(restored)
-            if (
-                restored.settings["catalog_uuid"]
-                != library.catalog.settings["catalog_uuid"]
-                or checkpoint["catalog_uuid"]
-                != library.catalog.settings["catalog_uuid"]
-            ):
-                raise ConflictError("Checkpoint belongs to another catalog")
-            if self.online:
-                if self.archive is None:
-                    self.archive = make_archive()
-                self.archive.stat(snapshot_ref)
-                library.backup().stat(checkpoint["backup"])
-            self.checkpoints[sha] = checkpoint, restored
-        saved, restored = self.checkpoints[sha]
         if (
-            saved != checkpoint
-            or restored.file(ref.file_id) != ref
-            or restored.backup(ref) != receipt
+            job.get("catalog_uuid", job.get("checkpoint", {}).get("catalog_uuid"))
+            != library.catalog.settings["catalog_uuid"]
         ):
-            raise ConflictError("Checkpoint receipts differ")
+            raise ConflictError("Job belongs to another catalog")
         for original in row["originals"]:
             owner, identity = original["owner"], original["id"]
             if job.get("originals", {}).get(original["path"]) != {
@@ -254,12 +215,11 @@ class RetirementChecks:
                 or library.catalog.primary(owner, identity) != ref
             ):
                 raise ConflictError("Owner changed since retirement preview")
-            for catalog in (library.catalog, restored):
-                if not catalog.connection.execute(
-                    "SELECT 1 FROM library_association WHERE owner_type=? AND owner_id=? AND file_id=?",
-                    (owner, identity, ref.file_id),
-                ).fetchone():
-                    raise ConflictError("Checkpoint association missing")
+            if not library.catalog.connection.execute(
+                "SELECT 1 FROM library_association WHERE owner_type=? AND owner_id=? AND file_id=?",
+                (owner, identity, ref.file_id),
+            ).fetchone():
+                raise ConflictError("Catalog association missing")
             if owner == "article":
                 state = original["owner_state"]
                 launcher = safe_path(
@@ -355,50 +315,44 @@ def validate_plan(library: Library, plan: dict[str, Any], launcher_root: Path) -
     seen_paths: set[str] = set()
     seen_hashes: set[str] = set()
     directory = library.cache.root / "retirements" / plan_id(plan)
-    with RetirementChecks(library, launcher_root) as checks:
-        for row in plan["files"]:
-            ref = FileRef(**row["reference"])
-            if ref.sha256 in seen_hashes or not row["originals"]:
+    checks = RetirementChecks(library, launcher_root)
+    for row in plan["files"]:
+        ref = FileRef(**row["reference"])
+        if ref.sha256 in seen_hashes or not row["originals"]:
+            raise ConflictError("Duplicate file or empty originals in retirement plan")
+        seen_hashes.add(ref.sha256)
+        state_path = directory / f"{ref.sha256}.json"
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        if state and state.get("state") not in ("prepared", "complete"):
+            raise ConflictError("Invalid retirement journal")
+        target = library.cache.path(ref)
+        if state.get("state") != "complete":
+            checks.check(row)
+            if row["keep"] and str(target) not in snapshot["sizes"]:
+                required += ref.size_bytes
+            if not row["keep"] and target.exists():
+                if fingerprint(target) != row.get("cached"):
+                    raise ConflictError("Cached file changed since preview")
+                required -= snapshot["sizes"][str(target)]
+        for original in row["originals"]:
+            source = Path(original["path"])
+            if (
+                str(source) in seen_paths
+                or not source.is_absolute()
+                or source.is_relative_to(library.cache.root)
+            ):
+                raise ConflictError("Unsafe or duplicate original path")
+            seen_paths.add(str(source))
+            if source.exists() or source.is_symlink():
+                if state.get("state") == "complete":
+                    raise ConflictError("Retired original reappeared; review required")
+                check_original(source, original)
+            elif not state or (
+                state.get("state") != "complete" and row["keep"] and not target.exists()
+            ):
                 raise ConflictError(
-                    "Duplicate file or empty originals in retirement plan"
+                    f"Original missing without completed retirement: {source}"
                 )
-            seen_hashes.add(ref.sha256)
-            state_path = directory / f"{ref.sha256}.json"
-            state = json.loads(state_path.read_text()) if state_path.exists() else {}
-            if state and state.get("state") not in ("prepared", "complete"):
-                raise ConflictError("Invalid retirement journal")
-            target = library.cache.path(ref)
-            if state.get("state") != "complete":
-                checks.check(row)
-                if row["keep"] and str(target) not in snapshot["sizes"]:
-                    required += ref.size_bytes
-                if not row["keep"] and target.exists():
-                    if fingerprint(target) != row.get("cached"):
-                        raise ConflictError("Cached file changed since preview")
-                    required -= snapshot["sizes"][str(target)]
-            for original in row["originals"]:
-                source = Path(original["path"])
-                if (
-                    str(source) in seen_paths
-                    or not source.is_absolute()
-                    or source.is_relative_to(library.cache.root)
-                ):
-                    raise ConflictError("Unsafe or duplicate original path")
-                seen_paths.add(str(source))
-                if source.exists() or source.is_symlink():
-                    if state.get("state") == "complete":
-                        raise ConflictError(
-                            "Retired original reappeared; review required"
-                        )
-                    check_original(source, original)
-                elif not state or (
-                    state.get("state") != "complete"
-                    and row["keep"]
-                    and not target.exists()
-                ):
-                    raise ConflictError(
-                        f"Original missing without completed retirement: {source}"
-                    )
     if required > budget:
         raise CapacityError("Existing cache plus retained files exceed the budget")
 
@@ -430,7 +384,7 @@ class CacheInventory:
 def apply_retirement(
     library: Library, plan: dict[str, Any], launcher_root: Path
 ) -> None:
-    library.report("Validating retirement plan and local checkpoint coverage")
+    library.report("Validating retirement plan and local catalog receipts")
     validate_plan(library, plan, launcher_root)
     budget = min(plan["max_bytes"], library.cache.max_bytes)
     rows = plan["files"]
@@ -446,8 +400,8 @@ def apply_retirement(
             raise ConflictError("Another migration or retirement is running") from exc
         with library.cache.locked():
             pass  # Create the local cache index only on explicit apply.
+        checks = RetirementChecks(library, launcher_root)
         with (
-            RetirementChecks(library, launcher_root, online=True) as checks,
             closing(
                 sqlite3.connect(
                     f"{(library.cache.root / 'cache.sqlite3').resolve().as_uri()}?mode=ro",

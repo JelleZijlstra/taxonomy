@@ -102,7 +102,7 @@ class CountTreeNode:
             # an opinion on whether or not it should have subdirectories. This was
             # probably not originally intentional, but seems like a reasonable idea.
             if node.tree_size_data.total_count < limit and node.children:
-                path_str = "/".join(path)
+                path_str = "/".join(path) or "."
                 print(
                     f"{path_str}: {node.tree_size_data.total_count},"
                     f" {len(node.children)} children"
@@ -120,7 +120,7 @@ class CountTreeNode:
                 effective_limit = limit * 2
             count = len(node.entries) + len(node.children)
             if count > effective_limit:
-                print(f'{"/".join(path)}: {count}')
+                print(f'{"/".join(path) or "."}: {count}')
                 oversized.append(path)
 
         self.walk(callback=callback)

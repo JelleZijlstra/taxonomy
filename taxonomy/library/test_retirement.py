@@ -132,10 +132,9 @@ def test_apply_moves_selected_without_catalog_writes_or_pdf_network(
         if row["keep"]:
             assert target.stat().st_ino == inodes[ref.sha256]
     assert before == list(library.catalog.connection.iterdump())
-    assert archive_stat.call_count == backup_stat.call_count == 1
-    assert archive_stat.call_args.args[0].namespace == "catalog"
+    assert archive_stat.call_count == backup_stat.call_count == 0
     apply_retirement(library, plan, launchers)
-    assert archive_stat.call_count == 1  # Completed retirement needs no provider calls.
+    assert archive_stat.call_count == backup_stat.call_count == 0
 
 
 @pytest.mark.parametrize("mode", ["move", "delete"])
@@ -176,7 +175,18 @@ def test_resume_after_filesystem_change_before_commit(
     )
 
 
-@pytest.mark.parametrize("change", ["source", "missing", "owner", "checkpoint", "edit"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "source",
+        "missing",
+        "owner",
+        "backup",
+        "association",
+        "migration_pending",
+        "edit",
+    ],
+)
 def test_changed_state_blocks_before_mutation(
     prepared: tuple[Library, dict[str, Any], Path], change: str
 ) -> None:
@@ -193,11 +203,19 @@ def test_changed_state_blocks_before_mutation(
         library.catalog.connection.execute(
             "UPDATE article SET name='new.pdf' WHERE id=1"
         )
-    elif change == "checkpoint":
-        next((library.cache.root / "checkpoints").glob("*.sqlite3")).write_bytes(b"bad")
+    elif change == "backup":
+        library.catalog.connection.execute(
+            "DELETE FROM library_backup WHERE file_id=?", (ref.file_id,)
+        )
+    elif change == "association":
+        library.catalog.connection.execute(
+            "DELETE FROM library_association WHERE file_id=?", (ref.file_id,)
+        )
+    elif change == "migration_pending":
+        library.journal(ref, migration_pending=True)
     else:
         write_json(
-            library.cache.root / "operations" / "edit.json",
+            library.operations.pending / "edit.json",
             {"kind": "edit", "state": "pending", "source_file": ref.file_id},
         )
     with pytest.raises((ConflictError, IntegrityError)):

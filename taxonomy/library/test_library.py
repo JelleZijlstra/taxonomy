@@ -721,6 +721,9 @@ def test_migration_resume_checkpoint_restore_and_separate_retirement(
     assert ref is not None
     assert original.read_bytes() == b"fixture PDF"
     assert retirement_eligible(library, ref, original)
+    # Historical checkpoints remain readable, but migration no longer creates them.
+    assert not list((library.cache.root / "checkpoints").glob("*.json"))
+    library.checkpoint()
     job = json.loads((library.cache.root / "jobs" / f"{ref.sha256}.json").read_text())
     restored_path = tmp_path / "restore.sqlite3"
     restore_checkpoint(

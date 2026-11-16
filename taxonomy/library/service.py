@@ -16,6 +16,7 @@ from .cache import Cache
 from .catalog import Catalog, now
 from .checkpoints import FORMAT, VERSION, validate_checkpoint, write_checkpoint
 from .io import receive, write_json
+from .operations import Operations
 from .references import (
     CapacityError,
     ConflictError,
@@ -165,6 +166,7 @@ class Library:
     ) -> None:
         self.catalog = catalog
         self.cache = cache
+        self.operations = Operations(cache)
         self.archive = archive
         self.backup_backend = backup
         self.archive_factory = archive_factory or (
@@ -190,17 +192,27 @@ class Library:
             self.backup_backend = self.backup_factory()
         return self.backup_backend
 
-    def operation_records(self) -> list[tuple[Path, dict[str, Any]]]:
+    def operation_records(
+        self, *, edits_only: bool = False
+    ) -> list[tuple[Path, dict[str, Any]]]:
         if self._migration_operations is not None:
-            return self._migration_operations
+            records = self._migration_operations
+        else:
+            records = self.operations.records()
         return [
-            (path, json.loads(path.read_text()))
-            for path in (self.cache.root / "operations").glob("*.json")
+            (path, data)
+            for path, data in records
+            if not edits_only or data.get("kind") == "edit"
         ]
+
+    def organize_operations(self) -> None:
+        if not self.operations.marker.exists():
+            self.report("Classifying existing operation journals (one time)")
+        self.operations.organize()
 
     @contextmanager
     def migration_operations(self) -> Iterator[None]:
-        # Scan historical journals once per chunk, rather than once per file.
+        self.organize_operations()
         self._migration_operations = [
             (path, data)
             for path, data in self.operation_records()
@@ -407,6 +419,7 @@ class Library:
         expected: int | None,
         reason: str,
     ) -> Path:
+        self.organize_operations()
         guard = self.operation_guard(owner, owner_id)
         if guard["expected"] != expected:
             raise ConflictError("Primary changed before operation was recorded")
@@ -439,14 +452,10 @@ class Library:
                         "Working-copy backing changed; review before promotion"
                     )
         sha, size = digest(source)
-        operation = (
-            self.cache.root
-            / "operations"
-            / (
-                f"migration-{owner}-{owner_id}-{sha}.json"
-                if self._migration_operations is not None
-                else f"{uuid.uuid4().hex}.json"
-            )
+        operation = self.operations.path(
+            f"migration-{owner}-{owner_id}-{sha}"
+            if self._migration_operations is not None
+            else uuid.uuid4().hex
         )
         if operation.exists() and all(path != operation for path, _ in records):
             records = [*records, (operation, json.loads(operation.read_text()))]
@@ -464,7 +473,7 @@ class Library:
                 if current is None or current.sha256 != sha:
                     self.check_operation(edit)
                 return pending
-        write_json(
+        self.operations.write(
             operation,
             {
                 **guard,
@@ -489,6 +498,8 @@ class Library:
         return operation
 
     def finish_operation(self, operation: Path, reference: FileRef) -> None:
+        self.organize_operations()
+        operation = self.operations.path(operation.stem)
         data = json.loads(operation.read_text())
         self.check_operation_owner(data)
         if reference.identity() != {
@@ -503,10 +514,10 @@ class Library:
                 == (data["owner"], data["owner_id"])
             ):
                 edit.update(state="complete", promoted_file_id=reference.file_id)
-                write_json(path, edit)
+                self.operations.complete(path, edit)
         # Last durable write: a retry must still finish edit bookkeeping.
         data.update(state="complete", file_id=reference.file_id)
-        write_json(operation, data)
+        self.operations.complete(operation, data)
         if self._migration_operations is not None:
             self._migration_operations = [
                 (path, value)
@@ -517,12 +528,13 @@ class Library:
     def work_copy(
         self, reference: FileRef, *, owner: str, owner_id: int, reason: str
     ) -> Path:
+        self.organize_operations()
         guard = self.operation_guard(owner, owner_id)
         identity = uuid.uuid4().hex
         target = self.cache.root / "work" / identity / ("working" + reference.extension)
-        operation = self.cache.root / "operations" / f"{identity}.json"
+        operation = self.operations.path(identity)
         backing = self.catalog.backing(owner_id) if owner == "article" else None
-        write_json(
+        self.operations.write(
             operation,
             {
                 **guard,
@@ -591,6 +603,7 @@ class Library:
             updates,
             sha256=reference.sha256,
             file_id=reference.file_id,
+            catalog_uuid=self.catalog.settings["catalog_uuid"],
             updated_at=now(),
         )
         write_json(target, old)
@@ -648,15 +661,26 @@ class Library:
         ):
             pass
 
-    def archive_pending(self, *, max_files: int, max_bytes: int) -> list[FileRef]:
-        if max_files < 1 or max_bytes < 1:
+    def finish_migration(self, references: list[FileRef]) -> None:
+        """Record local completion only after associations and ranges are committed."""
+        for reference in {ref.sha256: ref for ref in references}.values():
+            self.journal(reference, state="complete", migration_pending=False)
+
+    def archive_pending(
+        self, *, max_files: int | None = None, max_bytes: int | None = None
+    ) -> list[FileRef]:
+        if (max_files is not None and max_files < 1) or (
+            max_bytes is not None and max_bytes < 1
+        ):
             raise ValueError("Positive batch limits are required")
         selected: list[FileRef] = []
         total = 0
         for reference in self.catalog.files():
             if reference.version_id and self.catalog.backup(reference):
                 continue
-            if len(selected) >= max_files or total + reference.size_bytes > max_bytes:
+            if (max_files is not None and len(selected) >= max_files) or (
+                max_bytes is not None and total + reference.size_bytes > max_bytes
+            ):
                 if not selected:
                     raise CapacityError(
                         f"Next pending file {reference.file_id} requires {reference.size_bytes} bytes; increase --max-bytes explicitly"
@@ -670,15 +694,6 @@ class Library:
                 reference, policy=DownloadPolicy.ALLOW, use=False
             ) as path:
                 completed.append(self.archive_file(reference, path))
-        pending_checkpoint = any(
-            reference.version_id
-            and self.catalog.backup(reference)
-            and (job := self.cache.root / "jobs" / f"{reference.sha256}.json").exists()
-            and json.loads(job.read_text()).get("state") != "checkpoint_verified"
-            for reference in self.catalog.files()
-        )
-        if completed or pending_checkpoint:
-            self.checkpoint()
         return completed
 
     def record_staging_owner(
@@ -686,12 +701,16 @@ class Library:
     ) -> None:
         path = self.cache.root / "staging" / (reference.sha256 + reference.extension)
         verify(path, reference)
+        receipt = self.catalog.backup(reference)
+        archived = reference.version_id is not None and receipt is not None
         self.journal(
             reference,
             original=str(path),
             owner=owner,
             owner_id=owner_id,
-            state="staged",
+            state="receipts_committed" if archived else "staged",
+            version_id=reference.version_id,
+            backup=receipt,
         )
 
     def checkpoint(self) -> dict[str, object]:
@@ -707,8 +726,7 @@ class Library:
                 recovery = {
                     "intent": json.loads(intent.read_text()) if intent.exists() else {},
                     "operations": {
-                        p.stem: json.loads(p.read_text())
-                        for p in (self.cache.root / "operations").glob("*.json")
+                        p.stem: data for p, data in self.operation_records()
                     },
                 }
                 write_checkpoint(self.catalog, path, recovery)

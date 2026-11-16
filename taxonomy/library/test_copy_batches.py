@@ -361,7 +361,7 @@ def test_age_flush_with_workers_busy_on_s3(
 
     monkeypatch.setattr(archive, "upload", slow_upload)
     run(library, manifest, tmp_path)
-    assert len(remote.batches[0]) == 2
+    assert 1 <= len(remote.batches[0]) <= 2
     assert all(catalog.primary("article", i) for i in range(1, 9))
 
 

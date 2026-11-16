@@ -1,0 +1,326 @@
+"""Interactive intake completes archiving using only temporary files and fake providers."""
+
+import json
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from taxonomy.db.models.article import check
+from taxonomy.db.models.article.check import newcheck as real_newcheck
+
+from .cache import Cache
+from .catalog import Catalog
+from .intake import finish_intake, intake_sources
+from .launchers import Launcher, write
+from .references import ConflictError, IntegrityError, PDFReference
+from .service import Library
+from .test_library import FakeArchive, FakeBackup
+from .test_library import catalog as catalog
+
+
+@pytest.fixture
+def library(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Library:
+    library = Library(
+        catalog,
+        Cache(tmp_path / "state", min_free_bytes=0),
+        archive=FakeArchive(),
+        backup=FakeBackup(),
+    )
+    monkeypatch.setattr(
+        check,
+        "_options",
+        SimpleNamespace(
+            new_path=tmp_path,
+            downloads_path=tmp_path / "downloads",
+            launcher_path=tmp_path / "launchers",
+        ),
+    )
+    monkeypatch.setattr(check, "enabled", lambda: True)
+    monkeypatch.setattr(check, "newcheck", Mock())
+    monkeypatch.setattr(check, "burstcheck", Mock())
+    monkeypatch.setattr(check, "oversized_folders", Mock())
+    monkeypatch.setattr(
+        "taxonomy.library.service.configured_library",
+        lambda **kwargs: nullcontext(library),
+    )
+    return library
+
+
+def stage(library: Library, tmp_path: Path) -> None:
+    for identity in (1, 2):
+        library.catalog.connection.execute(
+            "INSERT OR REPLACE INTO article(id,name,path) VALUES (?,?,'papers')",
+            (identity, f"paper{identity}.pdf"),
+        )
+        path = tmp_path / f"paper{identity}.pdf"
+        path.write_bytes(f"PDF {identity}".encode())
+        ref = library.stage(path)
+        library.catalog.promote(
+            "article", identity, ref, expected=None, reason="intake"
+        )
+        library.record_staging_owner(ref, "article", identity)
+        library.journal(ref, original=str(path), owner="article", owner_id=identity)
+        write(
+            tmp_path / "launchers",
+            Path("papers") / (path.name + ".taxonomy"),
+            Launcher(library.catalog.settings["catalog_uuid"], identity),
+        )
+
+
+def test_check_new_archives_all_intake_without_checkpoints(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    def intake(**kwargs: object) -> bool:
+        if not kwargs.get("downloads_folder"):
+            stage(library, tmp_path)
+        return True
+
+    monkeypatch.setattr(check, "newcheck", intake)
+    check.check_new()
+    for ref in library.catalog.files():
+        assert ref.version_id and library.catalog.backup(ref)
+        job = json.loads(
+            (library.cache.root / "jobs" / f"{ref.sha256}.json").read_text()
+        )
+        assert job["state"] == "receipts_committed"
+        assert library.cache.path(ref).exists()
+        assert not library.cache.staging_path(ref).exists()
+    assert not (tmp_path / "paper1.pdf").exists()
+    assert not (tmp_path / "paper2.pdf").exists()
+    assert isinstance(library.archive, FakeArchive)
+    backup = library.backup()
+    assert isinstance(backup, FakeBackup)
+    assert set(library.archive.data) == {ref.sha256 for ref in library.catalog.files()}
+    assert set(backup.data) == set(library.archive.data)
+    assert not list((library.cache.root / "checkpoints").glob("*"))
+
+
+def test_check_new_retries_backup_without_new_files(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage(library, tmp_path)
+    backup = library.backup()
+    original_upload = backup.upload
+    monkeypatch.setattr(backup, "upload", Mock(side_effect=RuntimeError("offline")))
+    with pytest.raises(RuntimeError, match="offline"):
+        check.check_new()
+    assert all(
+        library.cache.staging_path(ref).exists() for ref in library.catalog.files()
+    )
+    assert (tmp_path / "paper1.pdf").exists()
+    assert (tmp_path / "paper2.pdf").exists()
+    monkeypatch.setattr(backup, "upload", original_upload)
+    check.check_new()
+    assert all(
+        ref.version_id and library.catalog.backup(ref)
+        for ref in library.catalog.files()
+    )
+    monkeypatch.setattr(backup, "upload", Mock(side_effect=AssertionError("reupload")))
+    check.check_new()
+    assert not list((library.cache.root / "checkpoints").glob("*"))
+
+
+def test_intake_cleanup_resumes_after_input_removed(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage(library, tmp_path)
+    library.archive_pending()
+    original = Path.unlink
+
+    def unlink(path: Path, **kwargs: object) -> None:
+        if path.parent.name == "staging":
+            raise OSError("interrupted cleanup")
+        original(path, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink)
+        with pytest.raises(OSError, match="interrupted cleanup"):
+            finish_intake(library, [tmp_path], tmp_path / "launchers")
+    assert sum((tmp_path / f"paper{i}.pdf").exists() for i in (1, 2)) == 1
+    assert all(
+        library.cache.staging_path(ref).exists() for ref in library.catalog.files()
+    )
+    monkeypatch.setattr(
+        library.backup(), "upload", Mock(side_effect=AssertionError("reupload"))
+    )
+    check.check_new()
+    assert not list((library.cache.root / "staging").iterdir())
+
+
+@pytest.mark.parametrize("failure", ["changed", "backup", "association", "launcher"])
+def test_cleanup_preserves_unverified_input(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    stage(library, tmp_path)
+    library.archive_pending()
+    path = tmp_path / "paper1.pdf"
+    if failure == "changed":
+        path.write_bytes(b"edited after intake")
+    elif failure == "backup":
+        monkeypatch.setattr(
+            library.backup(), "stat", Mock(side_effect=RuntimeError("offline"))
+        )
+    elif failure == "association":
+        library.catalog.connection.execute(
+            "DELETE FROM library_association WHERE owner_type='article' AND owner_id=1"
+        )
+    else:
+        (tmp_path / "launchers/papers/paper1.pdf.taxonomy").unlink()
+    if failure == "association":
+        finish_intake(library, [tmp_path], tmp_path / "launchers")
+    else:
+        with pytest.raises(
+            (IntegrityError, ConflictError, RuntimeError, FileNotFoundError)
+        ):
+            finish_intake(library, [tmp_path], tmp_path / "launchers")
+    assert path.exists()
+    assert library.cache.staging_path(library.catalog.files()[0]).exists()
+
+
+def test_unrelated_staged_originals_are_not_retired(
+    library: Library, tmp_path: Path
+) -> None:
+    stage(library, tmp_path)
+    library.archive_pending()
+    finish_intake(library, [tmp_path / "other"], tmp_path / "launchers")
+    assert (tmp_path / "paper1.pdf").exists()
+    assert all(
+        library.cache.staging_path(ref).exists() for ref in library.catalog.files()
+    )
+
+
+def test_item_file_intake_reusing_archived_bytes_needs_no_launcher_or_upload(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "volume.pdf"
+    path.write_bytes(b"volume")
+    ref = library.stage(path)
+    library.archive_file(ref, path)
+    ref = library.stage(path)
+    library.catalog.promote("item_file", 1, ref, expected=None, reason="intake")
+    library.record_staging_owner(ref, "item_file", 1)
+    library.journal(ref, original=str(path), owner="item_file", owner_id=1)
+    monkeypatch.setattr(
+        library.backup(), "upload", Mock(side_effect=AssertionError("reupload"))
+    )
+    check.check_new()
+    assert not path.exists()
+    assert not library.cache.staging_path(ref).exists()
+    assert library.cache.path(ref).read_bytes() == b"volume"
+    assert library.cache.status()["entries"][0][2] > 0  # Newly used in the LRU.
+
+
+def test_newcheck_skips_registered_input_but_not_changed_bytes(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage(library, tmp_path)
+    registered = {
+        path: ref
+        for ref, paths in intake_sources(library, [tmp_path]).items()
+        for path in paths
+    }
+    # Exercise the real newcheck; the fixture mocks it for orchestration tests.
+    (tmp_path / "paper2.pdf").write_bytes(b"a replacement")
+    add = Mock()
+    monkeypatch.setattr(check, "add_new_file", add)
+    real_newcheck(registered=registered)
+    assert [call.args[0].name for call in add.call_args_list] == ["paper2.pdf"]
+
+
+def test_metadata_only_intake_and_old_checkpoint_requests_do_not_upload(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage(library, tmp_path)
+    check.check_new()
+    # A request left by an older version must not trigger a metadata upload.
+    marker = library.cache.root / "checkpoint-needed.json"
+    marker.write_text('"old request"')
+    assert library.archive is not None
+    monkeypatch.setattr(
+        library.archive, "upload", Mock(side_effect=AssertionError("metadata upload"))
+    )
+    monkeypatch.setattr(
+        library.backup(), "upload", Mock(side_effect=AssertionError("metadata upload"))
+    )
+
+    def intake(**kwargs: object) -> None:
+        library.catalog.bind(2, PDFReference(library.catalog.files()[0], 1, 1), "range")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(check, "newcheck", intake)
+    with pytest.raises(KeyboardInterrupt):
+        check.check_new()
+    monkeypatch.setattr(check, "newcheck", Mock())
+    check.check_new()
+    assert library.catalog.backing(2) is not None
+    assert marker.read_text() == '"old request"'
+    assert not list((library.cache.root / "checkpoints").glob("*"))
+
+
+def test_cleanup_does_not_read_migration_history(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage(library, tmp_path)
+    library.archive_pending()
+    directory = library.cache.root / "operations"
+    directory.mkdir()
+    for ref in library.catalog.files():
+        (directory / f"migration-article-{ref.file_id}-{ref.sha256}.json").write_text(
+            json.dumps({"kind": "promote", "state": "complete"})
+        )
+    read_text = Path.read_text
+    library.organize_operations()  # The one-time legacy classification may read history.
+
+    def read(path: Path, *args: object, **kwargs: object) -> str:
+        assert not path.name.startswith("migration-"), "Cleanup read migration history"
+        return read_text(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", read)
+    check.check_new()
+    assert not (tmp_path / "paper1.pdf").exists()
+    assert not (tmp_path / "paper2.pdf").exists()
+    assert not list((library.cache.root / "staging").iterdir())
+
+
+def test_cleanup_still_blocks_an_edit_whose_work_copy_failed(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage(library, tmp_path)
+    library.archive_pending()
+    ref = library.catalog.primary("article", 1)
+    assert ref is not None
+    monkeypatch.setattr(library, "export", Mock(side_effect=RuntimeError("disk")))
+    with pytest.raises(RuntimeError, match="disk"):
+        library.work_copy(ref, owner="article", owner_id=1, reason="annotations")
+    with pytest.raises(ConflictError, match="not eligible"):
+        finish_intake(library, [tmp_path], tmp_path / "launchers")
+    assert (tmp_path / "paper1.pdf").exists()
+    assert library.cache.staging_path(ref).exists()
+    # Existing UUID-named edit records need no index or format migration.
+    operation, data = library.operation_records(edits_only=True)[0]
+    data["state"] = "complete"
+    operation.write_text(json.dumps(data))
+    finish_intake(library, [tmp_path], tmp_path / "launchers")
+    assert not (tmp_path / "paper1.pdf").exists()
+
+
+def test_edit_lookup_filters_in_memory_migration_records(
+    library: Library, tmp_path: Path
+) -> None:
+    directory = library.cache.root / "operations"
+    directory.mkdir(parents=True)
+    for name, kind in (("migration-article-1", "promote"), ("old-uuid", "edit")):
+        (directory / f"{name}.json").write_text(
+            json.dumps({"kind": kind, "state": "pending"})
+        )
+    with library.migration_operations():
+        records = library.operation_records(edits_only=True)
+        assert [(path.name, data["kind"]) for path, data in records] == [
+            ("old-uuid.json", "edit")
+        ]

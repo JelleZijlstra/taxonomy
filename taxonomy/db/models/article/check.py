@@ -14,10 +14,12 @@ from taxonomy.command_set import CommandSet
 from taxonomy.db import models
 from taxonomy.db.constants import ArticleKind
 from taxonomy.db.models.base import get_static_callbacks
+from taxonomy.library.references import FileRef, digest
 from taxonomy.library.service import enabled
 
 from .add_data import add_data_for_new_file
 from .article import Article, ArticleTag
+from .folder_tree import CountTreeNode
 from .name_parser import get_name_parser
 from .pdf import PDFSource
 from .set_path import determine_path, get_folder_interactively
@@ -112,18 +114,49 @@ _has_run_full_check = False
 
 @CS.register
 def check_new() -> None:
-    """Check only for new files.
+    """Intake new files and finish remote uploads and backups.
 
-    On the first run, automatically invokes full check(), which fills up caches
-    for file paths. On later calls, run full check() to update file paths.
+    In legacy mode the first run invokes full check() to fill the path caches.
+    In managed mode also retry previously interrupted archiving, even with no
+    new files. Failed uploads retain local bytes for the next check_new().
 
     """
     if not _has_run_full_check and not enabled():
         check()
         return
+    if not enabled():
+        _check_new_files()
+        return
+    from taxonomy.library.intake import finish_intake, intake_sources
+    from taxonomy.library.service import configured_library
+
+    with configured_library(writable=True) as library:
+        library.progress = lambda message: print(message, flush=True)
+        library.organize_operations()
+        roots = [_options.new_path, _options.downloads_path]
+        registered = {
+            path: ref
+            for ref, paths in intake_sources(library, roots).items()
+            for path in paths
+        }
+        _check_new_files(registered)
+        print("Archiving pending library files to S3 and Dropbox...", flush=True)
+        try:
+            library.archive_pending()
+            finish_intake(library, roots, _options.launcher_path)
+        except Exception:
+            print(
+                "Library intake did not finish. Unfinished files are retained; "
+                "check_new() will retry pending uploads and cleanup on its next run."
+            )
+            raise
+        print("Library uploads and backups are complete.")
+
+
+def _check_new_files(registered: dict[Path, FileRef] | None = None) -> None:
     try:
-        newcheck()
-        newcheck(downloads_folder=True)
+        newcheck(registered=registered)
+        newcheck(downloads_folder=True, registered=registered)
         burstcheck()
         oversized_folders()
     except uitools.EndOfInput as e:
@@ -144,14 +177,34 @@ def check(*, dry_run: bool = False) -> None:
 
     if enabled():
         from taxonomy.library.audit import audit
+        from taxonomy.library.launchers import folder_moves
 
         with configured_library() as library:
-            for finding in audit(
-                library.catalog,
-                config.get_options().launcher_path,
-                local_roots=[_options.library_path, _options.item_file_path],
-            ):
+            findings = list(
+                audit(
+                    library.catalog,
+                    config.get_options().launcher_path,
+                    local_roots=[_options.library_path, _options.item_file_path],
+                )
+            )
+            for finding in findings:
                 print(f"{finding.kind}: {finding.subject}: {finding.detail}")
+            if not dry_run:
+                for identity, name, old_path, new_path in folder_moves(
+                    library.catalog, config.get_options().launcher_path, findings
+                ):
+                    article = Article.get(id=identity)
+                    article.load()
+                    if (article.name, article.path) != (name, old_path):
+                        print(
+                            f"Article {identity} changed during check; leaving folder unchanged"
+                        )
+                        continue
+                    article.path = new_path
+                    print(
+                        f"Updated Article {identity} folder: {old_path!r} -> {new_path!r}"
+                    )
+        oversized_folders()
         return
     # always get new ls list, since changes may have occurred since previous check()
     lslist = build_lslist()
@@ -320,7 +373,12 @@ def burstcheck(*, dry_run: bool = False) -> bool:
     return True
 
 
-def newcheck(*, dry_run: bool = False, downloads_folder: bool = False) -> bool:
+def newcheck(
+    *,
+    dry_run: bool = False,
+    downloads_folder: bool = False,
+    registered: dict[Path, FileRef] | None = None,
+) -> bool:
     # look for new files
     print("checking for newly added articles... ", end="")
     if downloads_folder:
@@ -328,6 +386,15 @@ def newcheck(*, dry_run: bool = False, downloads_folder: bool = False) -> bool:
     else:
         newlist = build_newlist()
     for file in newlist.values():
+        path = file.base_path / file.name
+        ref = (registered or {}).get(path.resolve())
+        if (
+            ref is not None
+            and not path.is_symlink()
+            and digest(path) == (ref.sha256, ref.size_bytes)
+        ):
+            print(f"Already registered; pending intake cleanup: {file.name}")
+            continue
         if dry_run:
             print(file.name)
         else:
@@ -682,10 +749,27 @@ def burst(
 def oversized_folders(
     limit: int = FOLDER_SIZE_LIMIT, *, should_open: bool = False
 ) -> None:
-    oversized = Article.get_foldertree().count_tree.print_if_too_big(limit=limit)
+    """Count current launchers, including root entries and un-reconciled moves."""
+    managed = enabled()
+    root = _options.launcher_path if managed else _options.library_path
+    if managed:
+        tree = CountTreeNode()
+        for dirpath, directories, filenames in os.walk(root):
+            directory = Path(dirpath)
+            directories[:] = [
+                name for name in directories if not (directory / name).is_symlink()
+            ]
+            node = tree.get_tree(directory.relative_to(root).parts)
+            node.entries.update(
+                name for name in filenames if name.endswith(".taxonomy")
+            )
+            for name in directories:
+                node.get_tree((name,))
+    else:
+        tree = Article.get_foldertree().count_tree
+    oversized = tree.print_if_too_big(limit=limit)
     if should_open:
         for path in oversized:
-            root = _options.launcher_path if enabled() else _options.library_path
             full_path = root / "/".join(path)
             subprocess.check_call(["open", full_path])
 

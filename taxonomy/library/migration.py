@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 from .catalog import Catalog
-from .checkpoints import validate_checkpoint
 from .launchers import Launcher, safe_path, write
 from .references import ConflictError, FileRef, digest, verify
 from .service import Library, make_archive, make_backup
@@ -196,7 +195,7 @@ def apply_manifest(
     workers: int = 1,
     dropbox_batch_size: int = 1,
 ) -> None:
-    """One invocation, bounded checkpoints; rerun the same manifest to resume."""
+    """One invocation, bounded chunks; rerun the same manifest to resume."""
     if not library.catalog.writable:
         raise PermissionError("Explicit writable catalog required")
     if max_files < 1 or max_bytes < 1:
@@ -243,7 +242,7 @@ def apply_manifest(
             if not migration_complete(library, row, ref, launcher_root)
         ]
         library.report(
-            f"Full migration: {len(plans) - len(pending)} already checkpointed; {len(pending)} remaining"
+            f"Full migration: {len(plans) - len(pending)} already completed; {len(pending)} remaining"
         )
         chunk: list[dict[str, Any]] = []
         size = 0
@@ -299,9 +298,12 @@ def migration_complete(
         return False
     job = json.loads(path.read_text())
     return (
-        job.get("state") == "checkpoint_verified"
-        and job.get("checkpoint", {}).get("catalog_uuid")
+        job.get("state") in ("complete", "checkpoint_verified")
+        and not job.get("migration_pending")
+        and job.get("catalog_uuid", job.get("checkpoint", {}).get("catalog_uuid"))
         == library.catalog.settings["catalog_uuid"]
+        and job.get("version_id") == current.version_id
+        and job.get("backup") == library.catalog.backup(current)
         and job.get("originals", {}).get(row["source"])
         == {"owner": row["owner"], "owner_id": row["id"]}
     )
@@ -331,7 +333,7 @@ def _apply_manifest(
         if not (upload and migration_complete(library, plan[0], plan[1], launcher_root))
     ]
     if not plans:
-        library.report("All files already checkpointed; nothing to migrate")
+        library.report("All files already completed; nothing to migrate")
         return
     library.cache.register_sources([(ref, source) for _, ref, source, _ in plans])
     total_bytes = sum(ref.size_bytes for _, ref, _, _ in plans)
@@ -340,6 +342,7 @@ def _apply_manifest(
     started = time.monotonic()
     prepared_count = 0
     completed_count = 0
+    completed_refs: list[FileRef] = []
 
     def prepare(
         row: dict[str, Any], reference: FileRef, source: Path, existing: FileRef | None
@@ -364,6 +367,8 @@ def _apply_manifest(
             reason="Reviewed library migration",
         )
         reference = library.catalog.register(reference)
+        if upload:
+            library.journal(reference, migration_pending=True)
         return operation, reference
 
     def finish(
@@ -401,6 +406,7 @@ def _apply_manifest(
             reference, owner=row["owner"], owner_id=row["id"], original=str(source)
         )
         library.finish_operation(operation, reference)
+        completed_refs.append(reference)
         completed_count += 1
         completed_bytes += reference.size_bytes
         if (
@@ -467,7 +473,7 @@ def _apply_manifest(
     else:
         freeze_ranges(library)
     if upload:
-        library.checkpoint()
+        library.finish_migration(completed_refs)
     library.report(f"Migration complete: {len(plans)} files")
 
 
@@ -480,22 +486,27 @@ def retirement_eligible(library: Library, reference: FileRef, original: Path) ->
     if not journal.exists():
         return False
     data = json.loads(journal.read_text())
-    if data.get("state") != "checkpoint_verified" or str(original) not in data.get(
-        "originals", {}
+    if (
+        data.get("state")
+        not in ("complete", "receipts_committed", "checkpoint_verified")
+        or data.get("migration_pending")
+        or data.get("version_id") != reference.version_id
+        or data.get("backup") != library.catalog.backup(reference)
+        or str(original) not in data.get("originals", {})
     ):
         return False
     if any(Path(path).exists() for path in data.get("work_copies", [])):
         return False
-    for operation in (library.cache.root / "operations").glob("*.json"):
-        edit = json.loads(operation.read_text())
+    for _, edit in library.operation_records(edits_only=True):
         if (
-            edit.get("kind") == "edit"
-            and edit.get("state") != "complete"
+            edit.get("state") != "complete"
             and edit.get("source_file") == reference.file_id
         ):
             return False
-    checkpoint = data.get("checkpoint", {})
-    return checkpoint.get("catalog_uuid") == library.catalog.settings["catalog_uuid"]
+    return (
+        data.get("catalog_uuid", data.get("checkpoint", {}).get("catalog_uuid"))
+        == library.catalog.settings["catalog_uuid"]
+    )
 
 
 def retire_original(
@@ -536,47 +547,18 @@ def retire_original(
     backup = library.backup_backend or make_backup()
     archive.stat(reference)
     backup.stat(receipt)
-    checkpoint = journal["checkpoint"]
-    snapshot_ref = FileRef(
-        checkpoint["sha256"],
-        checkpoint["size_bytes"],
-        "application/vnd.sqlite3",
-        checkpoint["version_id"],
-        namespace="catalog",
-    )
-    archive.stat(snapshot_ref)
-    backup.stat(checkpoint["backup"])
-    snapshot = library.cache.root / "checkpoints" / f"{snapshot_ref.sha256}.sqlite3"
-    verify(snapshot, snapshot_ref)
-    restored = Catalog.open(snapshot)
-    try:
-        validate_checkpoint(restored)
-        if (
-            restored.settings["catalog_uuid"]
-            != library.catalog.settings["catalog_uuid"]
-        ):
-            raise ConflictError("Checkpoint belongs to another catalog")
-        for catalog in (library.catalog, restored):
-            if (
-                catalog.file(reference.file_id) != reference
-                or catalog.backup(reference) != receipt
-            ):
-                raise ConflictError("Incomplete checkpoint file receipts")
-            association = catalog.connection.execute(
-                "SELECT 1 FROM library_association WHERE owner_type=? AND owner_id=? AND file_id=?",
-                (owner_type, owner_id, reference.file_id),
-            ).fetchone()
-            if not association:
-                raise ConflictError(
-                    "File association is missing from catalog/checkpoint"
-                )
-    finally:
-        restored.close()
-    # Copy/admit first. Capacity failure leaves the original intact, on capacity failure.
+    if library.catalog.file(reference.file_id) != reference:
+        raise ConflictError("Catalog file receipts changed")
+    if not library.catalog.connection.execute(
+        "SELECT 1 FROM library_association WHERE owner_type=? AND owner_id=? AND file_id=?",
+        (owner_type, owner_id, reference.file_id),
+    ).fetchone():
+        raise ConflictError("File association is missing from the catalog")
+    # Copy/admit first. Capacity failure leaves the original intact.
     with library.cache.acquire(
         reference,
         lambda target: shutil.copyfile(original, target),
-        use=False,
+        use=True,
         cache_only=True,
         evictable=True,
     ):

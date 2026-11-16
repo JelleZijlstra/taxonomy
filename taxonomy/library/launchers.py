@@ -3,14 +3,19 @@ import os
 import tempfile
 import unicodedata
 import uuid
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from taxonomy import config
 
 from .references import ConflictError
 from .service import configured_library
+
+if TYPE_CHECKING:
+    from .audit import Finding
+    from .catalog import Catalog
 
 MAX_SIZE = 16_384
 
@@ -151,3 +156,46 @@ def open_launcher(path: Path) -> None:
     if article.kind is ArticleKind.removed:
         raise ValueError("Article has been removed; archived history is retained")
     article.openf()
+
+
+def folder_moves(
+    catalog: Catalog, root: Path, findings: Iterable[Finding]
+) -> Iterator[tuple[int, str, str | None, str | None]]:
+    """Propose folder-only changes for unique, unchanged Article launchers."""
+    from taxonomy.db.constants import ArticleKind
+
+    findings = list(findings)
+    catalog_uuid = catalog.settings["catalog_uuid"]
+    duplicates = {
+        Launcher.read(Path(finding.subject), catalog_uuid).article_id
+        for finding in findings
+        if finding.kind == "duplicate_launcher"
+    }
+    for finding in findings:
+        if finding.kind != "moved_launcher":
+            continue
+        path = Path(finding.subject)
+        relative = path.relative_to(root)
+        safe_path(root, relative)
+        identity = Launcher.read(path, catalog_uuid).article_id
+        if identity in duplicates:
+            continue
+        row = catalog.connection.execute(
+            "SELECT name,path,kind FROM article WHERE id=?", (identity,)
+        ).fetchone()
+        if row is None or row[2] in (
+            ArticleKind.removed.value,
+            ArticleKind.redirect.value,
+        ):
+            continue
+        name, old_path, kind = row
+        if path.name != name + ".taxonomy":
+            continue  # Renaming a launcher is not a bibliographic rename.
+        folder = relative.parent.as_posix()
+        new_path = (
+            folder
+            if folder != "."
+            else ("" if ArticleKind(kind).is_electronic() else None)
+        )
+        if new_path != old_path:
+            yield identity, name, old_path, new_path

@@ -58,7 +58,7 @@ def audit(
     seen: dict[int, Path] = {}
     settings = catalog.settings
     for path in sorted(launchers.rglob("*")):
-        if path.is_dir():
+        if path.is_dir() or path.name == ".DS_Store":
             continue
         if path.suffix != ".taxonomy":
             yield Finding(

@@ -86,7 +86,9 @@ def test_overlapping_transfers_out_of_order_and_single_writer(
     def finished_operation(path: Path, ref: FileRef) -> None:
         assert threading.get_ident() == coordinator
         finish(path, ref)
-        owner_id = json.loads(path.read_text())["owner_id"]
+        owner_id = json.loads(library.operations.path(path.stem).read_text())[
+            "owner_id"
+        ]
         finished.append(owner_id)
         if owner_id == 2:
             second_committed.set()
@@ -103,13 +105,13 @@ def test_overlapping_transfers_out_of_order_and_single_writer(
             backup_lock.release()
 
     monkeypatch.setattr(backup, "upload", serial_backup)
-    checkpoint = library.checkpoint
+    finish_migration = library.finish_migration
 
-    def checked_checkpoint() -> dict[str, Any]:
+    def checked_finish(references: list[FileRef]) -> None:
         assert sorted(finished) == [1, 2, 3]
-        return checkpoint()
+        return finish_migration(references)
 
-    monkeypatch.setattr(library, "checkpoint", checked_checkpoint)
+    monkeypatch.setattr(library, "finish_migration", checked_finish)
     run(library, manifest, tmp_path)
     assert finished.index(2) < finished.index(1)
     assert set(sql_threads) == {coordinator}
@@ -165,7 +167,7 @@ def test_duplicate_content_transfers_once_for_all_owners(
     assert refs[0] is not None and refs[0] == refs[1] == refs[2]
     job = json.loads((library.cache.root / "jobs" / f"{payload}.json").read_text())
     assert len(job["originals"]) == 3
-    assert job["state"] == "checkpoint_verified"
+    assert job["state"] == "complete"
 
 
 def test_failure_drains_inflight_receipts_and_bounds_scheduling(
@@ -207,7 +209,7 @@ def test_failure_drains_inflight_receipts_and_bounds_scheduling(
 
 
 @pytest.mark.parametrize(
-    "stage", ["record_archive", "record_backup", "finish_operation", "checkpoint"]
+    "stage", ["record_archive", "record_backup", "finish_operation", "finish_migration"]
 )
 def test_parallel_interruption_and_resume(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str

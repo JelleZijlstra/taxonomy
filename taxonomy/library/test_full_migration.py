@@ -91,7 +91,7 @@ def test_full_resume_skips_completed_files_and_s3_stage(
     first = manifest["files"][0]["sha256"]
     assert (
         json.loads((library.cache.root / "jobs" / f"{first}.json").read_text())["state"]
-        == "checkpoint_verified"
+        == "complete"
     )
     assert catalog.primary("article", 2) is None
     monkeypatch.setattr(backup, "upload", original_backup)
@@ -110,7 +110,7 @@ def test_full_resume_skips_completed_files_and_s3_stage(
     assert all(Path(row["source"]).exists() for row in manifest["files"])
 
 
-@pytest.mark.parametrize("failure", ["finish_operation", "checkpoint"])
+@pytest.mark.parametrize("failure", ["finish_operation", "finish_migration"])
 def test_resume_after_association_does_not_duplicate_operations(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -176,7 +176,36 @@ def test_full_guards_changed_sources_and_concurrent_run(
     assert catalog.files() == []
 
 
-def test_clients_reused_for_files_and_checkpoint(
+def test_historical_completion_resumes_without_checkpoint_file(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = manifest_for(catalog, tmp_path, 1)
+    archive, backup = FakeArchive(), FakeBackup()
+    library = Library(
+        catalog,
+        Cache(tmp_path / "state", min_free_bytes=0),
+        archive=archive,
+        backup=backup,
+    )
+    run(library, manifest, tmp_path)
+    path = library.cache.root / "jobs" / f"{manifest['files'][0]['sha256']}.json"
+    job = json.loads(path.read_text())
+    job.pop("catalog_uuid")
+    job["state"] = "checkpoint_verified"
+    job["checkpoint"] = {"catalog_uuid": catalog.settings["catalog_uuid"]}
+    path.write_text(json.dumps(job))
+    monkeypatch.setattr(archive, "upload", Mock(side_effect=AssertionError("upload")))
+    monkeypatch.setattr(backup, "upload", Mock(side_effect=AssertionError("upload")))
+    run(library, manifest, tmp_path)
+    from .migration import retirement_eligible
+
+    ref = catalog.primary("article", 1)
+    assert ref is not None
+    assert retirement_eligible(library, ref, Path(manifest["files"][0]["source"]))
+    assert not (library.cache.root / "checkpoints").exists()
+
+
+def test_clients_reused_for_files(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from . import service

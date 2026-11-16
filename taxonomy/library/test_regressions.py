@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import replace
@@ -35,7 +36,7 @@ from .test_library import FakeArchive, FakeBackup, make_manifest, reference
 from .test_library import catalog as catalog
 
 
-def test_migration_reports_progress_through_checkpoint(
+def test_migration_reports_progress_without_checkpoint(
     catalog: Catalog, tmp_path: Path
 ) -> None:
     from .migration import apply_manifest
@@ -77,13 +78,14 @@ def test_migration_reports_progress_through_checkpoint(
     assert sum(message.startswith("Dropbox verified:") for message in messages) == 11
     assert any(message.startswith("Completed 10/11 files;") for message in messages)
     assert any(message.startswith("Completed 11/11 files;") for message in messages)
-    assert messages.index("Binding dependent Article page ranges") < messages.index(
-        "Preparing library-metadata checkpoint"
-    )
     assert messages[-2:] == [
-        "Checkpoint verified on S3 and Dropbox",
+        "Binding dependent Article page ranges",
         "Migration complete: 11 files",
     ]
+    assert not any(
+        "Checkpoint" in message or "checkpoint" in message for message in messages
+    )
+    assert not list((library.cache.root / "checkpoints").glob("*"))
 
 
 def test_migration_progress_identifies_failed_provider(
@@ -120,7 +122,7 @@ def test_cli_progress_flushes_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
     from . import cli
 
     stderr = Mock()
-    monkeypatch.setattr(cli, "stderr", stderr)
+    monkeypatch.setattr(sys, "stderr", stderr)
     cli.report_progress("Uploading")
     assert "Uploading" in "".join(call.args[0] for call in stderr.write.call_args_list)
     stderr.flush.assert_called_once_with()
@@ -299,7 +301,7 @@ def test_promotion_intent_survives_failure_and_index_loss(
         patch.setattr(catalog, "promote", Mock(side_effect=RuntimeError("interrupted")))
         with pytest.raises(RuntimeError):
             integration.promote(owner, source, reason="better scan")
-    operation = next((library.cache.root / "operations").glob("*.json"))
+    operation = next(library.operations.pending.glob("*.json"))
     intent = json.loads(operation.read_text())
     assert (
         intent["owner"],
@@ -313,7 +315,10 @@ def test_promotion_intent_survives_failure_and_index_loss(
     integration.resume_operation(operation.stem)
     primary = catalog.primary("article", 1)
     assert primary is not None and primary.sha256 == hashlib.sha256(b"new").hexdigest()
-    assert json.loads(operation.read_text())["state"] == "complete"
+    assert (
+        json.loads(library.operations.path(operation.stem).read_text())["state"]
+        == "complete"
+    )
     integration.resume_operation(operation.stem)  # idempotent
 
 
@@ -329,9 +334,7 @@ def test_work_copy_records_intent_before_copy_and_rejects_stale_target(
         patch.setattr(library, "export", Mock(side_effect=RuntimeError("disk")))
         with pytest.raises(RuntimeError):
             library.work_copy(ref, owner="article", owner_id=1, reason="annotate")
-    operation = json.loads(
-        next((library.cache.root / "operations").glob("*.json")).read_text()
-    )
+    operation = json.loads(next(library.operations.pending.glob("*.json")).read_text())
     assert (operation["source_file"], operation["expected"], operation["reason"]) == (
         ref.file_id,
         ref.file_id,
@@ -346,7 +349,7 @@ def test_work_copy_records_intent_before_copy_and_rejects_stale_target(
     assert copy.read_bytes() == b"annotated"
 
 
-def test_archive_retry_completes_checkpoint_without_reupload(
+def test_archive_retry_does_not_upload_metadata_or_repeat_payloads(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     archive, backup = FakeArchive(), FakeBackup()
@@ -361,22 +364,13 @@ def test_archive_retry_completes_checkpoint_without_reupload(
     ref = library.stage(source)
     catalog.promote("article", 1, ref, expected=None, reason="intake")
     library.record_staging_owner(ref, "article", 1)
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            library, "checkpoint", Mock(side_effect=RuntimeError("interrupted"))
-        )
-        with pytest.raises(RuntimeError):
-            library.archive_pending(max_files=1, max_bytes=10)
+    library.archive_pending()
+    assert len(archive.data) == len(backup.data) == 1
     monkeypatch.setattr(
         library, "archive_file", Mock(side_effect=AssertionError("reupload"))
     )
-    assert library.archive_pending(max_files=1, max_bytes=10) == []
-    job = json.loads((library.cache.root / "jobs" / f"{ref.sha256}.json").read_text())
-    assert job["state"] == "checkpoint_verified"
-    with sqlite3.connect(
-        library.cache.root / "checkpoints" / f"{job['checkpoint']['sha256']}.sqlite3"
-    ) as snapshot:
-        assert snapshot.execute("SELECT value FROM library_recovery").fetchone()
+    assert library.archive_pending() == []
+    assert not list((library.cache.root / "checkpoints").glob("*"))
 
 
 def test_checkpoint_does_not_cover_later_rows(
@@ -468,7 +462,7 @@ def test_streaming_backup_verification_never_materializes(tmp_path: Path) -> Non
     response.close.assert_called_once()
 
 
-def test_archive_batch_and_checkpoint_do_not_download_payloads(
+def test_archive_batch_does_not_download_payloads_or_upload_metadata(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     archive, backup = FakeArchive(), FakeBackup()
@@ -490,10 +484,10 @@ def test_archive_batch_and_checkpoint_do_not_download_payloads(
     catalog.promote("article", 1, ref, expected=None, reason="intake")
     library.record_staging_owner(ref, "article", 1)
     assert len(library.archive_pending(max_files=1, max_bytes=3)) == 1
-    assert len(archive.data) == len(backup.data) == 2  # PDF and metadata checkpoint
+    assert len(archive.data) == len(backup.data) == 1  # PDF only
     assert catalog.backup(ref) is not None
     job = json.loads((library.cache.root / "jobs" / f"{ref.sha256}.json").read_text())
-    assert job["state"] == "checkpoint_verified"
+    assert job["state"] == "receipts_committed"
     downloads.assert_not_called()
 
 
@@ -817,7 +811,7 @@ def test_replay_finishes_interrupted_edit_bookkeeping(
     *,
     already_complete: bool,
 ) -> None:
-    from . import service
+    from . import operations
 
     library = bridge(monkeypatch, catalog, tmp_path)
     source = tmp_path / "original.pdf"
@@ -827,7 +821,7 @@ def test_replay_finishes_interrupted_edit_bookkeeping(
     working = library.work_copy(
         original, owner="article", owner_id=1, reason="annotate"
     )
-    edit = next((library.cache.root / "operations").glob("*.json"))
+    edit = next(library.operations.pending.glob("*.json"))
     working.write_bytes(b"annotated")
     operation = library.begin_operation(
         working,
@@ -845,7 +839,7 @@ def test_replay_finishes_interrupted_edit_bookkeeping(
         write_json(path, data)
 
     with monkeypatch.context() as patch:
-        patch.setattr(service, "write_json", interrupt_edit)
+        patch.setattr(operations, "write_json", interrupt_edit)
         with pytest.raises(OSError, match="interrupted"):
             library.finish_operation(operation, new)
     assert json.loads(operation.read_text())["state"] == "pending"
@@ -857,9 +851,18 @@ def test_replay_finishes_interrupted_edit_bookkeeping(
         write_json(operation, data)
     integration.resume_operation(operation.stem)
     integration.resume_operation(operation.stem)
-    assert json.loads(edit.read_text())["promoted_file_id"] == new.file_id
-    assert json.loads(edit.read_text())["state"] == "complete"
-    assert json.loads(operation.read_text())["state"] == "complete"
+    assert (
+        json.loads(library.operations.path(edit.stem).read_text())["promoted_file_id"]
+        == new.file_id
+    )
+    assert (
+        json.loads(library.operations.path(edit.stem).read_text())["state"]
+        == "complete"
+    )
+    assert (
+        json.loads(library.operations.path(operation.stem).read_text())["state"]
+        == "complete"
+    )
     assert catalog.primary("article", 1) == new
 
 
@@ -944,7 +947,7 @@ def test_migration_rechecks_owner_after_transfer(
             library, make_manifest(source), tmp_path / "launchers", upload=True
         )
     assert catalog.primary("article", 1) is None
-    operation = next((library.cache.root / "operations").glob("*.json"))
+    operation = next(library.operations.pending.glob("*.json"))
     assert json.loads(operation.read_text())["state"] == "pending"
 
 
