@@ -1941,6 +1941,28 @@ def build_plans(
 ) -> AnyRecommendationPlans:
     # Validate every family before any executor is allowed to write.
     try:
+        relocations = [
+            row
+            for row in recommendations.generic_rows
+            if row.action == generic_recommendations.RELOCATE_ARTICLE
+        ]
+        relocated_ids = {row.object.object_id for row in relocations}
+        relocated_names = {
+            name
+            for row in relocations
+            for name in (row.object.label, (row.values or {})["name"])
+        }
+        if any(
+            row.name in relocated_names
+            or any(old.article_id in relocated_ids for old in row.supersedes)
+            for row in recommendations.article_rows
+        ) or any(
+            row.article is not None and row.article.article_id in relocated_ids
+            for row in recommendations.staged_file_rows
+        ):
+            raise RecommendationError(
+                "Article relocation conflicts with Article creation, supersession or file replacement"
+            )
         builder = virtual_proposals.ProposalBuilder()
         new_citation_groups: dict[str, CitationGroup] = {}
         references: dict[str, BaseModel] = dict(initial_references or {})

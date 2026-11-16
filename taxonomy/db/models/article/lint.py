@@ -63,8 +63,8 @@ from taxonomy.db.models.person.name_matching import (
     external_identity_matches_person,
     format_external_identity,
 )
-from taxonomy.library.integration import local_path
-from taxonomy.library.references import NotAvailableOffline
+from taxonomy.library.integration import source as library_source
+from taxonomy.library.references import NotAvailableOffline, PDFReference
 
 from . import date_bounds, folder_validator, jstor_db
 from .article import Article, ArticleComment, ArticleTag, PresenceStatus
@@ -1137,8 +1137,22 @@ def check_item_file_pdf(art: Article, cfg: LintConfig) -> Iterable[str]:
                 assert source is not None
                 source.validate()
             else:
-                with local_path(tag.item_file, use=False) as path:
-                    PDFSource(path, tag.start_page, tag.end_page, extra).validate()
+                item_source = tag.item_file.get_pdf_source()
+                source = (
+                    library_source(
+                        PDFReference(
+                            item_source.reference.file,
+                            tag.start_page,
+                            tag.end_page,
+                            extra,
+                        )
+                    )
+                    if item_source.reference is not None
+                    else PDFSource(
+                        item_source.path, tag.start_page, tag.end_page, extra
+                    )
+                )
+                source.validate()
         except NotAvailableOffline:
             yield "ItemFile content unavailable offline; metadata backing is retained"
         except (OSError, ValueError, RuntimeError) as exc:

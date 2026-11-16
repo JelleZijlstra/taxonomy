@@ -158,6 +158,7 @@ def get_pdf_text_index(
     except OSError, ValueError:
         pass
     with source.local(use=False) as local, pymupdf.open(local.path) as doc:
+        local.validate()
         if not doc.is_pdf or doc.needs_pass:
             raise ValueError(f"Not a readable PDF: {path}")
         if progress is not None:

@@ -4,6 +4,53 @@ Read this file when generating Article recommendations or referencing an Article
 authors from other rows. General Article semantics remain in
 [docs/article.md](../../../../docs/article.md).
 
+## Guarded library placement recommendations
+
+Use the schema-version 2 `relocate_article` action in `scripts/apply_recommendations.py`
+to rename an existing Article, change its folder, or do both together. A combined action
+avoids intermediate placements. For example:
+
+```json
+{
+  "schema_version": 2,
+  "action": "relocate_article",
+  "confidence": "high",
+  "reason": "The reviewed paper concerns France.",
+  "evidence": [{ "kind": "source", "text": "The paper's title specifies France." }],
+  "object": { "model": "Article", "id": 123, "label": "Mammalia Europe.pdf" },
+  "match": {
+    "name": "Mammalia Europe.pdf",
+    "path": "Mammalia/Inter-group/Europe",
+    "kind": "electronic"
+  },
+  "values": {
+    "name": "Mammalia France.pdf",
+    "path": "Mammalia/Inter-group/Europe/France"
+  }
+}
+```
+
+Both `match` and `values` require the name and path, even when only one changes. Paths
+may be null for unfiled Articles; otherwise they must be relative folder paths. The kind
+guard is an `ArticleKind` member name. The action rejects stale state, unsafe paths,
+invalid new filenames, changes to file extensions, conflicting names, and interacting
+mutations of the same Article. Rename chains and swaps are rejected because old names
+remain reserved for redirects. Separate manual-review rows are allowed.
+
+Application updates the launcher using its stable Article ID, creates destination
+directories as necessary, and preserves the old Article name as a redirect. It does not
+move or replace immutable document content. Launcher ownership conflicts fail without
+overwriting another Article's launcher. On launcher failure, the original metadata is
+restored; a retry reconciles any same-ID launcher left by an interruption. Retries also
+repair a missing old-name redirect after metadata has reached its final state. Review
+and dry-run do not read or write library launchers. Snapshot simulation uses private
+database and launcher paths.
+
+Use `--review --review-manual --simulate-apply --dry-run` to validate a complete
+manifest before separately choosing to apply it. Prefer this action over generic
+`set_field` changes to Article names or paths, which do not maintain launchers or
+old-name redirects.
+
 ## Creation
 
 `create_article` (schema version 1) creates an Article, optionally creates its ordinary

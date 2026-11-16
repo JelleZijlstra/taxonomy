@@ -38,6 +38,40 @@ def test_find_term_prefers_longest_match() -> None:
     )
 
 
+def test_complete_geographic_phrases() -> None:
+    for place in ("Seine-et-Marne", "Netherlands Antilles", "Norfolk Island"):
+        check(
+            f"Tetrapoda {place}-review.pdf",
+            base_name={
+                "normal": {
+                    "names": ["Tetrapoda"],
+                    "geography": [(("", place), "")],
+                    "topic": ["review"],
+                }
+            },
+        )
+
+
+def test_hyphenated_place_keeps_installment_warning() -> None:
+    parser = NameParser(
+        "Tetrapoda Seine-et-Marne 1 (Sinety 1854).pdf",
+        Path(__file__).parent / "parserdata",
+    )
+    assert len(parser.get_errors()) == 1
+    assert "Bare number '1'" in parser.get_errors()[0]
+    check(
+        "Tetrapoda Seine-et-Marne (Sinety 1854) (1).pdf",
+        authorship=("Sinety", "1854"),
+        modifier="1",
+        base_name={
+            "normal": {
+                "names": ["Tetrapoda"],
+                "geography": [(("", "Seine-et-Marne"), "")],
+            }
+        },
+    )
+
+
 def test_full_issue() -> None:
     check("Lemur News 12.pdf", base_name={"fullissue": ["Lemur News", "12"]})
     check("Lemur News 12(3).pdf", base_name={"fullissue": ["Lemur News", "12(3)"]})

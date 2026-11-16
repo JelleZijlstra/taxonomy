@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> None:
         validate_options(options)
         if not args.apply:
             print(
-                "Would create library metadata tables and add nullable primary_file_id columns; no data backfill"
+                "Would create library metadata tables and add nullable primary_file_id and pdf_facts columns; no data backfill"
             )
             return
         if os.environ.get("CLIRM_READONLY", "0") != "0":

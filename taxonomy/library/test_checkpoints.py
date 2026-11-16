@@ -310,3 +310,32 @@ def test_metadata_export_uses_one_read_snapshot(
     finally:
         reader.close()
         writer.close()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pdf_facts_checkpoint_and_recovery_compatibility(
+    catalog: Catalog, tmp_path: Path, *, legacy: bool
+) -> None:
+    ref = populated(catalog)
+    facts = json.dumps(
+        {"version": 1, "readable": True, "page_count": 2, "first_page_link": None}
+    )
+    catalog.save_pdf_facts(ref.sha256, facts)
+    if legacy:
+        catalog.connection.execute("ALTER TABLE library_file DROP COLUMN pdf_facts")
+    base = tmp_path / "base.sqlite3"
+    catalog.snapshot(base)
+    checkpoint = tmp_path / "checkpoint.sqlite3"
+    write_checkpoint(catalog, checkpoint, {})
+    # Also exercise recovery from a checkpoint created before this extension.
+    if legacy:
+        with sqlite3.connect(checkpoint) as db:
+            db.execute("ALTER TABLE library_file DROP COLUMN pdf_facts")
+    recovered = tmp_path / "recovered.sqlite3"
+    recover_catalog(checkpoint, base, recovered)
+    restored = Catalog.open(recovered)
+    try:
+        assert restored.pdf_facts(ref.sha256) == (None if legacy else facts)
+        assert restored.primary("article", 1) == ref
+    finally:
+        restored.close()

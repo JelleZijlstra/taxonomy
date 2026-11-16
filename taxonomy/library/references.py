@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from enum import Enum
 from itertools import pairwise
@@ -34,6 +35,12 @@ class ConflictError(LibraryError):
 class DownloadPolicy(Enum):
     LOCAL_ONLY = "local"
     ALLOW = "allow"
+
+
+# Lint scopes this permission to one invocation; ordinary reads stay local-only.
+document_download_policy: ContextVar[DownloadPolicy] = ContextVar(
+    "document_download_policy", default=DownloadPolicy.LOCAL_ONLY
+)
 
 
 def digest(path: Path) -> tuple[str, int]:

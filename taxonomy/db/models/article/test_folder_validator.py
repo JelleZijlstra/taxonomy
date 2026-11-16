@@ -97,8 +97,8 @@ def validator() -> folder_validator.FolderValidator:
     )
 
 
-def article(name: str, path: str | None) -> Article:
-    return Article.virtual(name=name, path=path)
+def article(name: str, path: str | None, *, title: str | None = None) -> Article:
+    return Article.virtual(name=name, path=path, title=title)
 
 
 def test_ascii_region_name_resolution() -> None:
@@ -130,6 +130,234 @@ def test_ascii_region_collisions_are_ambiguous() -> None:
     validator = folder_validator.FolderValidator([], [plain, accented], [], [])
     assert validator.region("Malaga") is None
     assert validator.region("Málaga") == accented
+
+
+@pytest.fixture
+def homonym_validator() -> folder_validator.FolderValidator:
+    regions: dict[str, models.Region] = {}
+    for name, parent in (
+        ("Earth", None),
+        ("Asia", "Earth"),
+        ("Georgia", "Asia"),
+        ("Tbilisi", "Georgia"),
+        ("North America", "Earth"),
+        ("United States", "North America"),
+        ("Georgia (United States)", "United States"),
+        ("Europe", "Earth"),
+        ("United Kingdom", "Europe"),
+        ("England", "United Kingdom"),
+        ("Norfolk", "England"),
+        ("France", "Europe"),
+        ("Seine-et-Marne", "France"),
+        ("Netherlands", "Europe"),
+        ("Portugal", "Europe"),
+        ("Madeira", "Portugal"),
+        ("Oceania", "Earth"),
+        ("Australia", "Oceania"),
+        ("Norfolk Island", "Australia"),
+        ("South America", "Earth"),
+        ("Brazil", "South America"),
+    ):
+        regions[name] = models.Region.virtual(
+            name=name, parent=regions.get(parent) if parent else None
+        )
+    return folder_validator.FolderValidator(
+        [],
+        regions.values(),
+        [],
+        [
+            ("Inter-group", "North America", "USA", "Georgia"),
+            ("Inter-group", "Asia", "Georgia"),
+            ("Inter-group", "Europe", "UK", "Norfolk"),
+            ("Inter-group", "Oceania", "Australia", "Norfolk Island"),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("parent", "region_name"), [("USA", "Georgia (United States)"), ("Asia", "Georgia")]
+)
+def test_folder_homonym_uses_enclosing_region(
+    homonym_validator: folder_validator.FolderValidator, parent: str, region_name: str
+) -> None:
+    scope = homonym_validator.folder_scope(("Inter-group", parent, "Georgia"))
+    assert scope.region is not None and scope.region.name == region_name
+
+
+@pytest.mark.parametrize(
+    ("place", "path", "codes"),
+    [
+        ("Georgia", "USA/Georgia", []),
+        ("Georgia", "Asia/Georgia", []),
+        ("Georgia", "Europe/France", ["region_mismatch"]),
+        ("Georgia", "Asia/USA", ["region_mismatch"]),
+        ("Norfolk", "Europe/UK/Norfolk", []),
+        ("Norfolk", "Oceania/Australia", []),
+        ("Norfolk", "South America/Brazil", ["region_mismatch"]),
+    ],
+)
+def test_unresolved_homonyms_check_all_interpretations(
+    homonym_validator: folder_validator.FolderValidator,
+    place: str,
+    path: str,
+    codes: list[str],
+) -> None:
+    art = article(f"{place}-review.pdf", f"Inter-group/{path}")
+    scope, _ = homonym_validator.scope(art)
+    assert scope is not None and not scope.complete_regions
+    assert scope.regions == ()
+    assert len(scope.ambiguous_regions) == 1
+    assert [f.code for f in homonym_validator.validate(art)] == codes
+
+
+@pytest.mark.parametrize(
+    ("place", "title", "path", "expected", "codes"),
+    [
+        (
+            "Norfolk",
+            "Vertebrates of Norfolk Island",
+            "Europe/UK",
+            "Norfolk Island",
+            ["region_mismatch"],
+        ),
+        (
+            "Norfolk",
+            "Mammals of Norfolk, England",
+            "Oceania/Australia",
+            "Norfolk",
+            ["region_mismatch"],
+        ),
+        (
+            "Georgia",
+            "Mammals of Georgia, USA",
+            "Asia/Georgia",
+            "Georgia (United States)",
+            ["region_mismatch"],
+        ),
+        (
+            "Georgia",
+            "Mammals of Georgia, Asia",
+            "USA/Georgia",
+            "Georgia",
+            ["region_mismatch"],
+        ),
+        (
+            "Georgia Tbilisi",
+            "Mammals of Tbilisi",
+            "USA/Georgia",
+            "Tbilisi",
+            ["region_mismatch"],
+        ),
+        (
+            "Norfolk Island",
+            "Vertebrates",
+            "Oceania/Australia/Norfolk Island",
+            "Norfolk Island",
+            [],
+        ),
+    ],
+)
+def test_independent_context_resolves_homonyms(
+    homonym_validator: folder_validator.FolderValidator,
+    place: str,
+    title: str,
+    path: str,
+    expected: str,
+    codes: list[str],
+) -> None:
+    art = article(f"{place}-review.pdf", f"Inter-group/{path}", title=title)
+    scope, _ = homonym_validator.scope(art)
+    assert scope is not None and [r.name for r in scope.regions] == [expected]
+    assert [f.code for f in homonym_validator.validate(art)] == codes
+
+
+def test_title_mentions_do_not_imply_qualified_geography(
+    homonym_validator: folder_validator.FolderValidator,
+) -> None:
+    for title in (
+        "Comparison of Georgia and the United States",
+        "The mammals of Norfolk Island and Norfolk, England",
+    ):
+        place = "Georgia" if "Georgia" in title else "Norfolk"
+        art = article(f"{place}-review.pdf", "Inter-group", title=title)
+        scope, _ = homonym_validator.scope(art)
+        assert scope is not None and scope.ambiguous_regions
+        assert list(homonym_validator.validate(art)) == []
+
+
+def test_ambiguous_folder_ancestor_does_not_support_a_move(
+    homonym_validator: folder_validator.FolderValidator,
+) -> None:
+    validator = folder_validator.FolderValidator(
+        [],
+        [r for matches in homonym_validator.regions.values() for r in matches],
+        [],
+        [("Inter-group", "Georgia", "Tbilisi")],
+    )
+    art = article("Georgia Tbilisi-review.pdf", "Inter-group")
+    assert list(validator.validate(art)) == []
+
+
+def test_ambiguous_region_still_takes_precedence_over_taxon(
+    homonym_validator: folder_validator.FolderValidator,
+) -> None:
+    taxon = models.Taxon.virtual(
+        valid_name="Georgia", age=AgeClass.extant, rank=Rank.genus, parent=None
+    )
+    validator = folder_validator.FolderValidator(
+        [taxon],
+        [r for matches in homonym_validator.regions.values() for r in matches],
+        [],
+        [("Inter-group", "Georgia")],
+    )
+    scope = validator.folder_scope(("Inter-group", "Georgia"))
+    assert scope.region is None and scope.taxon is None
+    assert validator.folder_scope(("Georgia",)).taxon == taxon
+
+
+def test_unknown_complete_phrase_does_not_fall_back_to_prefix(
+    homonym_validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Netherlands Antilles-review.pdf", "Inter-group/South America")
+    scope, _ = homonym_validator.scope(art)
+    assert scope is not None and not scope.complete_regions and not scope.regions
+    assert list(homonym_validator.validate(art)) == []
+
+
+@pytest.mark.parametrize(
+    ("place", "title", "expected"),
+    [
+        (
+            "Brazil Jiparana, Madeira",
+            "Primates at the confluence of the Jiparaná and Madeira Rivers in Amazonas and Rondônia, Brazil",
+            ["Brazil", "Brazil"],
+        ),
+        (
+            "Brazil Jiparana, Madeira",
+            "Primates of Brazil and Madeira",
+            ["Brazil", "Madeira"],
+        ),
+        ("Brazil, Madeira", "Faunas of Brazil and Madeira", ["Brazil", "Madeira"]),
+        (
+            "Brazil Jiparana, France",
+            "Faunas of Jiparana and France",
+            ["Brazil", "France"],
+        ),
+    ],
+)
+def test_comma_localities_need_independent_title_evidence(
+    homonym_validator: folder_validator.FolderValidator,
+    place: str,
+    title: str,
+    expected: list[str],
+) -> None:
+    art = article(
+        f"{place}-review.pdf", "Inter-group/South America/Brazil", title=title
+    )
+    scope, _ = homonym_validator.scope(art)
+    assert scope is not None and [r.name for r in scope.regions] == expected
+    codes = [f.code for f in homonym_validator.validate(art)]
+    assert codes == ([] if expected == ["Brazil", "Brazil"] else ["region_mismatch"])
 
 
 @pytest.mark.parametrize(
@@ -201,6 +429,8 @@ def coverage_validator() -> folder_validator.FolderValidator:
         ("New Guinea", "Oceania"),
         ("Western New Guinea", "Indonesia"),
         ("Papua", "Western New Guinea"),
+        ("Misool", "Western New Guinea"),
+        ("Bali", "Indonesia"),
         ("Papua New Guinea", "Oceania"),
         ("New Britain", "Papua New Guinea"),
     ):
@@ -317,7 +547,19 @@ def test_overlap_is_symmetric_but_not_transitive(
             "Oceania/New Guinea/Western New Guinea",
             ["name_geography_too_broad"],
         ),
-        ("Mammalia New Britain.pdf", "Oceania/New Guinea", ["region_mismatch"]),
+        ("Mammalia New Britain.pdf", "Oceania/New Guinea", []),
+        ("Mammalia New Britain.pdf", "Oceania/New Guinea/Papua New Guinea", []),
+        ("Mammalia Indonesia Bali, Misool.pdf", "Asia/Indonesia", []),
+        ("Mammalia Indonesia Misool.pdf", "Asia/Indonesia", []),
+        ("Mammalia Indonesia Misool.pdf", "Asia/Southeastern Asia/Indonesia", []),
+        ("Mammalia Indonesia Misool.pdf", "Asia/Malaysia", ["region_mismatch"]),
+        ("Mammalia New Britain.pdf", "Asia/Indonesia", ["region_mismatch"]),
+        (
+            "Mammalia New Britain.pdf",
+            "Oceania/New Guinea/Western New Guinea",
+            ["region_mismatch"],
+        ),
+        ("Mammalia Bali.pdf", "Oceania/New Guinea", ["region_mismatch"]),
     ],
 )
 def test_coverage_in_folder_validation(
@@ -330,6 +572,22 @@ def test_coverage_in_folder_validation(
         coverage_validator.validate(article(name, "Mammalia/Inter-group/" + folder))
     )
     assert [finding.code for finding in findings] == expected
+
+
+def test_folder_conventions_are_directional_and_not_containment(
+    coverage_validator: folder_validator.FolderValidator,
+) -> None:
+    geo = coverage_validator.geography
+    regions = geo.regions
+    for subject, folder in (("Misool", "Asia"), ("New Britain", "New Guinea")):
+        assert geo.accepts_folder_convention(regions[subject], regions[folder])
+        assert not geo.accepts_folder_convention(regions[folder], regions[subject])
+        assert not geo.contains(regions[subject], regions[folder])
+        scope = folder_validator.Scope(
+            (), (regions[subject],), complete_taxa=False, complete_regions=True
+        )
+        path = ("Mammalia", "Inter-group", folder)
+        assert not coverage_validator.geography_fits(scope, path)
 
 
 def test_coverage_suggestions_require_full_coverage(

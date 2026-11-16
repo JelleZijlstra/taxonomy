@@ -26,7 +26,7 @@ from taxonomy.db.url_cache import CacheDomain, run_query
 from taxonomy.getinput import CallbackMap
 from taxonomy.library import integration as library_integration
 
-from .base import ADTField, BaseModel, LintConfig
+from .base import ADTField, BaseModel, LintConfig, LintResource
 from .citation_group import CitationGroup
 from .library_file import LibraryFile
 from .lint import IgnoreLint, Lint, field_issue
@@ -157,10 +157,9 @@ class ItemFile(BaseModel):
             print(f"Detected link: {suggestion}")
             self.url = suggestion
 
-    def detect_url_suggestion(self) -> str | None:
+    def detect_url_suggestion(self, *, allow_network: bool = True) -> str | None:
         """Return a suggested URL for this ItemFile without mutating it."""
-        with self.get_pdf_source().local() as source:
-            link = extract_first_page_link(source.path)
+        link = self.get_pdf_source().facts().first_page_link
         if link is not None:
             parsed = urlparse.parse_url(link)
             if isinstance(
@@ -168,7 +167,11 @@ class ItemFile(BaseModel):
                 (urlparse.GoogleBooksPage, urlparse.GoogleBooksVolume, urlparse.HDLUrl),
             ):
                 return link
-        if m := re.fullmatch(r"(\d+)\.pdf", self.filename):
+        if (
+            allow_network
+            and is_network_available()
+            and (m := re.fullmatch(r"(\d+)\.pdf", self.filename))
+        ):
             bhl_item_id = int(m.group(1))
             bhl_url = f"https://www.biodiversitylibrary.org/item/{bhl_item_id}"
             item_metadata = bhl.get_item_metadata(bhl_item_id)
@@ -386,38 +389,6 @@ def _make_cb_map(full_path: Path) -> CallbackMap:
         "open": lambda: subprocess.check_call(["open", str(full_path)]),
         "o": lambda: subprocess.check_call(["open", str(full_path)]),
     }
-
-
-def extract_first_page_link(pdf_path: Path) -> str | None:
-    doc = pymupdf.open(pdf_path)
-    page = doc[0]
-
-    links = page.get_links()
-    # Each link dict can include 'uri', 'page', 'from', etc.
-    uris = [
-        link.get("uri")
-        for link in links
-        if link.get("uri")
-        and "https://www.hathitrust.org/the-collection" not in link["uri"]
-    ]
-
-    if not uris:
-        text = page.get_text()
-        if isinstance(text, str) and ("hathitrust.org" in text or "HathiTrust" in text):
-            lines = text.splitlines()
-            for line in lines:
-                if line.startswith("https://hdl.handle.net/"):
-                    return line.strip()
-                if m := re.fullmatch(
-                    r"Find this Book Online: (https://hdl\.handle\.net/.*)", line
-                ):
-                    return m.group(1)
-        return None
-
-    if len(uris) > 1:
-        return None
-
-    return uris[0]
 
 
 class _JournalVerdict(TypedDict):
@@ -722,7 +693,7 @@ def lint_roman_volume(itf: ItemFile, cfg: LintConfig) -> Iterable[LintResult]:
     yield field_issue(message, itf, "volume", new)
 
 
-@LINT.add("detect_url", requires_network=True)
+@LINT.add("detect_url", optional_resources={LintResource.NETWORK})
 def lint_detect_url(itf: ItemFile, cfg: LintConfig) -> Iterable[LintResult]:
     # Propose and optionally set a URL based on file content/name.
     # A newly proposed ItemFile points at its future catalog path; its staged PDF is
@@ -731,7 +702,9 @@ def lint_detect_url(itf: ItemFile, cfg: LintConfig) -> Iterable[LintResult]:
         return
     if itf.url is not None:
         return
-    suggestion = itf.detect_url_suggestion()
+    suggestion = itf.detect_url_suggestion(
+        allow_network=cfg.is_resource_available(LintResource.NETWORK)
+    )
     if not suggestion:
         return
     message = f"set detected URL to {suggestion}"

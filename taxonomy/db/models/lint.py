@@ -14,6 +14,7 @@ from clirm import UnsetVirtualFieldError
 
 from taxonomy import getinput
 from taxonomy.config import is_network_available
+from taxonomy.library.references import DownloadPolicy, document_download_policy
 
 from .base import BaseModel, LintConfig, LintResource
 from .lint_types import LintIssue, LintResult
@@ -427,7 +428,16 @@ class LintWrapper(Generic[ModelT]):
         if self.skip_virtual and obj.is_virtual:
             return {self.label}
         try:
-            issues = list(self.linter(obj, cfg))
+            policy = (
+                DownloadPolicy.LOCAL_ONLY
+                if self._missing_resources({LintResource.NETWORK}, cfg)
+                else DownloadPolicy.ALLOW
+            )
+            token = document_download_policy.set(policy)
+            try:
+                issues = list(self.linter(obj, cfg))
+            finally:
+                document_download_policy.reset(token)
         except Exception as e:
             traceback.print_exc()
             yield LintIssue(

@@ -36,7 +36,10 @@ def copy_rows(
 ) -> None:
     cursor = source.execute(f"SELECT * FROM {table}")
     placeholders = ",".join("?" for _ in cursor.description)
-    target.executemany(f"INSERT INTO {table} VALUES ({placeholders})", cursor)
+    columns = ",".join(f'"{column[0]}"' for column in cursor.description)
+    target.executemany(
+        f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", cursor
+    )
 
 
 def write_checkpoint(catalog: Catalog, target: Path, recovery: dict[str, Any]) -> None:

@@ -22,7 +22,7 @@ General model semantics and conventions remain in `docs/`.
 
 | Model                                         | Read when                                                                |
 | --------------------------------------------- | ------------------------------------------------------------------------ |
-| [Article](references/models/article.md)       | Creating Articles, sharing author refs, or closing source intake.        |
+| [Article](references/models/article.md)       | Creating, renaming or moving Articles; author refs and source intake.    |
 | [Collection](references/models/collection.md) | Merging collections and updating dependent specimen identifiers.         |
 | [Person](references/models/person.md)         | Merging people or selectively reassigning references.                    |
 | [Region](references/models/region.md)         | Merging/deleting regions or defining geographic campaign scope.          |

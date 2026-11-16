@@ -12,9 +12,14 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
-import pymupdf
-
-from taxonomy.library.references import DownloadPolicy, FileRef, PDFReference, digest
+from taxonomy.library.pdf_facts import PDFFacts, inspect_pdf
+from taxonomy.library.references import (
+    DownloadPolicy,
+    FileRef,
+    PDFReference,
+    digest,
+    document_download_policy,
+)
 
 
 @dataclass(frozen=True)
@@ -25,10 +30,12 @@ class PDFSource:
     auxiliary_ranges: tuple[tuple[int, int], ...] = ()
     immutable_key: str | None = None
     reference: PDFReference | None = None
+    # Keep facts keyed by file identity while a managed PDF is leased locally.
+    _file_sha256: str | None = None
 
     @contextmanager
     def local(
-        self, *, policy: DownloadPolicy = DownloadPolicy.LOCAL_ONLY, use: bool = True
+        self, *, policy: DownloadPolicy | None = None, use: bool = True
     ) -> Iterator[PDFSource]:
         if self.reference is None:
             yield self
@@ -37,7 +44,13 @@ class PDFSource:
 
             with (
                 configured_library() as library,
-                library.local_file(self.reference.file, policy=policy, use=use) as path,
+                library.local_file(
+                    self.reference.file,
+                    policy=(
+                        policy if policy is not None else document_download_policy.get()
+                    ),
+                    use=use,
+                ) as path,
             ):
                 yield PDFSource(
                     path,
@@ -45,6 +58,7 @@ class PDFSource:
                     self.end_page,
                     self.auxiliary_ranges,
                     self.immutable_key,
+                    _file_sha256=self.reference.file.sha256,
                 )
 
     def indexed_reference(self) -> PDFReference:
@@ -58,11 +72,18 @@ class PDFSource:
     def ranges(self) -> tuple[tuple[int, int | None], ...]:
         return ((self.start_page, self.end_page), *self.auxiliary_ranges)
 
+    def facts(self) -> PDFFacts:
+        sha = self.reference.file.sha256 if self.reference else self._file_sha256
+        if sha is not None:
+            if (facts := PDFFacts.load(sha)) is not None:
+                return facts
+        with self.local(use=False) as source:
+            facts = inspect_pdf(source.path)
+            if sha is not None:
+                facts.save(sha)
+            return facts
+
     def validate(self) -> None:
-        if self.reference is not None:
-            with self.local(use=False) as source:
-                source.validate()
-            return
         if self.auxiliary_ranges and self.end_page is None:
             raise ValueError("Auxiliary ranges require a bounded primary range")
         for start, end in self.ranges():
@@ -73,14 +94,14 @@ class PDFSource:
             left[1] is None or left[1] >= right[0] for left, right in pairwise(ordered)
         ):
             raise ValueError("PDF page ranges must not overlap")
-        with pymupdf.open(self.path) as doc:
-            if not doc.is_pdf or doc.needs_pass:
-                raise ValueError(f"Not a readable PDF: {self.path}")
-            if any(
-                start > len(doc) or (end is not None and end > len(doc))
-                for start, end in self.ranges()
-            ):
-                raise ValueError(f"PDF page range exceeds {len(doc)} pages")
+        facts = self.facts()
+        if not facts.readable:
+            raise ValueError(f"Not a readable PDF: {self.path}")
+        if any(
+            start > facts.page_count or (end is not None and end > facts.page_count)
+            for start, end in self.ranges()
+        ):
+            raise ValueError(f"PDF page range exceeds {facts.page_count} pages")
 
     def page_number(self, relative_page: int) -> int:
         if relative_page < 1:

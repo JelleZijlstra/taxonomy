@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from taxonomy import adt
-from taxonomy.applicator import taxon_synonymy
+from taxonomy.applicator import article_placement, taxon_synonymy
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db import constants, models
 from taxonomy.db.models import BaseModel
@@ -36,6 +36,7 @@ REASSIGN_PERSON_REFERENCES = "reassign_person_references"
 MERGE_REGION = "merge_region"
 SYNONYMIZE_TAXON = "synonymize_taxon"
 DELETE_REGION = "delete_region"
+RELOCATE_ARTICLE = "relocate_article"
 ALLOWED_ACTIONS = {
     CREATE_OBJECT,
     UPDATE_OBJECT,
@@ -49,6 +50,7 @@ ALLOWED_ACTIONS = {
     MERGE_REGION,
     SYNONYMIZE_TAXON,
     DELETE_REGION,
+    RELOCATE_ARTICLE,
 }
 ALLOWED_CONFIDENCES = {"high", "medium", "low"}
 
@@ -268,6 +270,30 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     reason = _required_str(data, "reason", line_number)
     evidence = _parse_evidence(data.get("evidence"), line_number)
     object_spec = _parse_object(data.get("object"), line_number)
+    if action == RELOCATE_ARTICLE:
+        if (
+            version != SCHEMA_VERSION_2
+            or object_spec.model != "Article"
+            or object_spec.object_id is None
+        ):
+            raise RecommendationError(
+                "relocate_article requires schema_version 2 and an existing Article"
+            )
+        placement_match, placement_values = article_placement.parse(
+            data, object_spec.label
+        )
+        return Recommendation(
+            line_number,
+            action,
+            confidence,
+            reason,
+            evidence,
+            object_spec,
+            None,
+            match=placement_match,
+            values=placement_values,
+            schema_version=version,
+        )
     if action == DELETE_REGION:
         if version != SCHEMA_VERSION_2:
             raise RecommendationError(
@@ -1340,6 +1366,7 @@ def build_plan(
     ] = _find_collection_references,
 ) -> RecommendationPlan:
     original_rows = list(recommendations)
+    article_placement.validate_rows(original_rows)
     person_references_refreshed = False
     try:
         rows = _order_by_dependencies(
@@ -1578,6 +1605,9 @@ def build_plan(
                 person_references_refreshed = True
             label = _object_label(model, obj)
             allowed_object_labels = {row.object.label}
+            if row.action == RELOCATE_ARTICLE:
+                assert row.values is not None
+                allowed_object_labels.add(row.values["name"])
             if row.action == UPDATE_OBJECT:
                 allowed_object_labels.update(
                     change["new_value"]
@@ -1600,6 +1630,13 @@ def build_plan(
                     and change["old_value"] == row.object.label
                     and isinstance(change["new_value"], str)
                 )
+                allowed_object_labels.update(
+                    companion.values["name"]
+                    for companion in original_rows
+                    if companion.action == RELOCATE_ARTICLE
+                    and companion.object == row.object
+                    and companion.values is not None
+                )
             if label not in allowed_object_labels and not (
                 allow_manual_label_changes and row.action == MANUAL_REVIEW
             ):
@@ -1607,6 +1644,16 @@ def build_plan(
                     f"{model.__name__} {obj.id} changed from {row.object.label!r} "
                     f"to {label!r}"
                 )
+            if row.action == RELOCATE_ARTICLE:
+                assert isinstance(obj, models.Article)
+                actions.append(
+                    article_placement.plan(
+                        row,
+                        obj,
+                        lambda name: find_objects_by_label(models.Article, name),
+                    )
+                )
+                continue
             if row.action == SYNONYMIZE_TAXON:
                 assert isinstance(obj, models.Taxon)
                 assert row.target is not None and row.target.object_id is not None
@@ -2657,6 +2704,9 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
                 f"merge into Region {row.target.object_id} {row.target.label}; "
                 "redirect ordinary references"
             )
+        elif row.action == RELOCATE_ARTICLE:
+            assert row.match is not None and row.values is not None
+            change = f"{row.match['name']!r} ({row.match['path']!r}) -> {row.values['name']!r} ({row.values['path']!r}); preserve redirect and reconcile launcher"
         elif row.action == DELETE_REGION:
             change = "mark deleted after verifying no valid references"
         elif row.action == MANUAL_REVIEW:
@@ -2750,6 +2800,9 @@ def add_virtual_models(plan: RecommendationPlan, builder: ProposalBuilder) -> No
     """Apply generic plan actions to shared virtual model copies."""
     for planned in plan.actions:
         row = planned.recommendation
+        if row.action == RELOCATE_ARTICLE:
+            article_placement.add_virtual(planned, builder)
+            continue
         if row.action == CREATE_OBJECT:
             if planned.already_applied:
                 continue
@@ -3104,6 +3157,13 @@ def execute_plan(
     replacements: dict[int, BaseModel] = dict(initial_replacements or {})
     for planned in plan.actions:
         row = planned.recommendation
+        if row.action == RELOCATE_ARTICLE:
+            article_placement.execute(planned, apply=apply)
+            if planned.already_applied:
+                already_applied += 1
+            else:
+                applied += 1
+            continue
         if row.action == CREATE_OBJECT:
             assert row.object.ref is not None
             if planned.already_applied:

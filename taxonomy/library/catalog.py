@@ -20,7 +20,8 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS library_file (
         id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE,
         size_bytes INTEGER NOT NULL CHECK(size_bytes >= 0), media_type TEXT NOT NULL,
-        created_at TEXT NOT NULL, archive_version_id TEXT, archive_verified_at TEXT)""",
+        created_at TEXT NOT NULL, archive_version_id TEXT, archive_verified_at TEXT,
+        pdf_facts TEXT)""",
     """CREATE TABLE IF NOT EXISTS library_association (
         owner_type TEXT NOT NULL, owner_id INTEGER NOT NULL, file_id INTEGER NOT NULL,
         role TEXT NOT NULL, provenance TEXT NOT NULL,
@@ -45,6 +46,10 @@ def migrate(connection: sqlite3.Connection, *, bucket: str, region: str) -> None
         connection.execute("BEGIN IMMEDIATE")
         for statement in SCHEMA:
             connection.execute(statement)
+        if "pdf_facts" not in {
+            row[1] for row in connection.execute("PRAGMA table_info(library_file)")
+        }:
+            connection.execute("ALTER TABLE library_file ADD COLUMN pdf_facts TEXT")
         for table in ("article", "item_file"):
             columns = {
                 row[1] for row in connection.execute(f"PRAGMA table_info({table})")
@@ -104,6 +109,27 @@ class Catalog:
 
     def close(self) -> None:
         self.connection.close()
+
+    def has_pdf_facts(self) -> bool:
+        return any(
+            row[1] == "pdf_facts"
+            for row in self.connection.execute("PRAGMA table_info(library_file)")
+        )
+
+    def pdf_facts(self, sha256: str) -> str | None:
+        # Older catalogs remain readable until the explicit schema migration.
+        if not self.has_pdf_facts():
+            return None
+        row = self.connection.execute(
+            "SELECT pdf_facts FROM library_file WHERE sha256=?", (sha256,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def save_pdf_facts(self, sha256: str, facts: str) -> None:
+        with self.transaction():
+            self.connection.execute(
+                "UPDATE library_file SET pdf_facts=? WHERE sha256=?", (facts, sha256)
+            )
 
     def _execute_with_lock_retry(self, statement: str) -> None:
         """Retry transaction boundaries, never replay the body or remote I/O."""

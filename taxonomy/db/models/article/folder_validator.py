@@ -28,6 +28,10 @@ _REGION_ALIASES = {
     "Irkutsk": "Irkutsk Oblast",
     "Kamchatka": "Kamchatka Krai",
 }
+_AMBIGUOUS_REGION_ALIASES = {
+    "Georgia": ("Georgia", "Georgia (United States)"),
+    "Norfolk": ("Norfolk", "Norfolk Island"),
+}
 # These are library-scope rules, not changes to Region.parent. In particular,
 # the Borneo collection includes Labuan and the associated Sabah islands.
 # Transcontinental countries must not inherit full continental containment
@@ -71,6 +75,14 @@ _COVERAGE_OVERLAPS = {
 }
 _COVERAGE_CONTINENTS = {"Europe", "Asia", "Oceania"}
 _COVERAGE_SUBCONTINENTS = {"Eastern Europe", "Southeastern Asia", "Western Asia"}
+# These collections intentionally use broader geographic conventions. Accept
+# existing placements of the named country and its subdivisions without turning
+# that convention into physical containment or a reason to suggest a move.
+_FOLDER_COVERAGE_CONVENTIONS = {
+    "Asia": ("Indonesia",),
+    "Southeastern Asia": ("Indonesia",),
+    "New Guinea": ("Papua New Guinea",),
+}
 # These subjects span chordate classes and belong in the top-level Inter-group
 # hierarchy, even when the database has a shared ancestor named Chordata.
 _MULTICLASS_SUBJECTS = {"Chordata", "Vertebrata", "Craniata", "Tetrapoda", "Amniota"}
@@ -107,6 +119,7 @@ class Scope:
     complete_regions: bool
     precise_regions: bool = True
     unresolved_taxa: bool = False
+    ambiguous_regions: tuple[tuple[models.Region, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -167,6 +180,14 @@ class GeographicCoverage:
     def contains(self, inner: models.Region, outer: models.Region) -> bool:
         return outer in self.ancestors(inner)
 
+    def accepts_folder_convention(
+        self, subject: models.Region, folder: models.Region
+    ) -> bool:
+        return any(
+            ancestor.name in _FOLDER_COVERAGE_CONVENTIONS.get(folder.name, ())
+            for ancestor in self.ancestors(subject)
+        )
+
     def may_overlap(self, left: models.Region, right: models.Region) -> bool:
         if frozenset((left.name, right.name)) in _COVERAGE_OVERLAPS:
             return True
@@ -224,16 +245,14 @@ class FolderValidator:
             scope = self.folder_scope(path)
             if scope.ambiguous_taxon:
                 continue
-            regional_component = (
-                scope.region is not None and self.region(path[-1]) == scope.region
-            )
+            regional_component = scope.region in self.region_candidates(path[-1])
             if (
                 scope.taxon is not None
                 and scope.taxon.valid_name == path[-1]
                 and not regional_component
             ):
                 self.taxon_folders[scope.taxon].append(path)
-            if scope.region is not None and self.region(path[-1]) == scope.region:
+            if scope.region is not None and regional_component:
                 self.region_folders[scope.region].append(path)
 
     def folder_taxon(
@@ -245,14 +264,55 @@ class FolderValidator:
             return _unique(taxon for taxon in matches if taxon.is_child_of(parent))
         return match
 
-    def region(self, text: str) -> models.Region | None:
+    def region_candidates(self, text: str) -> tuple[models.Region, ...]:
         text = _REGION_ALIASES.get(text, text)
-        matches = self.regions.get(text, ())
         # Article names are ASCII-only. Preserve ambiguity when two Regions
         # transliterate to the same spelling, rather than choosing arbitrarily.
-        if text.isascii():
-            return _unique((*matches, *self.ascii_regions.get(text, ())))
+        matches: list[models.Region] = []
+        for spelling in _AMBIGUOUS_REGION_ALIASES.get(text, (text,)):
+            matches.extend(self.regions.get(spelling, ()))
+            if spelling.isascii():
+                matches.extend(self.ascii_regions.get(spelling, ()))
+        return tuple(dict.fromkeys(matches))
+
+    def region(
+        self, text: str, parent: models.Region | None = None
+    ) -> models.Region | None:
+        matches = self.region_candidates(text)
+        if len(matches) > 1 and parent is not None:
+            matches = tuple(r for r in matches if self.geography.contains(r, parent))
         return _unique(matches)
+
+    def title_regions(
+        self, candidates: tuple[models.Region, ...], title: str
+    ) -> tuple[models.Region, ...]:
+        """Use explicit phrases, never the Article's current folder, as evidence."""
+        supported = []
+        for region in candidates:
+            phrases = []
+            if self.region(region.name) == region:
+                phrases.append(region.name)
+            # A qualified place ("Georgia, USA") can distinguish homonyms;
+            # simply mentioning another country elsewhere in a title cannot.
+            if region.parent is not None:
+                parents = [region.parent.name]
+                parents.extend(
+                    alias
+                    for alias, name in _REGION_ALIASES.items()
+                    if name == region.parent.name
+                )
+                short = region.name.split(" (")[0]
+                phrases.extend(f"{short}, {parent}" for parent in parents)
+                phrases.extend(f"{short} ({parent})" for parent in parents)
+            if any(
+                re.search(
+                    rf"(?<!\w){re.escape(unidecode.unidecode(phrase).casefold())}(?!\w)",
+                    title,
+                )
+                for phrase in phrases
+            ):
+                supported.append(region)
+        return tuple(supported) or candidates
 
     def folder_scope(self, path: Folder) -> FolderScope:
         if path in self.folder_scopes:
@@ -279,15 +339,18 @@ class FolderValidator:
                 continue
             # A recognized region inside Inter-group takes precedence over a
             # homonymous taxon (e.g. Arizona, the state and snake genus).
-            if regional and (match_region := self.region(component)) is not None:
-                region = match_region
-                region_constraints.append(match_region)
+            if regional and self.region_candidates(component):
+                if (match_region := self.region(component, region)) is not None:
+                    region = match_region
+                    region_constraints.append(match_region)
+                # An unresolved regional homonym must not become a taxonomic
+                # constraint merely because its Region interpretation is ambiguous.
                 continue
             # Outside Inter-group, preserve a plausible taxonomic placement
             # (Reptilia/Arizona), but do not interpret a regional subdivision
             # of a mammal collection as an unrelated snake genus. Geography
             # outside Inter-group remains too uncertain to enforce here.
-            if self.region(component) is not None and taxon is not None:
+            if self.region_candidates(component) and taxon is not None:
                 possible_taxon = self.folder_taxon(component, taxon)
                 if possible_taxon is None or not possible_taxon.is_child_of(taxon):
                     continue
@@ -413,10 +476,29 @@ class FolderValidator:
             if (subject := self.subject(text, art, new=new)) is not None
         )
         regions = []
+        ambiguous_regions = []
         complete_regions = bool(normal.get("geography"))
         precise_regions = True
+        title = unidecode.unidecode(art.title or "").casefold()
+        previous: tuple[str, str] | None = None
         for (modifier, major), minor in normal.get("geography", ()):
-            region = self.region(major)
+            candidates = self.region_candidates(major)
+            # In a comma list a homonymous Region can actually be another
+            # local feature. Require independent title evidence naming both
+            # rivers together and placing them in the preceding region.
+            if previous is not None and not modifier and not minor:
+                parent, locality = previous
+                river_pair = re.escape(
+                    unidecode.unidecode(f"{locality} and {major}").casefold()
+                )
+                parent_text = re.escape(unidecode.unidecode(parent).casefold())
+                if locality and re.search(
+                    rf"\b{river_pair} rivers\b[^.;]*\b{parent_text}\b", title
+                ):
+                    minor = major
+                    major = parent
+                    candidates = self.region_candidates(parent)
+            previous = (major, minor)
             if (
                 major == "New Guinea"
                 and modifier.strip() == "W"
@@ -424,31 +506,43 @@ class FolderValidator:
             ):
                 # This is an explicit geographic subdivision, not an inference
                 # that a generic New Guinea paper covers only its western part.
-                region = western
-                major = region.name
+                candidates = (western,)
+                major = western.name
                 modifier = ""
             # The parser may split a Region name (e.g. Mato Grosso do Sul).
             # Prefer the longest exact Region prefix before treating the rest
             # as an unresolved locality.
             combined = f"{major} {minor}".strip()
             words = combined.split()
-            for length in range(len(words), 0, -1):
+            # Never shorten a recognized parser phrase: Netherlands Antilles
+            # is unresolved when absent from the DB, not part of Netherlands.
+            for length in range(len(words), len(major.split()) - 1, -1):
                 candidate = " ".join(words[:length])
-                if (specific := self.region(candidate)) is not None:
-                    region = specific
+                if specific_candidates := self.region_candidates(candidate):
+                    candidates = specific_candidates
                     minor = combined[len(candidate) :].strip()
                     break
-            if region is None:
+            if not candidates:
                 complete_regions = False
                 continue
             if minor:
-                specific = self.region(minor)
-                if specific is not None and self.geography.contains(specific, region):
-                    region = specific
+                specific_candidates = tuple(
+                    specific
+                    for specific in self.region_candidates(minor)
+                    if any(self.geography.contains(specific, r) for r in candidates)
+                )
+                if specific_candidates:
+                    candidates = specific_candidates
                     minor = ""
+            if len(candidates) > 1:
+                candidates = self.title_regions(candidates, title)
             if minor or modifier:
                 precise_regions = False
-            regions.append(region)
+            if len(candidates) == 1:
+                regions.append(candidates[0])
+            else:
+                ambiguous_regions.append(candidates)
+                complete_regions = False
         return (
             Scope(
                 subjects,
@@ -457,6 +551,7 @@ class FolderValidator:
                 complete_regions,
                 precise_regions,
                 unresolved_taxa=len(subjects) != len(texts),
+                ambiguous_regions=tuple(ambiguous_regions),
             ),
             (),
         )
@@ -558,8 +653,12 @@ class FolderValidator:
                     # (or other topic) collection just because it has regions.
                     suffix = candidate[len(branch) :]
                     if any(
-                        component != "Inter-group" and self.region(component) is None
-                        for component in suffix
+                        component != "Inter-group"
+                        and self.folder_scope(
+                            candidate[: len(branch) + index + 1]
+                        ).region
+                        not in self.region_candidates(component)
+                        for index, component in enumerate(suffix)
                     ):
                         continue
                     target = self.folder_scope(candidate)
@@ -642,6 +741,31 @@ class FolderValidator:
                 taxonomic_paths,
             )
         region_mismatch = False
+        for candidates in scope.ambiguous_regions:
+            # An interpretation must fit the entire path. Do not select one
+            # convenient interpretation per ancestor, or use ambiguity to
+            # justify a more specific destination.
+            region_mismatch = True
+            if any(
+                all(
+                    self.geography.contains(region, constraint)
+                    or self.geography.may_overlap(region, constraint)
+                    or self.geography.accepts_folder_convention(region, constraint)
+                    or (
+                        not scope.precise_regions
+                        and self.geography.contains(constraint, region)
+                    )
+                    for constraint in folder.region_constraints
+                )
+                for region in candidates
+            ):
+                continue
+            yield Finding(
+                "region_mismatch",
+                "none of the filename's geographic interpretations "
+                + ", ".join(repr(region.name) for region in candidates)
+                + f" fits {'/'.join(path)!r}; review the name or placement",
+            )
         for region in scope.regions:
             # Keep enclosing continent constraints: Russia's presence in a path
             # must not hide an incompatible Europe/Irkutsk placement.
@@ -649,8 +773,14 @@ class FolderValidator:
                 if self.geography.contains(region, region_constraint):
                     continue
                 region_mismatch = True
-                if self.geography.may_overlap(region, region_constraint):
-                    continue  # Overlap avoids a conflict but cannot justify a move.
+                if self.geography.may_overlap(
+                    region, region_constraint
+                ) or self.geography.accepts_folder_convention(
+                    region, region_constraint
+                ):
+                    # Overlap and library conventions avoid conflicts but do
+                    # not establish containment or justify a move.
+                    continue
                 if self.geography.contains(region_constraint, region):
                     if not scope.precise_regions:
                         continue
