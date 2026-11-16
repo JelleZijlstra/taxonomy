@@ -94,7 +94,6 @@ def test_build_plan_validates_file_and_metadata(tmp_path: Path) -> None:
     plan = _build(tmp_path)
 
     action = plan.actions[0]
-    assert action.destination_path.name == "source item.pdf"
     assert action.fields["volume"] == "12"
     assert action.tags[0].text == "Complete source item."
     assert not action.already_applied
@@ -189,8 +188,8 @@ def test_build_plan_rejects_duplicate_source(tmp_path: Path) -> None:
         )
 
 
-def test_execute_installs_file_creates_object_and_removes_source(
-    tmp_path: Path,
+def test_execute_promotes_file_and_retains_source(
+    tmp_path: Path, mock_library: Mapping[int, object]
 ) -> None:
     plan = _build(tmp_path)
     action = plan.actions[0]
@@ -206,8 +205,9 @@ def test_execute_installs_file_creates_object_and_removes_source(
     )
 
     assert result == (created,)
-    assert action.destination_path.read_bytes() == _pdf_bytes()
-    assert not action.source_path.exists()
+    assert action.source_path.read_bytes() == _pdf_bytes()
+    assert id(created) in mock_library
+    assert action.source_path.exists()
     assert created_values[0]["filename"] == "source item.pdf"
     assert created_values[0]["volume"] == "12"
     assert created_values[0]["issue"] is None
@@ -226,30 +226,24 @@ def test_dry_run_does_not_move_or_create(tmp_path: Path) -> None:
     recommendations.execute_plan(plan, apply=False, create_item_file=create_item_file)
 
     assert action.source_path.exists()
-    assert not action.destination_path.exists()
     assert not created
 
 
-def test_restart_after_file_install_creates_missing_database_object(
-    tmp_path: Path,
-) -> None:
-    pdf = _pdf_bytes()
-    options = _options(tmp_path)
-    destination = options.item_file_path / "source item.pdf"
-    destination.write_bytes(pdf)
-    row = recommendations.parse_recommendation(_row(pdf), 1)
+@pytest.fixture(autouse=True)
+def mock_library(monkeypatch: pytest.MonkeyPatch) -> Mapping[int, object]:
+    from taxonomy.library.references import FileRef, digest
 
-    plan = recommendations.build_plan(
-        (row,),
-        options=options,
-        get_citation_group=lambda _id: _citation_group(),
-        get_item_file=lambda _filename: None,
-    )
+    files: dict[int, FileRef] = {}
+    monkeypatch.setattr(recommendations, "primary", lambda obj: files.get(id(obj)))
 
-    assert not plan.actions[0].already_applied
+    def promote(obj: ItemFile, path: Path, *, reason: str) -> None:
+        files[id(obj)] = FileRef(*digest(path))
+
+    monkeypatch.setattr(ItemFile, "promote_file", promote)
+    return files
 
 
-@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("managed", [True])
 def test_existing_object_and_destination_are_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, managed: bool
 ) -> None:
@@ -262,7 +256,6 @@ def test_existing_object_and_destination_are_idempotent(
 
         destination.unlink()
         options.item_file_path.rmdir()
-        monkeypatch.setattr(recommendations, "enabled", lambda: True)
         monkeypatch.setattr(
             recommendations,
             "primary",
@@ -296,51 +289,6 @@ def test_existing_object_and_destination_are_idempotent(
     )
 
     assert plan.actions[0].already_applied
-
-
-def test_existing_item_file_removes_downloads_source_on_apply(tmp_path: Path) -> None:
-    pdf = _pdf_bytes()
-    options = _options(tmp_path)
-    downloads_path = tmp_path / "downloads"
-    downloads_path.mkdir()
-    source = downloads_path / "source item.pdf"
-    source.write_bytes(pdf)
-    destination = options.item_file_path / "source item.pdf"
-    destination.write_bytes(pdf)
-    tag = ItemFileTag.IFComment("Complete source item.")
-    existing = cast(
-        ItemFile,
-        SimpleNamespace(
-            filename="source item.pdf",
-            citation_group=_citation_group(),
-            tags=(tag,),
-            title="Reviewed item",
-            series=None,
-            volume="12",
-            issue=None,
-            start_page=None,
-            end_page=None,
-            url="https://example.com/item/12",
-        ),
-    )
-    row_data = _row(pdf)
-    row_data["file"]["source_root"] = "downloads"
-    row_data["file"]["source_path"] = "source item.pdf"
-    plan = recommendations.build_plan(
-        (recommendations.parse_recommendation(row_data, 1),),
-        options=Options(
-            new_path=options.new_path,
-            downloads_path=downloads_path,
-            item_file_path=options.item_file_path,
-        ),
-        get_citation_group=lambda _id: _citation_group(),
-        get_item_file=lambda _filename: existing,
-    )
-
-    recommendations.execute_plan(plan, apply=True)
-
-    assert plan.actions[0].already_applied
-    assert not source.exists()
 
 
 def test_detect_url_lint_skips_new_virtual_item_file() -> None:
@@ -445,7 +393,7 @@ def test_inline_group_created_once_and_reused_on_retry(
     assert len(groups) == 1
     assert len(items) == 2
     assert all(item.citation_group is groups[0] for item in items.values())
-    assert all(not action.source_path.exists() for action in plan.actions)
+    assert all(action.source_path.exists() for action in plan.actions)
 
     retry = build()
     assert all(action.already_applied for action in retry.actions)

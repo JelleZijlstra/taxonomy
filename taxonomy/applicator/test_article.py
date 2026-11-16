@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -15,6 +16,19 @@ from taxonomy.db.constants import ArticleKind, ArticleType, DateSource
 from taxonomy.db.models import Article, CitationGroup, Person
 from taxonomy.db.models.article.article import ArticleTag
 from taxonomy.db.models.person import VirtualPerson
+
+
+@pytest.fixture(autouse=True)
+def mock_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    from taxonomy.library.references import FileRef, digest
+
+    files: dict[int, FileRef] = {}
+    monkeypatch.setattr(recommendations, "primary", lambda obj: files.get(id(obj)))
+
+    def promote(obj: Article, path: Path, *, reason: str) -> None:
+        files[id(obj)] = FileRef(*digest(path))
+
+    monkeypatch.setattr(Article, "promote_file", promote)
 
 
 @pytest.mark.parametrize(
@@ -46,7 +60,7 @@ def test_superseding_article_guards(tmp_path: Path, failure: str | None) -> None
         old.parent = Article.virtual(name="Other.pdf")
     collision = Article.virtual(name="Unreviewed.pdf", doi=old.doi)
     kwargs: dict[str, Any] = {
-        "options": Options(new_path=new_path, library_path=library),
+        "options": Options(new_path=new_path, launcher_path=library),
         "get_article": lambda _name: None,
         "get_article_by_id": lambda _id: old,
         "articles_with_doi": lambda _doi: (
@@ -104,7 +118,7 @@ def test_superseding_article_guards(tmp_path: Path, failure: str | None) -> None
         run_auxiliary=lambda _article, **_kwargs: None,
     )
     assert (old.kind, old.parent) == (ArticleKind.alternative_version, final)
-    assert not (new_path / "download.pdf").exists()
+    assert (new_path / "download.pdf").exists()
     kwargs["get_article"] = lambda _name: final
     kwargs["articles_with_doi"] = lambda _doi: (old, final)
     retry = recommendations.build_plan((row,), **kwargs)
@@ -272,7 +286,7 @@ def _build_volume_and_chapter(tmp_path: Path) -> recommendations.RecommendationP
     )
     return recommendations.build_plan(
         rows,
-        options=Options(new_path=new_path, library_path=library_path),
+        options=Options(new_path=new_path, launcher_path=library_path),
         get_article=lambda _name: None,
         articles_with_doi=lambda _doi: (),
         is_catalog_folder=lambda _path: True,
@@ -291,7 +305,7 @@ def _build(tmp_path: Path) -> recommendations.RecommendationPlan:
     row = recommendations.parse_recommendation(_row(pdf), 1)
     return recommendations.build_plan(
         (row,),
-        options=Options(new_path=new_path, library_path=library_path),
+        options=Options(new_path=new_path, launcher_path=library_path),
         get_article=lambda _name: None,
         articles_with_doi=lambda _doi: (),
         is_catalog_folder=lambda _path: True,
@@ -350,7 +364,7 @@ def test_build_plan_canonicalizes_tags_and_infers_jstor(tmp_path: Path) -> None:
 
     plan = recommendations.build_plan(
         (row,),
-        options=Options(new_path=new_path, library_path=library_path),
+        options=Options(new_path=new_path, launcher_path=library_path),
         get_article=lambda _name: None,
         articles_with_doi=lambda _doi: (),
         is_catalog_folder=lambda _path: True,
@@ -415,7 +429,7 @@ def test_existing_person_author_is_guarded_and_reused_virtually(tmp_path: Path) 
     )
     plan = recommendations.build_plan(
         (recommendations.parse_recommendation(row_data, 1),),
-        options=Options(new_path=new_path, library_path=library_path),
+        options=Options(new_path=new_path, launcher_path=library_path),
         get_article=lambda _name: None,
         get_person_by_id=lambda _id: person,
         articles_with_doi=lambda _doi: (),
@@ -463,7 +477,7 @@ def test_existing_person_author_rejects_changed_family_name(tmp_path: Path) -> N
     ):
         recommendations.build_plan(
             (recommendations.parse_recommendation(row_data, 1),),
-            options=Options(new_path=new_path, library_path=library_path),
+            options=Options(new_path=new_path, launcher_path=library_path),
             get_article=lambda _name: None,
             get_person_by_id=lambda _id: person,
             articles_with_doi=lambda _doi: (),
@@ -485,7 +499,7 @@ def test_build_plan_rejects_changed_staged_file(tmp_path: Path) -> None:
     with pytest.raises(recommendations.RecommendationError, match="size changed"):
         recommendations.build_plan(
             (row,),
-            options=Options(new_path=new_path, library_path=library_path),
+            options=Options(new_path=new_path, launcher_path=library_path),
             get_article=lambda _name: None,
             articles_with_doi=lambda _doi: (),
             is_catalog_folder=lambda _path: True,
@@ -513,7 +527,7 @@ def test_build_plan_accepts_parented_non_pdf_supplement(tmp_path: Path) -> None:
 
     plan = recommendations.build_plan(
         (recommendations.parse_recommendation(_supplement_row(workbook), 1),),
-        options=Options(new_path=new_path, library_path=library_path),
+        options=Options(new_path=new_path, launcher_path=library_path),
         get_article=lambda _name: None,
         get_article_by_id=lambda _id: parent,
         articles_with_doi=lambda _doi: (),
@@ -525,7 +539,7 @@ def test_build_plan_accepts_parented_non_pdf_supplement(tmp_path: Path) -> None:
     assert action.article_type is ArticleType.SUPPLEMENT
     assert action.parent_article is parent
     assert action.destination_path == (
-        library_path / "Mollusca/Endodontidae (supplement).xlsx"
+        library_path / "Mollusca/Endodontidae (supplement).xlsx.taxonomy"
     )
 
 
@@ -546,7 +560,7 @@ def test_build_plan_rejects_non_pdf_ordinary_article(tmp_path: Path) -> None:
     ):
         recommendations.build_plan(
             (recommendations.parse_recommendation(row_data, 1),),
-            options=Options(new_path=new_path, library_path=library_path),
+            options=Options(new_path=new_path, launcher_path=library_path),
             get_article=lambda _name: None,
             articles_with_doi=lambda _doi: (),
             is_catalog_folder=lambda _path: True,
@@ -572,13 +586,13 @@ def test_run_auxiliary_skips_pdf_processing_for_non_pdf_supplement() -> None:
     assert calls == [(), ("name",)]
 
 
-def test_execute_installs_pdf_then_runs_auxiliary_and_removes_source(
+def test_execute_promotes_pdf_then_runs_auxiliary_and_retains_source(
     tmp_path: Path,
 ) -> None:
     plan = _build(tmp_path)
     created: list[tuple[str, dict[str, Any]]] = []
     auxiliary: list[tuple[object, bool]] = []
-    fake_article = object()
+    fake_article = SimpleNamespace(promote_file=Mock())
 
     def create_article(name: str, values: Mapping[str, Any]) -> Article:
         created.append((name, dict(values)))
@@ -597,8 +611,11 @@ def test_execute_installs_pdf_then_runs_auxiliary_and_removes_source(
     action = plan.actions[0]
     assert action.destination_path is not None
     assert action.source_path is not None
-    assert action.destination_path.read_bytes() == _pdf_bytes()
-    assert not action.source_path.exists()
+    assert not action.destination_path.exists()
+    fake_article.promote_file.assert_called_once_with(
+        action.source_path, reason="Reviewed Article intake"
+    )
+    assert action.source_path.exists()
     assert created[0][0] == "Endodontidae.pdf"
     assert auxiliary == [(fake_article, True)]
 
@@ -637,7 +654,7 @@ def test_inline_citation_group_is_planned_and_created(tmp_path: Path) -> None:
             recommendations.parse_recommendation(row_data, 1),
             recommendations.parse_recommendation(second_row_data, 2),
         ),
-        options=Options(new_path=new_path, library_path=library_path),
+        options=Options(new_path=new_path, launcher_path=library_path),
         get_article=lambda _name: None,
         articles_with_doi=lambda _doi: (),
         is_catalog_folder=lambda _path: True,
@@ -671,7 +688,7 @@ def test_inline_citation_group_is_planned_and_created(tmp_path: Path) -> None:
     assert created_articles == ["Endodontidae.pdf", "Endodontidae Pacific.pdf"]
 
 
-@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("managed", [True])
 def test_completed_exact_state_is_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, managed: bool
 ) -> None:
@@ -688,7 +705,6 @@ def test_completed_exact_state_is_idempotent(
         (destination_dir / "Endodontidae.pdf").unlink()
         destination_dir.rmdir()
         library_path.rmdir()
-        monkeypatch.setattr(recommendations, "enabled", lambda: True)
         monkeypatch.setattr(
             recommendations,
             "primary",
@@ -724,7 +740,7 @@ def test_completed_exact_state_is_idempotent(
 
     plan = recommendations.build_plan(
         (recommendations.parse_recommendation(_row(pdf), 1),),
-        options=Options(new_path=new_path, library_path=library_path),
+        options=Options(new_path=new_path, launcher_path=library_path),
         get_article=lambda _name: existing,
         articles_with_doi=lambda _doi: (existing,),
         is_catalog_folder=lambda _path: True,
@@ -738,72 +754,6 @@ def test_completed_exact_state_is_idempotent(
     )
 
     assert plan.actions[0].already_applied
-
-
-def test_completed_exact_state_removes_downloads_source_on_apply(
-    tmp_path: Path,
-) -> None:
-    pdf = _pdf_bytes()
-    new_path = tmp_path / "new"
-    downloads_path = tmp_path / "downloads"
-    library_path = tmp_path / "library"
-    new_path.mkdir()
-    downloads_path.mkdir()
-    source = downloads_path / "download.pdf"
-    source.write_bytes(pdf)
-    destination_dir = library_path / "Mollusca"
-    destination_dir.mkdir(parents=True)
-    (destination_dir / "Endodontidae.pdf").write_bytes(pdf)
-    row_data = _row(pdf)
-    row_data["file"]["source_root"] = "downloads"
-    cg = _citation_group()
-    person = SimpleNamespace(
-        family_name="Solem",
-        given_names="Alan",
-        initials=None,
-        tussenvoegsel=None,
-        suffix=None,
-    )
-    tag = ArticleTag.PublicationDate(source=DateSource.doi_published, date="1976")
-    existing = cast(
-        Article,
-        SimpleNamespace(
-            id=99,
-            name="Endodontidae.pdf",
-            kind=ArticleKind.electronic,
-            path="Mollusca",
-            doi="10.1234/example",
-            type=ArticleType.JOURNAL,
-            title="Reviewed title",
-            citation_group=cg,
-            parent=None,
-            tags=(tag,),
-            get_authors=lambda: [person],
-        ),
-    )
-    plan = recommendations.build_plan(
-        (recommendations.parse_recommendation(row_data, 1),),
-        options=Options(
-            new_path=new_path, downloads_path=downloads_path, library_path=library_path
-        ),
-        get_article=lambda _name: existing,
-        articles_with_doi=lambda _doi: (existing,),
-        is_catalog_folder=lambda _path: True,
-        get_citation_group=lambda _id: cg,
-        expand_doi=lambda _doi: {
-            "type": ArticleType.JOURNAL,
-            "title": "CrossRef title",
-            "author_tags": [VirtualPerson(family_name="Solem", given_names="Alan")],
-            "tags": [tag],
-        },
-    )
-
-    recommendations.execute_plan(
-        plan, apply=True, run_auxiliary=lambda _article, *, add_history: None
-    )
-
-    assert plan.actions[0].already_applied
-    assert not source.exists()
 
 
 def test_build_plan_supports_no_copy_volume_and_parented_chapter(
@@ -820,7 +770,7 @@ def test_build_plan_supports_no_copy_volume_and_parented_chapter(
     assert chapter.planned_parent_name == volume.recommendation.name
 
 
-def test_execute_creates_volume_before_chapter_and_only_installs_chapter_pdf(
+def test_execute_creates_volume_before_chapter_and_promotes_chapter_pdf(
     tmp_path: Path,
 ) -> None:
     plan = _build_volume_and_chapter(tmp_path)
@@ -854,9 +804,9 @@ def test_execute_creates_volume_before_chapter_and_only_installs_chapter_pdf(
     assert histories == [volume]
     assert auxiliary == [created[1][2]]
     assert chapter_action.destination_path is not None
-    assert chapter_action.destination_path.read_bytes() == _pdf_bytes()
+    assert not chapter_action.destination_path.exists()
     assert chapter_action.source_path is not None
-    assert not chapter_action.source_path.exists()
+    assert chapter_action.source_path.exists()
 
 
 def test_build_plan_rejects_forward_planned_parent_reference(tmp_path: Path) -> None:
@@ -874,7 +824,7 @@ def test_build_plan_rejects_forward_planned_parent_reference(tmp_path: Path) -> 
     with pytest.raises(recommendations.RecommendationError, match="must be an earlier"):
         recommendations.build_plan(
             rows,
-            options=Options(new_path=new_path, library_path=library_path),
+            options=Options(new_path=new_path, launcher_path=library_path),
             get_article=lambda _name: None,
             articles_with_doi=lambda _doi: (),
             is_catalog_folder=lambda _path: True,
@@ -906,7 +856,7 @@ def test_build_plan_orders_forward_typed_parent_reference(tmp_path: Path) -> Non
 
     plan = recommendations.build_plan(
         rows,
-        options=Options(new_path=new_path, library_path=library_path),
+        options=Options(new_path=new_path, launcher_path=library_path),
         get_article=lambda _name: None,
         articles_with_doi=lambda _doi: (),
         is_catalog_folder=lambda _path: True,
@@ -931,7 +881,7 @@ def test_author_refs_share_article_people_in_proposals_and_execution(
     row = recommendations.parse_recommendation(row_data, 1)
     plan = recommendations.build_plan(
         [row],
-        options=Options(new_path=tmp_path, library_path=tmp_path),
+        options=Options(new_path=tmp_path, launcher_path=tmp_path),
         get_article=lambda _name: None,
         articles_with_doi=lambda _doi: (),
         get_citation_group=lambda _id: _book_citation_group(),
@@ -995,7 +945,7 @@ def test_article_and_author_refs_share_one_namespace(
     with pytest.raises(recommendations.RecommendationError, match=r"duplicate .* ref"):
         recommendations.build_plan(
             [row],
-            options=Options(new_path=tmp_path, library_path=tmp_path),
+            options=Options(new_path=tmp_path, launcher_path=tmp_path),
             get_article=lambda _name: None,
             articles_with_doi=lambda _doi: (),
             get_citation_group=lambda _id: _book_citation_group(),
@@ -1024,7 +974,7 @@ def test_explicit_metadata_when_doi_has_no_crossref_record(
         del data["article"]["fields"][missing]
     row = recommendations.parse_recommendation(data, 1)
     kwargs: dict[str, Any] = {
-        "options": Options(new_path=intake, library_path=library),
+        "options": Options(new_path=intake, launcher_path=library),
         "get_article": lambda _name: None,
         "articles_with_doi": lambda _doi: (),
         "is_catalog_folder": lambda _path: True,

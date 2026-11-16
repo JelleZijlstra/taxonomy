@@ -29,7 +29,6 @@ from graphene.utils.str_converters import to_snake_case
 
 from taxonomy.adt import ADT, unwrap_type
 from taxonomy.apis.plss import BLM_BASE_URL
-from taxonomy.config import get_options
 from taxonomy.db import coordinate_lint, models
 from taxonomy.db.constants import CommentKind, RegionKind
 from taxonomy.db.derived_data import DerivedField
@@ -1181,12 +1180,6 @@ class QueryRoot(ObjectType):
     locals().update(get_model_resolvers())
 
 
-@cache
-def has_library() -> bool:
-    options = get_options()
-    return options.library_mode != "legacy" or options.library_path.exists()
-
-
 class OpenArticle(Mutation):
     class Arguments:
         article_id = Int(required=True)
@@ -1203,8 +1196,6 @@ class OpenArticle(Mutation):
         indexed_source: bool = False,
         source_token: str | None = None,
     ) -> OpenArticle:
-        if not has_library():
-            return OpenArticle(ok=False)
         try:
             art = Article.get(id=article_id)
         except Article.DoesNotExist:

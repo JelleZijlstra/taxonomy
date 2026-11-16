@@ -1,0 +1,944 @@
+import pytest
+
+from taxonomy.db import models
+from taxonomy.db.constants import AgeClass, ArticleKind, ArticleType, Rank
+from taxonomy.db.models.article import Article, folder_validator, lint
+from taxonomy.db.models.base import LintConfig
+
+
+@pytest.fixture
+def validator() -> folder_validator.FolderValidator:
+    chordate = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Chordata", rank=Rank.phylum, parent=None
+    )
+    mammal = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Mammalia", rank=Rank.class_, parent=chordate
+    )
+    bat = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Chiroptera", rank=Rank.order, parent=mammal
+    )
+    vampire = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Desmodus", rank=Rank.genus, parent=bat
+    )
+    rodent = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Rodentia", rank=Rank.order, parent=mammal
+    )
+    mus = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Mus", rank=Rank.genus, parent=rodent
+    )
+    zyzomys = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Zyzomys", rank=Rank.genus, parent=rodent
+    )
+    argurus = models.Taxon.virtual(
+        age=AgeClass.extant,
+        valid_name="Zyzomys argurus",
+        rank=Rank.species,
+        parent=zyzomys,
+    )
+    bird = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Aves", rank=Rank.class_, parent=chordate
+    )
+    pan = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Pan", rank=Rank.genus, parent=mammal
+    )
+    clade = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Pan-Aves", rank=Rank.unranked, parent=None
+    )
+    earth = models.Region.virtual(name="Earth", parent=None)
+    africa = models.Region.virtual(name="Africa", parent=earth)
+    kenya = models.Region.virtual(name="Kenya", parent=africa)
+    europe = models.Region.virtual(name="Europe", parent=earth)
+    france = models.Region.virtual(name="France", parent=europe)
+    britain = models.Region.virtual(name="United Kingdom", parent=europe)
+    names = [
+        models.Name.virtual(
+            original_name="Mus argurus",
+            corrected_original_name="Mus argurus",
+            original_citation=Article.virtual(),
+            taxon=argurus,
+        ),
+        models.Name.virtual(
+            original_name="Mus argurus",
+            corrected_original_name="Mus argurus",
+            original_citation=Article.virtual(),
+            taxon=mus,
+        ),
+    ]
+    folders = [
+        "Mammalia/Inter-group/Africa/Kenya",
+        "Mammalia/Inter-group/Europe/France",
+        "Mammalia/Inter-group/Europe/UK",
+        "Chiroptera/Desmodus",
+        "Rodentia/Mus",
+        "Rodentia/Zyzomys",
+        "Aves/Inter-group",
+        "Inter-group/Africa/Kenya",
+        "Inter-group/Europe/France",
+        "Various/Reviews",
+        "Chordata",
+    ]
+    return folder_validator.FolderValidator(
+        [
+            chordate,
+            mammal,
+            bat,
+            vampire,
+            rodent,
+            mus,
+            zyzomys,
+            argurus,
+            bird,
+            pan,
+            clade,
+        ],
+        [earth, africa, kenya, europe, france, britain],
+        names,
+        (tuple(path.split("/")) for path in folders),
+    )
+
+
+def article(name: str, path: str | None) -> Article:
+    return Article.virtual(name=name, path=path)
+
+
+def test_ascii_region_name_resolution() -> None:
+    mexico = models.Region.virtual(name="Mexico", parent=None)
+    state = models.Region.virtual(name="San Luis Potosí", parent=mexico)
+    unrelated = models.Region.virtual(name="San Luis", parent=None)
+    mammal = models.Taxon.virtual(
+        valid_name="Mammalia", rank=Rank.class_, age=AgeClass.extant, parent=None
+    )
+    validator = folder_validator.FolderValidator(
+        [mammal],
+        [mexico, state, unrelated],
+        [],
+        [("Mammalia", "Inter-group", "Mexico", "San Luis Potosi")],
+    )
+    assert validator.region("San Luis Potosi") == state
+    assert validator.region("San Luis Potosí") == state
+    art = article(
+        "Mammalia San Luis Potosi.pdf", "Mammalia/Inter-group/Mexico/San Luis Potosi"
+    )
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.regions == (state,)
+    assert list(validator.validate(art)) == []
+
+
+def test_ascii_region_collisions_are_ambiguous() -> None:
+    plain = models.Region.virtual(name="Malaga", parent=None)
+    accented = models.Region.virtual(name="Málaga", parent=None)
+    validator = folder_validator.FolderValidator([], [plain, accented], [], [])
+    assert validator.region("Malaga") is None
+    assert validator.region("Málaga") == accented
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Inter-group/Multi-continent/Cenozoic/Quaternary/Voyages/France",
+        "Inter-group/Nomenclature/Dating/Books/UK",
+        "Inter-group/Nomenclature/Dating/Periodicals/France",
+    ],
+)
+def test_provenance_geography_does_not_constrain_subjects(
+    validator: folder_validator.FolderValidator, path: str
+) -> None:
+    folder = validator.folder_scope(tuple(path.split("/")))
+    assert folder.provenance_branch
+    assert folder.region is None
+    assert list(validator.validate(article("Kenya-review.pdf", path))) == []
+
+
+def test_subject_geography_before_provenance_is_preserved(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Mammalia Kenya.pdf", "Mammalia/Inter-group/Europe/Voyages/France")
+    findings = list(validator.validate(art))
+    assert [f.code for f in findings] == ["region_mismatch"]
+    assert "'Europe'" in findings[0].message
+    assert "'France'" not in findings[0].message
+
+
+def test_phylogenetic_dating_is_not_publication_provenance(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    path = "Mammalia/Inter-group/Phylogeny/Dating/Europe"
+    assert not validator.folder_scope(tuple(path.split("/"))).provenance_branch
+    assert [
+        f.code for f in validator.validate(article("Mammalia Kenya.pdf", path))
+    ] == ["region_mismatch"]
+
+
+@pytest.fixture
+def coverage_validator() -> folder_validator.FolderValidator:
+    regions: dict[str, models.Region] = {}
+    for name, parent in (
+        ("Earth", None),
+        ("Europe", "Earth"),
+        ("Asia", "Earth"),
+        ("Oceania", "Earth"),
+        ("Eastern Europe", "Europe"),
+        ("Western Asia", "Asia"),
+        ("Turkey", "Western Asia"),
+        ("Cyprus", "Western Asia"),
+        ("Russia", "Eastern Europe"),
+        ("Irkutsk Oblast", "Russia"),
+        ("Moscow", "Russia"),
+        ("Sakha", "Russia"),
+        ("France", "Europe"),
+        ("Malaysia", "Asia"),
+        ("Peninsular Malaysia", "Malaysia"),
+        ("Borneo", "Asia"),
+        ("Sabah", "Malaysia"),
+        ("Sarawak", "Malaysia"),
+        ("Brunei", "Asia"),
+        ("Labuan", "Malaysia"),
+        ("Indonesia", "Asia"),
+        ("Southeastern Asia", "Asia"),
+        ("Sumatra", "Indonesia"),
+        ("Kalimantan", "Indonesia"),
+        ("West Kalimantan", "Kalimantan"),
+        ("New Guinea", "Oceania"),
+        ("Western New Guinea", "Indonesia"),
+        ("Papua", "Western New Guinea"),
+        ("Papua New Guinea", "Oceania"),
+        ("New Britain", "Papua New Guinea"),
+    ):
+        regions[name] = models.Region.virtual(
+            name=name, parent=regions[parent] if parent else None
+        )
+    mammal = models.Taxon.virtual(
+        valid_name="Mammalia", rank=Rank.class_, age=AgeClass.extant, parent=None
+    )
+    return folder_validator.FolderValidator(
+        [mammal],
+        regions.values(),
+        [],
+        [
+            tuple(("Mammalia/Inter-group/" + path).split("/"))
+            for path in (
+                "Asia/Russia/Irkutsk Oblast",
+                "Europe/Russia",
+                "Europe/France",
+                "Asia/Borneo",
+                "Asia/Malaysia",
+                "Asia/Indonesia",
+                "Oceania/New Guinea/Western New Guinea",
+                "Oceania/Papua New Guinea",
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("inner", "outer"),
+    [
+        ("Sabah", "Borneo"),
+        ("Sarawak", "Borneo"),
+        ("Brunei", "Borneo"),
+        ("Labuan", "Borneo"),
+        ("West Kalimantan", "Borneo"),
+        ("Papua", "New Guinea"),
+        ("Papua", "Oceania"),
+        ("Papua", "Indonesia"),
+        ("Irkutsk Oblast", "Asia"),
+        ("Irkutsk Oblast", "Russia"),
+        ("Moscow", "Europe"),
+    ],
+)
+def test_geographic_coverage_contains(
+    coverage_validator: folder_validator.FolderValidator, inner: str, outer: str
+) -> None:
+    regions = coverage_validator.geography.regions
+    assert coverage_validator.geography.contains(regions[inner], regions[outer])
+
+
+@pytest.mark.parametrize(
+    ("inner", "outer"),
+    [
+        ("Russia", "Europe"),
+        ("Russia", "Asia"),
+        ("Turkey", "Europe"),
+        ("Turkey", "Asia"),
+        ("Irkutsk Oblast", "Europe"),
+        ("Moscow", "Asia"),
+        ("Papua", "Asia"),
+        ("Indonesia", "Borneo"),
+        ("Malaysia", "Borneo"),
+        ("Papua New Guinea", "New Guinea"),
+    ],
+)
+def test_overlap_is_not_containment(
+    coverage_validator: folder_validator.FolderValidator, inner: str, outer: str
+) -> None:
+    regions = coverage_validator.geography.regions
+    assert not coverage_validator.geography.contains(regions[inner], regions[outer])
+
+
+def test_overlap_is_symmetric_but_not_transitive(
+    coverage_validator: folder_validator.FolderValidator,
+) -> None:
+    geo = coverage_validator.geography
+    regions = geo.regions
+    assert geo.may_overlap(regions["Russia"], regions["Asia"])
+    assert geo.may_overlap(regions["Asia"], regions["Russia"])
+    assert not geo.may_overlap(regions["Russia"], regions["Borneo"])
+    assert not geo.may_overlap(regions["Peninsular Malaysia"], regions["Borneo"])
+    assert not geo.may_overlap(regions["New Britain"], regions["New Guinea"])
+    assert geo.may_overlap(regions["Sakha"], regions["Asia"])
+    assert geo.may_overlap(regions["Sakha"], regions["Europe"])
+    assert not geo.may_overlap(regions["Irkutsk Oblast"], regions["Europe"])
+    assert geo.may_overlap(regions["Sumatra"], regions["Southeastern Asia"])
+    assert not geo.may_overlap(regions["Papua"], regions["Southeastern Asia"])
+    assert regions["Russia"].parent == regions["Eastern Europe"]
+    assert regions["Sabah"].parent == regions["Malaysia"]
+
+
+@pytest.mark.parametrize(
+    ("name", "folder", "expected"),
+    [
+        ("Mammalia Russia.pdf", "Asia", []),
+        ("Mammalia Russia.pdf", "Europe", []),
+        ("Mammalia Turkey.pdf", "Europe", []),
+        ("Mammalia Turkey.pdf", "Asia", []),
+        ("Mammalia Cyprus.pdf", "Europe", ["region_mismatch"]),
+        ("Mammalia Cyprus.pdf", "Asia", []),
+        ("Mammalia Russia.pdf", "Europe/France", ["region_mismatch"]),
+        ("Mammalia Russia Irkutsk.pdf", "Asia/Russia/Irkutsk Oblast", []),
+        ("Mammalia Russia Irkutsk.pdf", "Europe/Russia", ["region_mismatch"]),
+        ("Mammalia Sabah.pdf", "Asia/Borneo", []),
+        ("Mammalia Borneo.pdf", "Asia/Malaysia", []),
+        ("Mammalia Malaysia.pdf", "Asia/Borneo", []),
+        ("Mammalia New Guinea.pdf", "Oceania/Papua New Guinea", []),
+        ("Mammalia Papua.pdf", "Oceania/New Guinea", ["folder_geography_too_broad"]),
+        ("Mammalia W New Guinea.pdf", "Oceania/New Guinea/Western New Guinea", []),
+        (
+            "Mammalia New Guinea.pdf",
+            "Oceania/New Guinea/Western New Guinea",
+            ["name_geography_too_broad"],
+        ),
+        ("Mammalia New Britain.pdf", "Oceania/New Guinea", ["region_mismatch"]),
+    ],
+)
+def test_coverage_in_folder_validation(
+    coverage_validator: folder_validator.FolderValidator,
+    name: str,
+    folder: str,
+    expected: list[str],
+) -> None:
+    findings = list(
+        coverage_validator.validate(article(name, "Mammalia/Inter-group/" + folder))
+    )
+    assert [finding.code for finding in findings] == expected
+
+
+def test_coverage_suggestions_require_full_coverage(
+    coverage_validator: folder_validator.FolderValidator,
+) -> None:
+    assert (
+        list(
+            coverage_validator.validate(
+                article("Mammalia Russia.pdf", "Mammalia/Inter-group")
+            )
+        )
+        == []
+    )
+    findings = list(
+        coverage_validator.validate(
+            article("Mammalia Sabah.pdf", "Mammalia/Inter-group/Asia")
+        )
+    )
+    assert findings[0].suggestions == (
+        ("Mammalia", "Inter-group", "Asia", "Borneo"),
+        ("Mammalia", "Inter-group", "Asia", "Malaysia"),
+    )
+    findings = list(
+        coverage_validator.validate(
+            article("Mammalia Russia Irkutsk.pdf", "Mammalia/Inter-group")
+        )
+    )
+    assert findings[0].suggestions == (
+        ("Mammalia", "Inter-group", "Asia", "Russia", "Irkutsk Oblast"),
+    )
+
+
+def test_taxonomic_destination_requires_full_geographic_coverage(
+    coverage_validator: folder_validator.FolderValidator,
+) -> None:
+    bat = models.Taxon.virtual(
+        valid_name="Desmodus",
+        rank=Rank.genus,
+        age=AgeClass.extant,
+        parent=coverage_validator.taxa["Mammalia"][0],
+    )
+    coverage_validator.taxa["Desmodus"].append(bat)
+    destination = ("Mammalia", "Inter-group", "Asia", "Desmodus")
+    coverage_validator.taxon_folders[bat] = [destination]
+    assert (
+        list(coverage_validator.validate(article("Desmodus Russia.pdf", "Mammalia")))
+        == []
+    )
+    findings = list(
+        coverage_validator.validate(article("Desmodus Russia Irkutsk.pdf", "Mammalia"))
+    )
+    assert findings[0].code == "folder_too_broad"
+    assert findings[0].suggestions == (destination,)
+
+
+def test_region_wins_inside_intergroup_but_genus_is_preserved_elsewhere() -> None:
+    mammal = models.Taxon.virtual(
+        valid_name="Mammalia", rank=Rank.class_, age=AgeClass.extant, parent=None
+    )
+    snake = models.Taxon.virtual(
+        valid_name="Arizona", rank=Rank.genus, age=AgeClass.extant, parent=None
+    )
+    state = models.Region.virtual(name="Arizona", parent=None)
+    validator = folder_validator.FolderValidator(
+        [mammal, snake],
+        [state],
+        [],
+        [("Mammalia", "Inter-group", "Arizona"), ("Arizona",)],
+    )
+    regional = validator.folder_scope(("Mammalia", "Inter-group", "Arizona"))
+    assert regional.taxon == mammal
+    assert regional.region == state
+    assert validator.taxon_folders[snake] == [("Arizona",)]
+    assert (
+        list(
+            validator.validate(
+                article("Mammalia Arizona.pdf", "Mammalia/Inter-group/Arizona")
+            )
+        )
+        == []
+    )
+    assert list(validator.validate(article("Arizona.pdf", "Arizona"))) == []
+    assert [f.code for f in validator.validate(article("Mammalia.pdf", "Arizona"))] == [
+        "taxon_mismatch"
+    ]
+
+    assert validator.folder_scope(("Mammalia", "Arizona")).taxon == mammal
+    assert validator.folder_scope(("Mammalia", "Arizona")).region is None
+    assert (
+        list(validator.validate(article("Mammalia Arizona.pdf", "Mammalia/Arizona")))
+        == []
+    )
+    snake_parent = models.Taxon.virtual(
+        valid_name="Colubrinae", rank=Rank.subfamily, age=AgeClass.extant, parent=None
+    )
+    snake.parent = snake_parent
+    validator.taxa["Colubrinae"].append(snake_parent)
+    taxonomic = validator.folder_scope(("Colubrinae", "Arizona"))
+    assert taxonomic.taxon == snake
+    assert taxonomic.region is None
+
+
+@pytest.fixture
+def trace_validator() -> folder_validator.FolderValidator:
+    chordate = models.Taxon.virtual(
+        valid_name="Chordata", rank=Rank.phylum, age=AgeClass.extant, parent=None
+    )
+    mammal = models.Taxon.virtual(
+        valid_name="Mammalia", rank=Rank.class_, age=AgeClass.extant, parent=chordate
+    )
+    bird = models.Taxon.virtual(
+        valid_name="Aves", rank=Rank.class_, age=AgeClass.extant, parent=chordate
+    )
+    tracks = models.Taxon.virtual(
+        valid_name="Vertebratichnia",
+        rank=Rank.unranked,
+        age=AgeClass.track,
+        parent=chordate,
+    )
+    family = models.Taxon.virtual(
+        valid_name="Pteraichnidae", rank=Rank.family, age=AgeClass.track, parent=tracks
+    )
+    genus = models.Taxon.virtual(
+        valid_name="Pteraichnus", rank=Rank.genus, age=AgeClass.track, parent=family
+    )
+    other = models.Taxon.virtual(
+        valid_name="Avipedia", rank=Rank.class_, age=AgeClass.track, parent=tracks
+    )
+    africa = models.Region.virtual(name="Africa", parent=None)
+    europe = models.Region.virtual(name="Europe", parent=None)
+    return folder_validator.FolderValidator(
+        [chordate, mammal, bird, tracks, family, genus, other],
+        [africa, europe],
+        [],
+        [
+            tuple(path.split("/"))
+            for path in (
+                "Mammalia",
+                "Aves",
+                "Chordata/Vertebratichnia/Avipedia",
+                "Chordata/Vertebratichnia/Pteraichnidae/Pteraichnus",
+                "Chordata/Vertebratichnia/Aves (ichnotaxa)/Inter-group/Africa",
+                "Chordata/Vertebratichnia/Aves (ichnotaxa)/Inter-group/Europe",
+            )
+        ],
+    )
+
+
+def test_producers_not_compared_with_trace_taxa(
+    trace_validator: folder_validator.FolderValidator,
+) -> None:
+    for path in ("Chordata/Vertebratichnia", "Chordata/Vertebratichnia/Avipedia"):
+        assert list(trace_validator.validate(article("Aves-tracks.pdf", path))) == []
+    assert list(trace_validator.validate(article("Pteraichnus.pdf", "Aves"))) == []
+
+
+def test_explicit_trace_producer_constraint(
+    trace_validator: folder_validator.FolderValidator,
+) -> None:
+    path = "Chordata/Vertebratichnia/Aves (ichnotaxa)"
+    assert list(trace_validator.validate(article("Aves-tracks.pdf", path))) == []
+    assert [
+        f.code for f in trace_validator.validate(article("Mammalia-tracks.pdf", path))
+    ] == ["taxon_mismatch"]
+
+
+def test_trace_taxa_still_checked_against_trace_taxa(
+    trace_validator: folder_validator.FolderValidator,
+) -> None:
+    assert [
+        f.code
+        for f in trace_validator.validate(
+            article("Pteraichnus.pdf", "Chordata/Vertebratichnia/Avipedia")
+        )
+    ] == ["taxon_mismatch"]
+    findings = list(
+        trace_validator.validate(
+            article("Pteraichnus.pdf", "Chordata/Vertebratichnia/Pteraichnidae")
+        )
+    )
+    assert [f.code for f in findings] == ["folder_too_broad"]
+    assert findings[0].suggestions == (
+        ("Chordata", "Vertebratichnia", "Pteraichnidae", "Pteraichnus"),
+    )
+
+
+def test_trace_collection_geography_is_still_checked(
+    trace_validator: folder_validator.FolderValidator,
+) -> None:
+    path = "Chordata/Vertebratichnia/Aves (ichnotaxa)/Inter-group"
+    findings = list(trace_validator.validate(article("Aves Africa-tracks.pdf", path)))
+    assert [f.code for f in findings] == ["folder_geography_too_broad"]
+    assert findings[0].suggestions == (tuple((path + "/Africa").split("/")),)
+    assert [
+        f.code
+        for f in trace_validator.validate(
+            article("Aves Africa-tracks.pdf", path + "/Europe")
+        )
+    ] == ["region_mismatch"]
+
+
+def codes(
+    validator: folder_validator.FolderValidator, name: str, path: str
+) -> list[str]:
+    art = article(name, path)
+    validator.original_names[art.id] = next(iter(validator.original_names.values()))
+    return [finding.code for finding in validator.validate(art)]
+
+
+def test_original_description_overrides_historical_genus(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Mus argurus nov.pdf", "Rodentia/Zyzomys") == []
+    art = article("Mus argurus nov.pdf", "Rodentia/Mus")
+    validator.original_names[art.id] = next(iter(validator.original_names.values()))
+    findings = list(validator.validate(art))
+    assert [f.code for f in findings] == ["taxon_mismatch"]
+    assert "Zyzomys argurus" in findings[0].message
+    assert "original-description Name(s)" in findings[0].message
+
+
+def test_unrelated_original_descriptions_are_not_subjects(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    next(iter(validator.original_names.values())).append(
+        models.Name.virtual(
+            original_name="Desmodus",
+            corrected_original_name="Desmodus",
+            original_citation=Article.virtual(),
+            taxon=validator.taxa["Desmodus"][0],
+        )
+    )
+    assert codes(validator, "Mus argurus nov.pdf", "Rodentia/Zyzomys") == []
+
+
+def test_too_broad_folder(validator: folder_validator.FolderValidator) -> None:
+    findings = list(validator.validate(article("Desmodus.pdf", "Chiroptera")))
+    assert [f.code for f in findings] == ["folder_too_broad"]
+    assert findings[0].suggestions == (("Chiroptera", "Desmodus"),)
+
+
+@pytest.mark.parametrize("path", ["Mammalia", "Mammalia/Eutheria"])
+def test_intermediate_folder_is_optional(path: str) -> None:
+    mammal = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Mammalia", rank=Rank.class_, parent=None
+    )
+    eutheria = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Eutheria", rank=Rank.infraclass, parent=mammal
+    )
+    bats = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Chiroptera", rank=Rank.order, parent=eutheria
+    )
+    rodents = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Rodentia", rank=Rank.order, parent=eutheria
+    )
+    validator = folder_validator.FolderValidator(
+        [mammal, eutheria, bats, rodents],
+        [],
+        [],
+        [("Mammalia", "Eutheria"), ("Chiroptera",), ("Rodentia",)],
+    )
+    for name in ("Eutheria.pdf", "Chiroptera, Rodentia.pdf"):
+        assert list(validator.validate(article(name, path))) == []
+
+
+@pytest.mark.parametrize("rank", [Rank.class_, Rank.order, Rank.family, Rank.genus])
+def test_primary_rank_folder_is_required(rank: Rank) -> None:
+    parent = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Parent", rank=Rank.root, parent=None
+    )
+    taxon = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Subject", rank=rank, parent=parent
+    )
+    validator = folder_validator.FolderValidator(
+        [parent, taxon], [], [], [("Parent", "Subject")]
+    )
+    findings = list(validator.validate(article("Subject.pdf", "Parent")))
+    assert [f.code for f in findings] == ["folder_too_broad"]
+    assert findings[0].suggestions == (("Parent", "Subject"),)
+
+
+@pytest.mark.parametrize(
+    "rank",
+    [
+        Rank.subclass,
+        Rank.superorder,
+        Rank.subfamily,
+        Rank.tribe,
+        Rank.subgenus,
+        Rank.species,
+    ],
+)
+def test_nonprimary_rank_folder_is_optional(rank: Rank) -> None:
+    parent = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Parent", rank=Rank.root, parent=None
+    )
+    taxon = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Subject", rank=rank, parent=parent
+    )
+    validator = folder_validator.FolderValidator(
+        [parent, taxon], [], [], [("Parent", "Subject")]
+    )
+    assert list(validator.validate(article("Subject.pdf", "Parent"))) == []
+    assert list(validator.validate(article("Subject.pdf", "Parent/Subject"))) == []
+
+
+def test_primary_ancestor_required_when_intermediate_folder_exists() -> None:
+    mammal = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Mammalia", rank=Rank.class_, parent=None
+    )
+    bats = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Chiroptera", rank=Rank.order, parent=mammal
+    )
+    suborder = models.Taxon.virtual(
+        age=AgeClass.extant,
+        valid_name="Yangochiroptera",
+        rank=Rank.suborder,
+        parent=bats,
+    )
+    validator = folder_validator.FolderValidator(
+        [mammal, bats, suborder],
+        [],
+        [],
+        [("Mammalia",), ("Chiroptera", "Yangochiroptera")],
+    )
+    findings = list(validator.validate(article("Yangochiroptera.pdf", "Mammalia")))
+    assert findings[0].suggestions == (("Chiroptera",),)
+    assert list(validator.validate(article("Yangochiroptera.pdf", "Chiroptera"))) == []
+
+
+def test_taxonomic_destination_precedes_regional_destination(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Desmodus Kenya.pdf", "Mammalia/Inter-group") == [
+        "folder_too_broad"
+    ]
+
+
+@pytest.mark.parametrize("path", ["Mammalia", "Mammalia/Inter-group"])
+def test_specific_taxon_without_folder_not_sent_to_intergroup(
+    validator: folder_validator.FolderValidator, path: str
+) -> None:
+    # Pan has no folder: absence of a taxonomic suggestion must not cause a
+    # fallback to Mammalia/Inter-group/Africa/Kenya.
+    assert codes(validator, "Pan Kenya.pdf", path) == []
+
+
+def test_multiple_taxa_can_use_matching_intergroup(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Desmodus, Mus Kenya.pdf", "Mammalia") == [
+        "folder_geography_too_broad"
+    ]
+    assert codes(validator, "Aves, Mammalia Kenya.pdf", "Inter-group") == [
+        "folder_geography_too_broad"
+    ]
+
+
+def test_unknown_taxon_not_sent_to_intergroup(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Unknown Kenya.pdf", "Mammalia") == []
+
+
+def test_broad_filename_requires_review(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Mammalia.pdf", "Chiroptera/Desmodus") == ["name_too_broad"]
+
+
+def test_mixed_classes(validator: folder_validator.FolderValidator) -> None:
+    assert codes(validator, "Aves, Mammalia.pdf", "Aves/Inter-group") == [
+        "taxon_mismatch"
+    ]
+    assert codes(validator, "Aves, Mammalia.pdf", "Inter-group") == []
+
+
+def test_new_subject_takes_precedence(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Mus argurus nov, Mammalia.pdf", "Rodentia/Zyzomys") == []
+
+
+def test_numbered_nov_group(validator: folder_validator.FolderValidator) -> None:
+    assert codes(validator, "Chiroptera 10nov.pdf", "Chiroptera/Desmodus") == [
+        "name_too_broad"
+    ]
+
+
+def test_unknown_subject_blocks_narrowing(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Desmodus, Unknown.pdf", "Chiroptera") == []
+
+
+def test_homonym_is_ambiguous_without_article_match(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Mus argurus nov.pdf", "Chiroptera")
+    assert list(validator.validate(art)) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "expected"),
+    [
+        ("Mammalia Kenya.pdf", "Mammalia/Inter-group/Europe", ["region_mismatch"]),
+        (
+            "Mammalia Europe.pdf",
+            "Mammalia/Inter-group/Europe/France",
+            ["name_geography_too_broad"],
+        ),
+        ("Mammalia Kenya.pdf", "Mammalia/Inter-group/Africa/Kenya", []),
+        ("Mammalia UK.pdf", "Mammalia/Inter-group/Europe/UK", []),
+        (
+            "Mammalia Kenya.pdf",
+            "Mammalia/Inter-group/Africa",
+            ["folder_geography_too_broad"],
+        ),
+        (
+            "Mammalia Kenya, France.pdf",
+            "Mammalia/Inter-group/Africa",
+            ["region_mismatch"],
+        ),
+    ],
+)
+def test_geography(
+    validator: folder_validator.FolderValidator,
+    name: str,
+    path: str,
+    expected: list[str],
+) -> None:
+    assert codes(validator, name, path) == expected
+
+
+def test_region_outside_intergroup_not_enforced(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Mammalia Kenya.pdf", "Mammalia/Europe") == []
+    assert validator.folder_scope(("Mammalia", "Europe")).region is None
+
+
+def test_regional_destination_for_review(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    findings = list(validator.validate(article("Kenya-review.pdf", "Various/Reviews")))
+    assert [f.code for f in findings] == ["folder_geography_too_broad"]
+    assert findings[0].suggestions == (("Inter-group", "Africa", "Kenya"),)
+
+
+def test_misleading_parse_is_reported(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Mus argurus-Hoplopleura nov.pdf", "Mammalia") == [
+        "filename"
+    ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Aves Paris types 11 (Pucheran 1854)", "Aves Solomon Is 3 (Ogilvie-Grant 1889)"],
+)
+def test_filename_parse_errors_reported_by_name_lint(
+    validator: folder_validator.FolderValidator, name: str
+) -> None:
+    art = article(name, "Aves/Inter-group")
+    art.kind = ArticleKind.reference
+    issues = list(lint.check_name(art, LintConfig(autofix=False)))
+    assert len(issues) == 1
+    assert "name failed to parse" in issues[0].message
+    assert list(validator.validate(art)) == []
+
+
+def test_numbered_topic_is_validated_as_an_article(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    name = "Mammalia fossil-BMNH 5 (Lydekker 1887).pdf"
+    assert codes(validator, name, "Mammalia") == []
+    assert codes(validator, name, "Chiroptera/Desmodus") == ["name_too_broad"]
+
+
+def test_pan_prefix_not_chimpanzees(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Pan-Unknown-definition.pdf", "Aves") == []
+    scope, findings = validator.scope(article("Pan-Aves-definition.pdf", "Aves"))
+    assert findings == ()
+    assert scope is not None
+    assert scope.subjects[0].taxon.valid_name == "Pan-Aves"
+
+
+def test_shared_pdf_article_and_read_only_wrapper(
+    validator: folder_validator.FolderValidator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(folder_validator, "get_validator", lambda: validator)
+    art = article("Desmodus", "Chiroptera")
+    art.kind = ArticleKind.reference
+    art.type = ArticleType.JOURNAL
+    assert list(lint.check_folder(art, LintConfig(autofix=True)))
+    assert art.path == "Chiroptera"
+    assert art.name == "Desmodus"
+
+
+def test_explicit_path_for_read_only_launcher_audit(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Desmodus", "Chiroptera")
+    assert list(validator.validate(art, path=("Chiroptera", "Desmodus"))) == []
+    assert art.path == "Chiroptera"
+
+
+def test_no_suggestion_to_broader_taxon(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    validator.taxon_folders.pop(validator.taxa["Desmodus"][0])
+    validator.taxon_folders.pop(validator.taxa["Chiroptera"][0])
+    assert codes(validator, "Desmodus.pdf", "Chiroptera") == []
+
+
+def test_folder_homonym_resolved_with_parent(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    other = models.Taxon.virtual(
+        age=AgeClass.extant, valid_name="Chiroptera", rank=Rank.order, parent=None
+    )
+    validator.taxa["Chiroptera"].append(other)
+    scope = validator.folder_scope(("Mammalia", "Chiroptera"))
+    assert scope.taxon == validator.taxa["Chiroptera"][0]
+    assert not scope.ambiguous_taxon
+    assert codes(validator, "Desmodus.pdf", "Mammalia/Chiroptera") == [
+        "folder_too_broad"
+    ]
+
+
+def test_unresolved_folder_homonym_blocks_suggestions(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    validator.taxa["Homonym"].extend(
+        models.Taxon.virtual(age=AgeClass.extant, valid_name="Homonym", parent=None)
+        for _ in range(2)
+    )
+    assert codes(validator, "Desmodus.pdf", "Mammalia/Homonym") == []
+
+
+def test_real_journal_is_not_misnamed(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Mammalia 12.pdf", "Mammalia")
+    art.citation_group = models.CitationGroup.virtual(name="Mammalia")
+    assert list(validator.validate(art)) == []
+
+
+@pytest.mark.parametrize(
+    "path", ["Various/Non-chordates/Plantae", "Mammalia/Other and indeterminate"]
+)
+def test_geography_preserves_special_collection(
+    validator: folder_validator.FolderValidator, path: str
+) -> None:
+    assert codes(validator, "Kenya.pdf", path) == []
+
+
+def test_geography_does_not_suggest_catalog_collection(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    kenya = validator.region("Kenya")
+    assert kenya is not None
+    validator.region_folders[kenya] = [
+        ("Mammalia", "Inter-group", "Catalogs", "Africa", "Kenya")
+    ]
+    assert codes(validator, "Mammalia Kenya.pdf", "Mammalia/Inter-group") == [
+        "folder_geography_too_broad"
+    ]
+    findings = list(
+        validator.validate(article("Mammalia Kenya.pdf", "Mammalia/Inter-group"))
+    )
+    assert findings[0].suggestions == (("Mammalia", "Inter-group", "Africa"),)
+
+
+@pytest.mark.parametrize("name", ["Mammalia Europe Paris.pdf", "Mammalia W Europe.pdf"])
+def test_unresolved_geographic_detail_may_explain_narrow_folder(
+    validator: folder_validator.FolderValidator, name: str
+) -> None:
+    assert codes(validator, name, "Mammalia/Inter-group/Europe/France") == []
+
+
+def test_split_region_name(validator: folder_validator.FolderValidator) -> None:
+    region = models.Region.virtual(name="Mato Grosso do Sul", parent=None)
+    validator.regions[region.name].append(region)
+    scope, _ = validator.scope(article("Mammalia Mato Grosso do Sul.pdf", ""))
+    assert scope is not None
+    assert scope.regions == (region,)
+    assert scope.precise_regions
+
+
+def test_generic_nov_uses_all_matching_described_species(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Mus nov.pdf", "Rodentia/Zyzomys")
+    first = next(iter(validator.original_names.values()))[0]
+    second = models.Name.virtual(
+        original_name="Mus other",
+        corrected_original_name="Mus other",
+        taxon=models.Taxon.virtual(
+            age=AgeClass.extant,
+            valid_name="Zyzomys other",
+            parent=validator.taxa["Zyzomys"][0],
+        ),
+    )
+    validator.original_names[art.id] = [first, second]
+    scope, _ = validator.scope(art)
+    assert scope is not None
+    assert scope.subjects[0].taxon == validator.taxa["Zyzomys"][0]
+    assert list(validator.validate(art)) == []

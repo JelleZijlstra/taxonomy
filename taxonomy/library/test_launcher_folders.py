@@ -1,5 +1,6 @@
 """Finder folder moves use stable Article IDs and never infer renames."""
 
+from collections.abc import Iterator
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -71,12 +72,16 @@ def test_ambiguous_launcher_moves_are_not_adopted(
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_check_reconciles_folder_only_outside_dry_run(
-    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, dry_run: bool
+    catalog: Catalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    dry_run: bool,
 ) -> None:
     write(tmp_path, Path("Primates/paper.pdf.taxonomy"), range_article(catalog))
     article = SimpleNamespace(name="paper.pdf", path=None, load=Mock())
     monkeypatch.setattr(Article, "get", Mock(return_value=article))
-    monkeypatch.setattr("taxonomy.library.service.enabled", lambda: True)
     monkeypatch.setattr(
         "taxonomy.library.service.configured_library",
         lambda: nullcontext(SimpleNamespace(catalog=catalog)),
@@ -93,18 +98,52 @@ def test_check_reconciles_folder_only_outside_dry_run(
     )
     oversized = Mock()
     monkeypatch.setattr(check, "oversized_folders", oversized)
+    scanned_roots = []
+    original_rglob = Path.rglob
+
+    def rglob(path: Path, pattern: str) -> Iterator[Path]:
+        scanned_roots.append(path)
+        return original_rglob(path, pattern)
+
+    monkeypatch.setattr(Path, "rglob", rglob)
     check.check(dry_run=dry_run)
+    assert scanned_roots == [tmp_path]
     assert article.path == (None if dry_run else "Primates")
-    oversized.assert_called_once_with()
+    oversized.assert_called_once()
+    assert callable(oversized.call_args.kwargs["progress"])
+    output = capsys.readouterr().out
+    assert "Validating launchers: done" in output
+    assert "Library check complete" in output
+    assert ("Reconciling launcher folder moves" in output) == (not dry_run)
 
 
 @pytest.mark.parametrize("backed", [True, False])
-@pytest.mark.parametrize("managed", [True, False])
 def test_lint_preserves_shared_pdf_launcher_folder(
-    monkeypatch: pytest.MonkeyPatch, *, backed: bool, managed: bool
+    monkeypatch: pytest.MonkeyPatch, *, backed: bool
 ) -> None:
     article = Article.virtual(name="paper", kind=ArticleKind.reference, path="Primates")
     monkeypatch.setattr(Article, "has_pdf", lambda _: backed)
-    monkeypatch.setattr(lint, "library_enabled", lambda: managed)
     findings = list(lint.check_path(article, LintConfig(autofix=False)))
-    assert bool(findings) == (not backed or not managed)
+    assert bool(findings) == (not backed)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_check_prompts_for_duplicate_repair_only_when_writable(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, dry_run: bool
+) -> None:
+    launcher = range_article(catalog)
+    write(tmp_path, Path("paper.pdf.taxonomy"), launcher)
+    old = write(tmp_path, Path("old-name.pdf.taxonomy"), launcher)
+    monkeypatch.setattr(
+        "taxonomy.library.service.configured_library",
+        lambda: nullcontext(SimpleNamespace(catalog=catalog)),
+    )
+    monkeypatch.setattr(
+        config, "get_options", lambda: SimpleNamespace(launcher_path=tmp_path)
+    )
+    monkeypatch.setattr(check, "oversized_folders", Mock())
+    confirm = Mock(return_value=True)
+    monkeypatch.setattr("taxonomy.getinput.yes_no", confirm)
+    check.check(dry_run=dry_run)
+    assert confirm.call_count == (0 if dry_run else 1)
+    assert old.exists() == dry_run

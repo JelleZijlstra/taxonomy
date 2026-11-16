@@ -1,4 +1,4 @@
-"""Model bridge. Legacy mode and virtual intake never initialize library state."""
+"""Model bridge with storage-independent metadata reads and explicit file access."""
 
 import json
 from collections.abc import Iterator
@@ -6,8 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from taxonomy import config
-
+from .catalog import Catalog
 from .references import (
     ConflictError,
     DownloadPolicy,
@@ -16,21 +15,14 @@ from .references import (
     PDFReference,
     verify,
 )
-from .service import configured_library
-from .service import enabled as enabled
-
-
-def legacy_path(obj: Any) -> Path | None:
-    if obj.clirm_table_name == "item_file" or obj.isfile():
-        return obj.get_legacy_path()
-    return None
+from .service import configured_catalog, configured_library
 
 
 def primary(obj: Any) -> FileRef | None:
-    if not enabled() or obj.is_virtual:
+    if obj.is_virtual:
         return None
-    with configured_library() as library:
-        return library.catalog.primary(obj.clirm_table_name, obj.id)
+    with configured_catalog() as catalog:
+        return catalog.primary(obj.clirm_table_name, obj.id)
 
 
 @contextmanager
@@ -43,9 +35,7 @@ def local_path(
         return
     with (
         configured_library() as library,
-        library.local_file(
-            reference, policy=policy, use=use, legacy=legacy_path(obj)
-        ) as path,
+        library.local_file(reference, policy=policy, use=use) as path,
     ):
         yield path
 
@@ -60,8 +50,6 @@ def review_path(obj: Any) -> Path:
         return obj.get_path()
     with configured_library() as library:
         path = library.cache.peek(reference)
-    if path is None:
-        path = legacy_path(obj)
     if path is None or not path.is_file():
         raise NotAvailableOffline(reference.sha256)
     verify(path, reference)
@@ -69,32 +57,29 @@ def review_path(obj: Any) -> Path:
 
 
 def backing(article: Any) -> PDFReference | None:
-    if not enabled() or article.is_virtual:
+    if article.is_virtual:
         return None
-    with configured_library() as library:
-        return library.catalog.backing(article.id)
+    with configured_catalog() as catalog:
+        return catalog.backing(article.id)
 
 
-def source(reference: PDFReference, *, legacy: Path | None = None) -> Any:
+def source(reference: PDFReference) -> Any:
     from taxonomy.db.models.article.pdf import PDFSource
 
-    with configured_library() as library:
-        path = library.cache.path(reference.file)
     return PDFSource(
-        path,
+        Path(),
         reference.start_page,
         reference.end_page,
         reference.auxiliary_ranges,
         reference.cache_key(),
         reference,
-        legacy,
     )
 
 
 def pdf_reference(
     article: Any, *, seen: frozenset[int] = frozenset()
 ) -> PDFReference | None:
-    if not enabled() or article.is_virtual:
+    if article.is_virtual:
         return None
     from taxonomy.db.constants import ArticleKind
     from taxonomy.db.models.article.article import ArticleTag
@@ -144,7 +129,6 @@ def open_document(obj: Any) -> bool:
     if obj.clirm_table_name == "article" and obj.kind is ArticleKind.redirect:
         return False
     file = primary(obj)
-    owns_file = file is not None
     if obj.clirm_table_name == "article":
         if obj.kind is ArticleKind.removed:
             raise ValueError("Article has been removed")
@@ -153,11 +137,9 @@ def open_document(obj: Any) -> bool:
             file = reference.file
     if file is None:
         return False
-    legacy = legacy_path(obj) if owns_file else None
     with configured_library() as library:
         library.open(
             file,
-            legacy=legacy,
             name=obj.name if obj.clirm_table_name == "article" else obj.filename,
             selection=reference if obj.clirm_table_name == "article" else None,
         )
@@ -182,46 +164,6 @@ def promote(
     old = primary(obj)
     if expected not in ("current", old.file_id if old else None):
         raise ConflictError("Primary changed since operation was reviewed")
-    # In mixed mode the first replacement must retain the previous local scan,
-    # so existing page selections can be bound to it before choosing a new scan.
-    legacy = legacy_path(obj)
-    if old is None and legacy is not None and legacy.is_file():
-        with configured_library(writable=True) as library:
-            operation = library.begin_operation(
-                legacy,
-                owner=obj.clirm_table_name,
-                owner_id=obj.id,
-                expected=None,
-                reason="Preserve legacy primary",
-            )
-            old = library.stage(legacy)
-            intent = json.loads(operation.read_text())
-            if old.identity() != {
-                key: intent[key] for key in ("sha256", "size_bytes", "media_type")
-            }:
-                raise ConflictError("Legacy source changed since promotion was planned")
-            with library.catalog.transaction():
-                library.check_operation(guard if guard is not None else intent)
-                library.catalog.promote(
-                    obj.clirm_table_name,
-                    obj.id,
-                    old,
-                    expected=None,
-                    reason="Preserve legacy primary",
-                )
-                if guard is not None:
-                    guard = {
-                        **guard,
-                        **library.operation_guard(obj.clirm_table_name, obj.id),
-                    }
-            library.record_staging_owner(old, obj.clirm_table_name, obj.id)
-            library.journal(
-                old,
-                original=str(legacy.resolve()),
-                owner=obj.clirm_table_name,
-                owner_id=obj.id,
-            )
-            library.finish_operation(operation, old)
     with configured_library(writable=True) as library:
         operation = library.begin_operation(
             path,
@@ -236,7 +178,7 @@ def promote(
             raise ConflictError("Source changed since promotion was planned")
         with library.catalog.transaction():
             library.check_operation(guard if guard is not None else intent)
-            freeze_dependents(library, obj)
+            freeze_dependents(library.catalog, obj)
             library.catalog.promote(
                 obj.clirm_table_name,
                 obj.id,
@@ -311,11 +253,11 @@ def resume_operation(identity: str) -> None:
         library.finish_operation(path, promoted)
 
 
-def freeze_dependents(library: Any, obj: Any) -> None:
+def freeze_dependents(catalog: Catalog, obj: Any) -> None:
     for article in dependents(obj):
         reference = pdf_reference(article)
         if reference is not None:
-            library.catalog.bind(article.id, reference, "Frozen before source change")
+            catalog.bind(article.id, reference, "Frozen before source change")
 
 
 def rebind(
@@ -328,7 +270,7 @@ def rebind(
             expected.cache_key() if expected else None
         ):
             raise ConflictError("Backing changed since review")
-        freeze_dependents(library, article)
+        freeze_dependents(library.catalog, article)
         if expected is not None and library.catalog.backing(article.id) is None:
             library.catalog.bind(
                 article.id, expected, "Retain source before correction"
@@ -355,45 +297,35 @@ def dependents(obj: Any) -> Iterator[Any]:
         pending.extend(article.get_children())
 
 
-def preserve_legacy(obj: Any) -> None:
-    if not enabled() or obj.is_virtual or primary(obj) is not None:
-        return
-    path = legacy_path(obj)
-    if path is not None and path.is_file():
-        promote(obj, path, reason="Retain legacy bytes before metadata change")
-
-
 def bind_article(article: Any) -> None:
-    if article.is_virtual or not enabled():
+    if article.is_virtual:
         return
     reference = pdf_reference(article)
     if reference is not None and primary(article) is None:
-        with configured_library(writable=True) as library:
-            library.catalog.bind(article.id, reference, "Article intake")
+        with configured_catalog(writable=True) as catalog:
+            catalog.bind(article.id, reference, "Article intake")
     if reference is not None:
         article.write_launcher()
 
 
 def preserve_merge(source_obj: Any, target: Any) -> None:
-    if not enabled() or source_obj.is_virtual:
+    if source_obj.is_virtual:
         return
     source_obj.clirm.check_writable()
-    with configured_library(writable=True) as library, library.catalog.transaction():
-        db = library.catalog.connection
+    with configured_catalog(writable=True) as catalog, catalog.transaction():
+        db = catalog.connection
         frozen = None
-        if library.catalog.primary("article", source_obj.id) is None:
-            frozen = library.catalog.backing(source_obj.id) or pdf_reference(source_obj)
+        if catalog.primary("article", source_obj.id) is None:
+            frozen = catalog.backing(source_obj.id) or pdf_reference(source_obj)
         if frozen is not None:
-            freeze_dependents(library, source_obj)
+            freeze_dependents(catalog, source_obj)
             # Keep ranges even when the target already has another preferred scan.
             db.execute(
                 "INSERT OR IGNORE INTO library_association VALUES ('article',?,?,'secondary',?)",
                 (target.id, frozen.file.file_id, frozen.to_json()),
             )
             if primary(target) is None and pdf_reference(target) is None:
-                library.catalog.bind(
-                    target.id, frozen, f"Merged from Article {source_obj.id}"
-                )
+                catalog.bind(target.id, frozen, f"Merged from Article {source_obj.id}")
             db.execute(
                 "INSERT INTO library_history(owner_type,owner_id,old_file,new_file,reason,created_at) VALUES ('article',?,NULL,?,?,datetime('now'))",
                 (
@@ -436,12 +368,3 @@ def preserve_merge(source_obj: Any, target: Any) -> None:
             ),
         )
     target.load()
-
-
-def legacy_mutation_allowed(obj: Any) -> None:
-    if primary(obj) is not None or (
-        enabled() and config.get_options().library_mode == "remote"
-    ):
-        raise ValueError(
-            "Managed documents are immutable; use promote_file() with a new staged copy"
-        )

@@ -1,6 +1,6 @@
 """Setting the path on a newly added file."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from itertools import islice
 
 from taxonomy import getinput, uitools
@@ -40,9 +40,15 @@ def full_path_suggestions(art: Article) -> bool:
     return False
 
 
-def get_folder_interactively(callbacks: getinput.CallbackMap = {}) -> Sequence[str]:
+def get_folder_interactively(
+    callbacks: getinput.CallbackMap = {},
+    *,
+    folders: Mapping[str, Collection[tuple[str, ...]]] | None = None,
+) -> Sequence[str]:
     """Build a folder path, using full path names from anywhere."""
-    occurrences = Article.get_foldertree().folder_name_occurrences
+    occurrences = (
+        Article.get_foldertree().folder_name_occurrences if folders is None else folders
+    )
     chosen = getinput.get_with_completion(
         message="folder> ",
         options=occurrences,

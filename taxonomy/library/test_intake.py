@@ -40,7 +40,6 @@ def library(
             launcher_path=tmp_path / "launchers",
         ),
     )
-    monkeypatch.setattr(check, "enabled", lambda: True)
     monkeypatch.setattr(check, "newcheck", Mock())
     monkeypatch.setattr(check, "burstcheck", Mock())
     monkeypatch.setattr(check, "oversized_folders", Mock())

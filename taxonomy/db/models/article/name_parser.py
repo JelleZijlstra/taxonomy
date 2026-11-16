@@ -80,7 +80,9 @@ class NameParser:
             self.parse_for_phrase(name)
         elif name.startswith("MS "):
             self.parse_ms_phrase(name)
-        elif re.search(r"^[A-Za-z\-\s]+ (\d+)(\(\d+\))?$", name):
+        elif self.authorship == (None, None) and re.search(
+            r"^[A-Za-z\s]+ (\d+)(\(\d+\))?$", name
+        ):
             self.parse_full_issue(name)
         else:
             self.parse_normal_name(name)
@@ -433,6 +435,20 @@ class NameParser:
                     current_minor += " "
                 minor, input = self.get_first_word(input)
                 current_minor += minor
+        numbered_locality_major: tuple[str, ...] | None = None
+        for major, minor in places:
+            if minor.isdigit():
+                # Preserve a shared locality name in "Crevillente 15, 16".
+                if major != numbered_locality_major:
+                    self.add_error(
+                        f"Bare number {minor!r} as geographic detail: use a '(N)' suffix"
+                        " for a series installment, or clarify the locality"
+                    )
+                    numbered_locality_major = None
+            elif re.search(r"[A-Za-z].*\d$", minor):
+                numbered_locality_major = major
+            else:
+                numbered_locality_major = None
         out["geography"] = places
         return out
 
@@ -494,7 +510,7 @@ class NameParser:
     # None on failure to find a word.
     @classmethod
     def find_term(cls, haystack: str, terms: set[str]) -> tuple[str, str] | None:
-        for term in terms:
+        for term in sorted(terms, key=lambda term: (-len(term), term)):
             if haystack.startswith(term):
                 new_hay = haystack[len(term) :]
                 if not new_hay or new_hay[0] in (",", " ", "-"):

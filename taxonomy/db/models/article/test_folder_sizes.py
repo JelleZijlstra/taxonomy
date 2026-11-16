@@ -1,11 +1,14 @@
 """Folder-size reports follow the current launcher tree, without database writes."""
 
 import subprocess
+from collections.abc import Collection
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
+from taxonomy.db.constants import ArticleKind
 
 from . import check
 from .article import Article
@@ -15,7 +18,6 @@ from .article import Article
 def launchers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "launchers"
     root.mkdir()
-    monkeypatch.setattr(check, "enabled", lambda: True)
     monkeypatch.setattr(
         check,
         "_options",
@@ -84,14 +86,45 @@ def test_child_directories_count_with_the_existing_double_limit(
     assert ".: 6\n" in capsys.readouterr().out
 
 
-def test_legacy_folder_report_still_uses_database_tree(
+def test_open_dir_uses_current_directories_including_empty_ones(
     launchers: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(check, "enabled", lambda: False)
-    tree = Mock()
-    tree.print_if_too_big.return_value = []
-    monkeypatch.setattr(
-        Article, "get_foldertree", lambda: SimpleNamespace(count_tree=tree)
+    from taxonomy import getinput
+
+    folder = launchers / "Carnivora" / "Mustelidae" / "Mustelinae"
+    folder.mkdir(parents=True)
+    opener = Mock()
+    monkeypatch.setattr(subprocess, "check_call", opener)
+
+    def choose(*, options: Collection[str], **kwargs: object) -> str:
+        assert "Mustelinae" in options
+        return "Mustelinae"
+
+    monkeypatch.setattr(getinput, "get_with_completion", choose)
+    check.open_dir()
+    opener.assert_called_once_with(["open", folder])
+
+
+def test_folder_cache_loads_completely_and_refreshes_after_save(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from .folder_tree import FolderTree
+
+    first = Article.virtual(name="First.pdf", path="First", kind=ArticleKind.electronic)
+    second = Article.virtual(
+        name="Second.pdf", path="Mustelinae", kind=ArticleKind.electronic
     )
-    check.oversized_folders(limit=17)
-    tree.print_if_too_big.assert_called_once_with(limit=17)
+    partial = FolderTree([first])
+    monkeypatch.setattr(Article, "folder_tree", partial)
+    monkeypatch.setattr(Article, "_folder_tree_loaded", False)
+    select = Mock(return_value=[first, second])
+    monkeypatch.setattr(Article, "select_valid", select)
+    assert "Mustelinae" in Article.get_foldertree().folder_name_occurrences
+    Article.get_foldertree()
+    select.assert_called_once()
+
+    second.path = "Renamed"
+    Article.save_event.trigger(second)
+    folders = Article.get_foldertree().folder_name_occurrences
+    assert "Renamed" in folders and "Mustelinae" not in folders
+    assert select.call_count == 2

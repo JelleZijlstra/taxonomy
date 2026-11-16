@@ -17,7 +17,9 @@ from .service import Library, make_archive, make_backup
 from .transfers import transfer_many
 
 
-def inventory(*, hash_files: bool = False) -> dict[str, object]:
+def inventory(
+    *, article_root: Path, item_file_root: Path, hash_files: bool = False
+) -> dict[str, object]:
     from taxonomy import config
     from taxonomy.db.models import Article, ItemFile
 
@@ -26,7 +28,11 @@ def inventory(*, hash_files: bool = False) -> dict[str, object]:
         for obj in model.select():
             if isinstance(obj, Article) and not obj.kind.is_electronic():
                 continue
-            path = obj.get_legacy_path()
+            path = (
+                article_root / obj.relative_path() / obj.name
+                if isinstance(obj, Article)
+                else item_file_root / obj.filename
+            )
             row: dict[str, Any] = {
                 "owner": obj.clirm_table_name,
                 "id": obj.id,

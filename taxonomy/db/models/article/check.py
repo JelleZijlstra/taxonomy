@@ -5,7 +5,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -15,7 +15,6 @@ from taxonomy.db import models
 from taxonomy.db.constants import ArticleKind
 from taxonomy.db.models.base import get_static_callbacks
 from taxonomy.library.references import FileRef, digest
-from taxonomy.library.service import enabled
 
 from .add_data import add_data_for_new_file
 from .article import Article, ArticleTag
@@ -43,30 +42,7 @@ class LsFile(NamedTuple):
         return "/".join(self.raw_path)
 
 
-FileList = dict[str, Article]
 LsFileList = dict[str, LsFile]
-
-
-def build_lslist() -> LsFileList:
-    # Gets list of files into self.lslist, an array of results (Article form).
-    lslist: LsFileList = {}
-    print("acquiring list of files... ", end="", flush=True)
-    library = _options.library_path
-    for dirpath, _, filenames in os.walk(library):
-        path = Path(dirpath).relative_to(library)
-        for filename in filenames:
-            ext = Path(filename).suffix
-            if not ext or not ext[1:].isalpha():
-                continue
-            parts = [part for part in path.parts if part]
-            file = LsFile(path, filename, parts)
-            if filename in lslist:
-                print(f"---duplicate {filename}---")
-                print(file.path)
-                print(lslist[filename].path)
-            lslist[filename] = file
-    print(f"processed ({len(lslist)} found)")
-    return lslist
 
 
 def build_newlist(
@@ -95,38 +71,14 @@ def build_newlist(
     return out
 
 
-def build_csvlist() -> FileList:
-    print("acquiring database list... ", end="", flush=True)
-    csvlist = {
-        f.name: f
-        for f in Article.select_valid().filter(
-            Article.kind.is_in(
-                (ArticleKind.electronic, ArticleKind.alternative_version)
-            )
-        )
-    }
-    print(f"done ({len(csvlist)} found)")
-    return csvlist
-
-
-_has_run_full_check = False
-
-
 @CS.register
 def check_new() -> None:
     """Intake new files and finish remote uploads and backups.
 
-    In legacy mode the first run invokes full check() to fill the path caches.
-    In managed mode also retry previously interrupted archiving, even with no
+    Also retry previously interrupted archiving, even with no
     new files. Failed uploads retain local bytes for the next check_new().
 
     """
-    if not _has_run_full_check and not enabled():
-        check()
-        return
-    if not enabled():
-        _check_new_files()
-        return
     from taxonomy.library.intake import finish_intake, intake_sources
     from taxonomy.library.service import configured_library
 
@@ -165,200 +117,47 @@ def _check_new_files(registered: dict[Path, FileRef] | None = None) -> None:
 
 @CS.register
 def check(*, dry_run: bool = False) -> None:
-    """Checks the catalog for things to be changed:
-    - Checks whether there are any files in the catalog that are not in the
-        library
-    - Checks whether there are any files in the library that are not in the
-        catalog
-    - Checks whether there are new files in temporary storage that need to be
-        added to the library
-    """
-    from taxonomy.library.service import configured_library, enabled
+    """Audit receipts and launchers, reconcile folder moves, and report folder sizes."""
+    from taxonomy.library.audit import audit
+    from taxonomy.library.launchers import folder_moves, repair_launchers
+    from taxonomy.library.service import configured_library
 
-    if enabled():
-        from taxonomy.library.audit import audit
-        from taxonomy.library.launchers import folder_moves
+    def progress(message: str) -> None:
+        print(message, flush=True)
 
-        with configured_library() as library:
-            findings = list(
-                audit(
-                    library.catalog,
-                    config.get_options().launcher_path,
-                    local_roots=[_options.library_path, _options.item_file_path],
-                )
+    options = config.get_options()
+    started = time.monotonic()
+    with configured_library() as library:
+        findings = []
+        for finding in audit(library.catalog, options.launcher_path, progress=progress):
+            findings.append(finding)
+            progress(f"{finding.kind}: {finding.subject}: {finding.detail}")
+        if not dry_run:
+            progress("Reviewing launcher duplicates and names...")
+            findings = repair_launchers(
+                library.catalog,
+                options.launcher_path,
+                findings,
+                confirm=lambda message: getinput.yes_no(message, default=False),
             )
-            for finding in findings:
-                print(f"{finding.kind}: {finding.subject}: {finding.detail}")
-            if not dry_run:
-                for identity, name, old_path, new_path in folder_moves(
-                    library.catalog, config.get_options().launcher_path, findings
-                ):
-                    article = Article.get(id=identity)
-                    article.load()
-                    if (article.name, article.path) != (name, old_path):
-                        print(
-                            f"Article {identity} changed during check; leaving folder unchanged"
-                        )
-                        continue
-                    article.path = new_path
+            progress("Reconciling launcher folder moves...")
+            for identity, name, old_path, new_path in folder_moves(
+                library.catalog, options.launcher_path, findings
+            ):
+                article = Article.get(id=identity)
+                article.load()
+                if (article.name, article.path) != (name, old_path):
                     print(
-                        f"Updated Article {identity} folder: {old_path!r} -> {new_path!r}"
+                        f"Article {identity} changed during check; leaving folder unchanged"
                     )
-        oversized_folders()
-        return
-    # always get new ls list, since changes may have occurred since previous check()
-    lslist = build_lslist()
-    if not lslist:
-        print("found no files in lslist")
-        return
-    csvlist = build_csvlist()
-    try:
-        # check whether all files in the actual library are in the catalog
-        lscheck(lslist, csvlist, dry_run=dry_run)
-        # check whether all files in the catalog are in the actual library
-        csvcheck(lslist, csvlist, dry_run=dry_run)
-        # check whether there are any new files to be added
-        newcheck(dry_run=dry_run)
-        newcheck(downloads_folder=True, dry_run=dry_run)
-        # check whether there are any files to be burst
-        burstcheck(dry_run=dry_run)
-        # check if folders are too large
-        oversized_folders()
-        global _has_run_full_check
-        _has_run_full_check = True
-    except uitools.EndOfInput as e:
-        print(f"Exiting from check ({e!r})")
-
-
-def setpath(art: Article, fromfile: LsFile, *, verbose: bool = True) -> None:
-    if art.path != fromfile.path:
-        if verbose:
-            print(f"Updating folders for file {art.name}")
-            print(f"Stored path: {art.path}")
-            print(f"New path: {fromfile.path}")
-
-        art.path = fromfile.path
-
-
-def csvcheck(lslist: LsFileList, csvlist: FileList, *, dry_run: bool = False) -> bool:
-    # check CSV list for problems
-    # - detect articles in catalog that are not in the actual library
-    # - correct filepaths
-    print("checking whether cataloged articles are in library... ", end="")
-    Article.folder_tree.reset()
-    for name, file in csvlist.items():
-        # if file already exists in right place
-        if name in lslist:
-            # update path
-            if not dry_run:
-                setpath(file, lslist[name])
-        else:
-            print()
-            header = f"Could not find file {name}"
-            if dry_run:
-                print(header)
-                continue
-            cmd, _ = uitools.menu(
-                head=header,
-                options={
-                    "i": "give information about this file",
-                    "r": "remove this file from the catalog",
-                    "m": "move to the next component",
-                    "s": "skip this file",
-                    "q": "quit the program",
-                    "e": "edit the file",
-                    "red": "redirect the file to another file",
-                },
-                process={
-                    "i": uitools.make_callback(file.full_data),
-                    "e": uitools.make_callback(file.edit),
-                    "q": uitools.stop_callback("csvcheck"),
-                    "m": lambda *args: False,
-                },
-            )
-            if cmd == "r":
-                file.remove(force=True)
-            elif cmd == "red":
-                target = Article.getter(None).get_one(
-                    "Please enter the redirect target: ", allow_empty=False
+                    continue
+                article.path = new_path
+                print(
+                    f"Updated Article {identity} folder: {old_path!r} -> {new_path!r}"
                 )
-                file.merge(target)
-            elif cmd == "s":
-                break
-            elif cmd == "m":
-                return False
-        Article.folder_tree.add(file)
-    print("done")
-    return True
-
-
-def _lscheck_name(
-    name: str, lsfile: LsFile, csvlist: FileList, *, dry_run: bool = False
-) -> bool:
-    """Return whether lscheck() should return immediately."""
-    if name in csvlist:
-        return False
-    print()
-    header = f"Could not find file {name} in catalog"
-    if dry_run:
-        print(header)
-        return False
-
-    def add(cmd: str, data: object) -> bool:
-        existing = Article.maybe_get(name)
-        if existing is not None and existing.isredirect():
-            print("There is already a redirect here.")
-            return True
-        file = Article.make(name=name, path=lsfile.path, kind=ArticleKind.electronic)
-        add_data_for_new_file(file)
-        return False
-
-    def remover(cmd: str, data: object) -> bool:
-        path = _options.library_path / lsfile.path / lsfile.name
-        path.unlink()
-        return False
-
-    def opener(cmd: str, data: object) -> bool:
-        path = _options.library_path / lsfile.path / lsfile.name
-        subprocess.check_call(["open", path])
-        return True
-
-    def dir_opener(cmd: str, data: object) -> bool:
-        path = _options.library_path / lsfile.path
-        subprocess.check_call(["open", path])
-        return True
-
-    cmd, _ = uitools.menu(
-        head=header,
-        options={
-            "a": "add the file to the catalog",
-            "s": "skip this file",
-            "q": "quit the program",
-            "m": "move to the next component of the catalog",
-            "r": "remove this file",
-            "o": "open this file",
-            "d": "open this directory",
-        },
-        process={
-            "q": uitools.stop_callback("lscheck"),
-            "r": remover,
-            "o": opener,
-            "d": dir_opener,
-            "a": add,
-        },
-    )
-    return cmd == "m"
-
-
-def lscheck(lslist: LsFileList, csvlist: FileList, *, dry_run: bool = False) -> bool:
-    # check LS list for errors
-    # - Detect articles in the library that are not in the catalog.
-    print("checking whether articles in library are in catalog... ")
-    for name, lsfile in lslist.items():
-        if _lscheck_name(name, lsfile, csvlist, dry_run=dry_run):
-            return True
-    print("done")
-    return True
+    Article.clear_folder_cache()
+    oversized_folders(progress=progress)
+    progress(f"Library check complete ({time.monotonic() - started:.0f}s)")
 
 
 def burstcheck(*, dry_run: bool = False) -> bool:
@@ -475,34 +274,15 @@ def add_new_file(
             return False
         case "i":
             # Create an ItemFile instead of an Article, then burst it.
-            if enabled():
-                cg = models.CitationGroup.getter(None).get_one("Citation group> ")
-                if cg is None:
-                    return False
-                managed_item = models.ItemFile.create(
-                    filename=file.name, citation_group=cg
-                )
-                managed_item.promote_file(
-                    file.base_path / file.name, reason="Interactive ItemFile intake"
-                )
-                managed_item.edit()
-                managed_item.burst()
-                return True
-            target_dir = _options.item_file_path
-            target_dir.mkdir(parents=True, exist_ok=True)
-            src = file.base_path / file.name
-            dst = target_dir / file.name
-            if dst.exists():
-                print(f"Destination already exists: {dst}")
-                if not getinput.yes_no("Overwrite? "):
-                    return False
-                dst.unlink()
-            shutil.move(str(src), str(dst))
-            itf = models.ItemFile.create_from_filename(file.name)
-            if itf is None:
+            cg = models.CitationGroup.getter(None).get_one("Citation group> ")
+            if cg is None:
                 return False
-            print(f"Created {itf}")
-            itf.burst()
+            managed_item = models.ItemFile.create(filename=file.name, citation_group=cg)
+            managed_item.promote_file(
+                file.base_path / file.name, reason="Interactive ItemFile intake"
+            )
+            managed_item.edit()
+            managed_item.burst()
             return True
         case "":
             pass
@@ -518,14 +298,9 @@ def add_new_file(
     if not determine_path(article):
         print("Unable to determine folder")
         return False
-    if enabled():
-        article.promote_file(
-            file.base_path / file.name, reason="Interactive Article intake"
-        )
-    else:
-        subprocess.check_call(
-            ["mv", "-n", str(file.base_path / file.name), str(article.get_path())]
-        )
+    article.promote_file(
+        file.base_path / file.name, reason="Interactive Article intake"
+    )
     if item_file_tag is not None:
         article.add_tag(item_file_tag)
     add_data_for_new_file(article)
@@ -572,12 +347,9 @@ def check_for_existing_file(lsfile: LsFile) -> str | None:
     def replacer(cmd: str, data: object) -> bool:
         assert existing is not None
         file = existing.resolve_redirect()
-        if enabled():
-            file.promote_file(
-                lsfile.base_path / lsfile.name, reason="Interactive replacement"
-            )
-        else:
-            shutil.move(str(lsfile.base_path / lsfile.name), str(file.get_path()))
+        file.promote_file(
+            lsfile.base_path / lsfile.name, reason="Interactive replacement"
+        )
         file.store_pdf_content(force=True)
         file.edit()
         return False
@@ -639,7 +411,7 @@ def burst(
     # Bursting an ItemFile always preserves the source.
     print(f"Bursting file {lsfile.name!r}. Opening file.")
     # Use the file's base_path, not a fixed folder, so callers can burst from
-    # either the burst folder or other locations (e.g., item_file_path).
+    # either the burst folder or other explicit input locations.
     full_path = lsfile.base_path / lsfile.name
     PDFSource(full_path).validate()
     subprocess.check_call(["open", str(full_path)])
@@ -718,10 +490,9 @@ def burst(
                         issue=item_file.issue,
                     )
                     if article is not None:
-                        if enabled():
-                            from taxonomy.library.integration import bind_article
+                        from taxonomy.library.integration import bind_article
 
-                            bind_article(article)
+                        bind_article(article)
                         add_data_for_new_file(article)
                     continue
                 output_path = _options.new_path / line
@@ -747,26 +518,14 @@ def burst(
 
 @CS.register
 def oversized_folders(
-    limit: int = FOLDER_SIZE_LIMIT, *, should_open: bool = False
+    limit: int = FOLDER_SIZE_LIMIT,
+    *,
+    should_open: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> None:
     """Count current launchers, including root entries and un-reconciled moves."""
-    managed = enabled()
-    root = _options.launcher_path if managed else _options.library_path
-    if managed:
-        tree = CountTreeNode()
-        for dirpath, directories, filenames in os.walk(root):
-            directory = Path(dirpath)
-            directories[:] = [
-                name for name in directories if not (directory / name).is_symlink()
-            ]
-            node = tree.get_tree(directory.relative_to(root).parts)
-            node.entries.update(
-                name for name in filenames if name.endswith(".taxonomy")
-            )
-            for name in directories:
-                node.get_tree((name,))
-    else:
-        tree = Article.get_foldertree().count_tree
+    root = _options.launcher_path
+    tree = CountTreeNode.from_launchers(root, progress=progress)
     oversized = tree.print_if_too_big(limit=limit)
     if should_open:
         for path in oversized:
@@ -776,9 +535,10 @@ def oversized_folders(
 
 @CS.register
 def open_dir() -> None:
-    path = get_folder_interactively()
+    root = _options.launcher_path
+    folders = CountTreeNode.from_launchers(root).get_all_dirs()
+    path = get_folder_interactively(folders=folders)
     if path:
-        root = _options.launcher_path if enabled() else _options.library_path
         full_path = root / "/".join(path)
         subprocess.check_call(["open", full_path])
 

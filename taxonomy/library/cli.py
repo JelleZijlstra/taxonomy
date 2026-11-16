@@ -44,6 +44,8 @@ def parser() -> argparse.ArgumentParser:
     schema.add_argument("--apply", action="store_true")
     inv = sub.add_parser("inventory")
     inv.add_argument("--hash", action="store_true")
+    inv.add_argument("--article-root", type=Path, required=True)
+    inv.add_argument("--item-file-root", type=Path, required=True)
     inv.add_argument("--output", type=Path, required=True)
     migration = sub.add_parser("migrate")
     migration.add_argument("manifest", type=Path)
@@ -202,7 +204,11 @@ def main(argv: list[str] | None = None) -> None:
             )
         return
     if args.command == "inventory":
-        data = inventory(hash_files=args.hash)
+        data = inventory(
+            article_root=args.article_root,
+            item_file_root=args.item_file_root,
+            hash_files=args.hash,
+        )
         with args.output.open("x") as stream:
             json.dump(data, stream, indent=2)
         return
@@ -349,8 +355,6 @@ def main(argv: list[str] | None = None) -> None:
                 options.launcher_path,
                 local_roots=args.local_root
                 or [
-                    options.library_path,
-                    options.item_file_path,
                     options.library_state_path / "staging",
                     options.library_state_path / "work",
                     options.library_state_path / "cache",

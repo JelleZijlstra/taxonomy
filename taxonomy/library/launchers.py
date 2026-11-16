@@ -3,7 +3,8 @@ import os
 import tempfile
 import unicodedata
 import uuid
-from collections.abc import Iterable, Iterator
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -121,7 +122,7 @@ def write(root: Path, relative: Path, launcher: Launcher) -> Path:
     return target
 
 
-def write_article(article: Any) -> Path:
+def write_article(article: Any, *, previous: Path | None = None) -> Path:
     from taxonomy.db.constants import ArticleKind
 
     if article.is_virtual or article.kind in (
@@ -133,11 +134,104 @@ def write_article(article: Any) -> Path:
         raise ValueError("Article name is not a filename")
     with configured_library() as library:
         launcher = Launcher(library.catalog.settings["catalog_uuid"], article.id)
-    return write(
-        config.get_options().launcher_path,
-        article.relative_path() / (article.name + ".taxonomy"),
-        launcher,
+    root = config.get_options().launcher_path
+    relative = article.relative_path() / (article.name + ".taxonomy")
+    old = (
+        safe_path(root, previous)
+        if previous is not None and previous != relative
+        else None
     )
+    if (
+        old is not None
+        and old.exists()
+        and Launcher.read(old, launcher.catalog_uuid) != launcher
+    ):
+        raise ConflictError(f"Previous launcher belongs to another Article: {old}")
+    target = write(root, relative, launcher)
+    if old is not None and old.exists():
+        remove_duplicate(root, old, target, launcher)
+    return target
+
+
+def remove_duplicate(root: Path, old: Path, keep: Path, launcher: Launcher) -> None:
+    """Remove only a verified launcher with another verified copy already in place."""
+    for path in (old, keep):
+        safe_path(root, path.relative_to(root))
+        if Launcher.read(path, launcher.catalog_uuid) != launcher:
+            raise ConflictError(f"Launcher changed during repair: {path}")
+    if old != keep:
+        old.unlink()
+
+
+def repair_launchers(
+    catalog: Catalog,
+    root: Path,
+    findings: Iterable[Finding],
+    *,
+    confirm: Callable[[str], bool],
+) -> list[Finding]:
+    """Offer catalog-authoritative repairs; ordinary Finder folder moves stay separate."""
+    from taxonomy.db.constants import ArticleKind
+
+    findings = list(findings)
+    catalog_uuid = catalog.settings["catalog_uuid"]
+    groups: dict[int, set[Path]] = defaultdict(set)
+    for finding in findings:
+        if finding.kind not in ("duplicate_launcher", "moved_launcher"):
+            continue
+        path = Path(finding.subject)
+        launcher = Launcher.read(path, catalog_uuid)
+        if finding.kind == "duplicate_launcher":
+            other = Path(finding.detail)
+            if Launcher.read(other, catalog_uuid) != launcher:
+                raise ConflictError("Duplicate launchers changed during check")
+            groups[launcher.article_id].update((path, other))
+        else:
+            row = catalog.connection.execute(
+                "SELECT name FROM article WHERE id=?", (launcher.article_id,)
+            ).fetchone()
+            if row is not None and path.name != row[0] + ".taxonomy":
+                groups[launcher.article_id].add(path)
+
+    repaired: set[Path] = set()
+    for identity, paths in groups.items():
+        row = catalog.connection.execute(
+            "SELECT name,path,kind FROM article WHERE id=?", (identity,)
+        ).fetchone()
+        if row is None or row[2] in (ArticleKind.removed, ArticleKind.redirect):
+            continue
+        relative = Path(row[1] or "") / (row[0] + ".taxonomy")
+        keep = safe_path(root, relative)
+        obsolete = sorted(paths - {keep})
+        if not obsolete:
+            continue
+        print(f"Article {identity}: keep/create {keep}")
+        for path in obsolete:
+            print(f"  Remove launcher: {path}")
+        if not confirm("Repair these launchers using the catalog name and folder?"):
+            continue
+        current = catalog.connection.execute(
+            "SELECT name,path,kind FROM article WHERE id=?", (identity,)
+        ).fetchone()
+        if current != row:
+            raise ConflictError(f"Article {identity} changed during launcher review")
+        launcher = Launcher(catalog_uuid, identity)
+        for path in paths:
+            safe_path(root, path.relative_to(root))
+            if Launcher.read(path, catalog_uuid) != launcher:
+                raise ConflictError(f"Launcher changed during review: {path}")
+        write(root, relative, launcher)
+        for path in obsolete:
+            remove_duplicate(root, path, keep, launcher)
+        repaired.update(paths)
+    return [
+        finding
+        for finding in findings
+        if not (
+            finding.kind in ("duplicate_launcher", "moved_launcher")
+            and Path(finding.subject) in repaired
+        )
+    ]
 
 
 def open_launcher(path: Path) -> None:

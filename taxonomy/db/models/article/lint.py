@@ -65,9 +65,8 @@ from taxonomy.db.models.person.name_matching import (
 )
 from taxonomy.library.integration import local_path
 from taxonomy.library.references import NotAvailableOffline
-from taxonomy.library.service import enabled as library_enabled
 
-from . import date_bounds, jstor_db
+from . import date_bounds, folder_validator, jstor_db
 from .article import Article, ArticleComment, ArticleTag, PresenceStatus
 from .lsid import extract_safe_publication_lsid
 from .name_parser import get_name_parser
@@ -189,13 +188,18 @@ def check_path(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         if art.path is None or art.path == "NOFILE":
             yield "electronic article should have a path"
     elif art.path is not None:
-        if library_enabled() and art.has_pdf():
+        if art.has_pdf():
             return  # The folder locates a launcher for a shared PDF.
         message = (
             f"non-electronic article (kind {art.kind!r}) should have no"
             f" path, but has {art.path}"
         )
         yield field_issue(message, art, "path", None)
+
+
+@LINT.add("folder", clear_caches=folder_validator.clear_caches)
+def check_folder(art: Article, cfg: LintConfig) -> Iterable[str]:
+    yield from folder_validator.lint(art)
 
 
 @LINT.add("type_kind")

@@ -54,24 +54,20 @@ class Backup(Protocol):
     def stat(self, receipt: dict[str, str]) -> None: ...
 
 
-def enabled() -> bool:
-    return config.get_options().library_mode != "legacy"
+@contextmanager
+def configured_catalog(*, writable: bool = False) -> Iterator[Catalog]:
+    """Catalog access needs no cache, provider credentials, or storage configuration."""
+    catalog = Catalog.open(config.get_options().db_filename, writable=writable)
+    try:
+        yield catalog
+    finally:
+        catalog.close()
 
 
 def validate_options(options: config.Options) -> None:
-    if options.library_mode not in ("legacy", "mixed", "remote"):
-        raise ValueError("library_mode must be legacy, mixed, or remote")
-    roots = [
-        options.library_state_path,
-        options.launcher_path,
-        options.library_path,
-        options.item_file_path,
-        options.pdf_text_path,
-    ]
+    roots = [options.library_state_path, options.launcher_path, options.pdf_text_path]
     if any(path == Path() for path in roots):
-        raise ValueError(
-            "Explicit library, launcher, state, ItemFile and text paths are required"
-        )
+        raise ValueError("Explicit launcher, state and text paths are required")
     resolved = [path.resolve() for path in roots]
     for root in resolved[1:]:
         for parent in root.parents:

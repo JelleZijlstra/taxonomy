@@ -1,11 +1,12 @@
 """Report-only reconciliation. Never downloads, repairs, or touches LRU state."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from .catalog import Catalog
 from .launchers import Launcher
+from .progress import progress_iter
 from .references import IntegrityError, verify
 from .service import Archive, Backup
 
@@ -25,10 +26,15 @@ def audit(
     archive: Archive | None = None,
     backup: Backup | None = None,
     deep_local: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> Iterable[Finding]:
+    if progress is not None:
+        progress("Loading library catalog...")
     files = catalog.files()
     by_hash = {reference.sha256: reference for reference in files}
-    for reference in files:
+    for reference in progress_iter(
+        files, "Checking archive and backup receipts", progress
+    ):
         if reference.version_id is None:
             yield Finding("unarchived", reference.sha256, "Retain all local sources")
         elif archive is not None:
@@ -57,7 +63,10 @@ def audit(
                 )
     seen: dict[int, Path] = {}
     settings = catalog.settings
-    for path in sorted(launchers.rglob("*")):
+    paths = sorted(
+        progress_iter(launchers.rglob("*"), "Finding launcher paths", progress)
+    )
+    for path in progress_iter(paths, "Validating launchers", progress):
         if path.is_dir() or path.name == ".DS_Store":
             continue
         if path.suffix != ".taxonomy":
@@ -94,10 +103,11 @@ def audit(
         from taxonomy.db.constants import ArticleKind
 
         active = f" AND kind NOT IN ({ArticleKind.removed.value},{ArticleKind.redirect.value})"
-    for row in catalog.connection.execute(
+    rows = catalog.connection.execute(
         "SELECT id,name,path FROM article WHERE (primary_file_id IS NOT NULL OR id IN (SELECT article_id FROM library_backing))"
         + active
-    ):
+    )
+    for row in progress_iter(rows, "Checking for missing launchers", progress):
         if row[0] not in seen:
             yield Finding(
                 "missing_launcher",
@@ -107,7 +117,10 @@ def audit(
     from .references import digest
 
     for root in local_roots:
-        for path in sorted(root.rglob("*")):
+        paths = sorted(
+            progress_iter(root.rglob("*"), f"Finding local paths in {root}", progress)
+        )
+        for path in progress_iter(paths, f"Checking local paths in {root}", progress):
             if path.is_symlink() or not path.is_file() or path.suffix == ".taxonomy":
                 continue
             if getattr(path.stat(), "st_flags", 0) & 0x40000000:

@@ -2925,7 +2925,6 @@ def download_bhl_parts(
 def download_bhl_items(
     nams: Iterable[Name] | None = None, *, dry_run: bool = False
 ) -> None:
-    from taxonomy.library.service import enabled
 
     options = get_options()
     if nams is None:
@@ -2953,10 +2952,10 @@ def download_bhl_items(
             # Line by itself for easier copy-pasting
             print(url)
             response = httpx.get(url, follow_redirects=True)
-            # Save directly under item_file_path so we can create ItemFile immediately
+            # Save to intake before registering the ItemFile
             filename = f"{item_id}.pdf"
             response.raise_for_status()
-            target_dir = options.new_path if enabled() else options.item_file_path
+            target_dir = options.new_path
             target_dir.mkdir(parents=True, exist_ok=True)
             path = target_dir / filename
             with path.open("xb") as stream:
@@ -2987,8 +2986,7 @@ def download_bhl_items(
                 volume=volume,
                 url=item_url,
             )
-            if enabled():
-                itf.promote_file(path, reason="BHL ItemFile download")
+            itf.promote_file(path, reason="BHL ItemFile download")
             print(f"Created {itf}; opening editor to fix fields…")
             itf.edit()
 

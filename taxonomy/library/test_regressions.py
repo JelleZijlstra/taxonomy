@@ -157,7 +157,9 @@ def bridge(
     monkeypatch.setattr(
         integration, "configured_library", lambda **kw: nullcontext(library)
     )
-    monkeypatch.setattr(integration, "enabled", lambda: True)
+    monkeypatch.setattr(
+        integration, "configured_catalog", lambda **kw: nullcontext(catalog)
+    )
     return library
 
 

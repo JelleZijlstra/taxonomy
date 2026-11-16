@@ -65,6 +65,13 @@ def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ItemFile:
         tags=(),
         url=None,
     )
+    item._virtual_source_path = tmp_path / item.filename
+    get_path = Article.get_path
+    monkeypatch.setattr(
+        Article,
+        "get_path",
+        lambda self: tmp_path / self.name if self.isfile() else get_path(self),
+    )
     make_pdf(
         item.get_path(),
         ["Cover", "Article first page", "Article last page", "Other paper"],
@@ -118,7 +125,7 @@ def test_reference_access(
     assert art.get_effective_kind() is ArticleKind.electronic
     assert art.has_pdf()
     assert not art.ispdf()  # still does not own a file
-    with pytest.raises(ValueError, match="non-file"):
+    with pytest.raises(ValueError, match="no direct document path"):
         art.get_path()
     assert art.get_pdf_source() == PDFSource(library.get_path(), 2, 3)
     assert art.get_all_pdf_pages() == [

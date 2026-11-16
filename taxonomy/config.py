@@ -23,7 +23,6 @@ class Options(NamedTuple):
     photos_path: Path = Path()
     pdf_text_path: Path = Path()
     item_file_path: Path = Path()
-    library_mode: str = "legacy"
     launcher_path: Path = Path()
     library_state_path: Path = Path()
     library_bucket: str = ""
@@ -163,7 +162,7 @@ def parse_config_file(filename: Path) -> Options:
         return Options(
             new_path=parse_path(section, "new_path", base_path),
             downloads_path=parse_path(section, "downloads_path", base_path),
-            library_path=parse_path(section, "library_path", base_path),
+            library_path=parse_optional_path(section, "library_path", base_path),
             data_path=parse_path(section, "data_path", base_path),
             parserdata_path=parse_path(section, "parserdata_path", base_path),
             derived_data_filename=parse_path(
@@ -171,8 +170,7 @@ def parse_config_file(filename: Path) -> Options:
             ),
             photos_path=parse_path(section, "photos_path", base_path),
             pdf_text_path=parse_path(section, "pdf_text_path", base_path),
-            item_file_path=parse_path(section, "item_file_path", base_path),
-            library_mode=section.get("library_mode", "legacy"),
+            item_file_path=parse_optional_path(section, "item_file_path", base_path),
             launcher_path=parse_optional_path(section, "launcher_path", base_path),
             library_state_path=parse_optional_path(
                 section, "library_state_path", base_path

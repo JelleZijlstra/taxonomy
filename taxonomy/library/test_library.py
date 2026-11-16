@@ -816,17 +816,7 @@ def test_item_text_index_survives_missing_pdf(
     assert "Persistent whole-volume text" in index.pages[0].text
 
 
-def test_legacy_library_model_never_queries_absent_table(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from taxonomy.db.models.library_file import LibraryFile
-
-    monkeypatch.setattr("taxonomy.db.models.library_file.enabled", lambda: False)
-    assert list(LibraryFile.select()) == []
-    assert LibraryFile.select().filter(LibraryFile.sha256 == "missing").count() == 0
-
-
-def test_model_bridge_preserves_legacy_item_ranges_and_nested_parts(
+def test_model_bridge_preserves_item_ranges_and_nested_parts(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from contextlib import nullcontext
@@ -844,16 +834,13 @@ def test_model_bridge_preserves_legacy_item_ranges_and_nested_parts(
     monkeypatch.setattr(
         integration, "configured_library", lambda **kwargs: nullcontext(library)
     )
-    monkeypatch.setattr(integration, "enabled", lambda: True)
+    monkeypatch.setattr(
+        integration, "configured_catalog", lambda **kwargs: nullcontext(library.catalog)
+    )
     catalog.connection.execute("INSERT INTO article(id,name) VALUES (2,'part')")
     catalog.connection.commit()
     item: Any = SimpleNamespace(
-        id=1,
-        is_virtual=False,
-        clirm_table_name="item_file",
-        clirm=Mock(),
-        get_legacy_path=lambda: original,
-        load=Mock(),
+        id=1, is_virtual=False, clirm_table_name="item_file", clirm=Mock(), load=Mock()
     )
     article: Any = SimpleNamespace(
         id=1,
@@ -882,6 +869,8 @@ def test_model_bridge_preserves_legacy_item_ranges_and_nested_parts(
     )
     article.get_children = lambda: [part]
     item.get_articles = lambda: [article]
+    old = library.stage(original)
+    catalog.promote("item_file", 1, old, expected=None, reason="original")
     new = integration.promote(item, replacement, reason="better scan")
     assert catalog.primary("item_file", 1) == new
     bound = integration.pdf_reference(article)
@@ -899,11 +888,8 @@ def test_model_bridge_preserves_legacy_item_ranges_and_nested_parts(
     item.load.assert_called_once()
     opener = Mock()
     monkeypatch.setattr(library, "open", opener)
-    article.get_legacy_path = lambda: original
     assert integration.open_document(article)
-    opener.assert_called_once_with(
-        bound.file, legacy=None, name=article.name, selection=bound
-    )
+    opener.assert_called_once_with(bound.file, name=article.name, selection=bound)
 
 
 def test_dry_run_cli_and_virtual_promote_never_mutate(
@@ -977,7 +963,9 @@ def test_merge_preserves_primary_and_secondary_tags(
     monkeypatch.setattr(
         integration, "configured_library", lambda **kwargs: nullcontext(library)
     )
-    monkeypatch.setattr(integration, "enabled", lambda: True)
+    monkeypatch.setattr(
+        integration, "configured_catalog", lambda **kwargs: nullcontext(library.catalog)
+    )
     integration.preserve_merge(
         SimpleNamespace(id=1, is_virtual=False, clirm=Mock()),
         SimpleNamespace(id=2, load=Mock()),

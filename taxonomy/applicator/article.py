@@ -1,7 +1,7 @@
 """Planner and executor for adding a cataloged Article and optional staged file.
 
 ``create_article`` is intentionally specialized: it validates bibliographic metadata,
-an optional CitationGroup creation, an optional parent Article, and the filesystem move
+an optional CitationGroup creation, an optional parent Article, and library intake
 as one restartable plan. Ordinary Articles use PDFs; parented supplementary Articles
 may use another catalog-supported electronic format.
 The public CLI is :mod:`scripts.apply_recommendations`.
@@ -11,9 +11,6 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import os
-import shutil
-import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
@@ -46,7 +43,7 @@ from taxonomy.db.models.article.lint import is_valid_doi
 from taxonomy.db.models.article.name_parser import get_name_parser
 from taxonomy.db.models.article.pdf import PDFSource
 from taxonomy.db.models.person import AuthorTag, VirtualPerson
-from taxonomy.library.integration import enabled, local_path, primary, review_path
+from taxonomy.library.integration import local_path, primary, review_path
 from taxonomy.library.references import LibraryError
 
 SCHEMA_VERSION = 1
@@ -90,7 +87,7 @@ class OptionsLike(Protocol):
     def new_path(self) -> Path: ...
 
     @property
-    def library_path(self) -> Path: ...
+    def launcher_path(self) -> Path: ...
 
     @property
     def downloads_path(self) -> Path: ...
@@ -887,10 +884,10 @@ def build_plan(
                 else resolved_options.downloads_path
             )
             source = source_root / source_rel
-            destination_dir = resolved_options.library_path / folder_rel
-            destination = destination_dir / recommendation.name
+            destination_dir = resolved_options.launcher_path / folder_rel
+            destination = destination_dir / (recommendation.name + ".taxonomy")
             resolved_source_root = source_root.resolve()
-            library_root = resolved_options.library_path.resolve()
+            library_root = resolved_options.launcher_path.resolve()
             if not source.resolve(strict=False).is_relative_to(resolved_source_root):
                 raise RecommendationError(
                     f"line {line}: staged file resolves outside "
@@ -902,17 +899,13 @@ def build_plan(
                     f"line {line}: staged file is used by more than one recommendation: {source}"
                 )
             seen_sources.add(resolved_source)
-            if not enabled() and not destination_dir.is_dir():
-                raise RecommendationError(
-                    f"line {line}: destination folder does not exist: {destination_dir}"
-                )
             if not is_catalog_folder(recommendation.file.destination_folder):
                 raise RecommendationError(
                     f"line {line}: destination is not an existing catalog folder: {recommendation.file.destination_folder!r}"
                 )
             if not destination_dir.resolve().is_relative_to(library_root):
                 raise RecommendationError(
-                    f"line {line}: destination folder resolves outside library_path: {destination_dir}"
+                    f"line {line}: destination folder resolves outside launcher_path: {destination_dir}"
                 )
             if source.is_symlink():
                 raise RecommendationError(
@@ -1292,25 +1285,10 @@ def build_plan(
                     line=line,
                     label="staged file",
                 )
-            elif managed is None and (
-                existing is None or not destination.exists() or enabled()
-            ):
+            elif managed is None:
                 raise RecommendationError(
                     f"line {line}: staged file does not exist: {source}"
                 )
-            if destination.exists() and not enabled():
-                _check_file(
-                    destination,
-                    recommendation.file,
-                    expected_extension=extension,
-                    line=line,
-                    label="destination file",
-                )
-                if existing is None:
-                    raise RecommendationError(
-                        f"line {line}: destination exists without the recommended Article: {destination}"
-                    )
-                action = replace(action, already_applied=True)
         actions.append(action)
         planned_actions_by_name[recommendation.name] = action
         if recommendation.ref is not None:
@@ -1468,6 +1446,7 @@ def add_virtual_models(
             addday=str(now.day),
             addyear=str(now.year),
         )
+        article._virtual_source_path = action.source_path
         for field, value in action.fields.items():
             setattr(article, field, value)
         planned_articles[action.recommendation.name] = article
@@ -1482,33 +1461,6 @@ def add_virtual_models(
 
 def _create_article(name: str, values: Mapping[str, Any]) -> Article:
     return Article.make(name, **values)
-
-
-def _install_file(source: Path, destination: Path, expected_sha256: str) -> None:
-    if destination.exists():
-        return
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            dir=destination.parent,
-            prefix=f".{destination.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as output:
-            temporary = Path(output.name)
-            with source.open("rb") as input_file:
-                shutil.copyfileobj(input_file, output)
-            output.flush()
-            os.fsync(output.fileno())
-        if _file_digest(temporary)[1] != expected_sha256:
-            raise RecommendationError(
-                f"copied file checksum mismatch for {destination}"
-            )
-        temporary.replace(destination)
-        temporary = None
-    finally:
-        if temporary is not None and temporary.exists():
-            temporary.unlink()
 
 
 def _run_auxiliary(article: Article, *, add_history: bool) -> None:
@@ -1534,7 +1486,6 @@ def execute_plan(
     ] = citation_group_recommendations.create_citation_group,
     get_or_create_person: Callable[..., Person] = Person.get_or_create_unchecked,
     create_article: Callable[[str, Mapping[str, Any]], Article] = _create_article,
-    install_file: Callable[[Path, Path, str], None] = _install_file,
     run_auxiliary: Callable[..., None] = _run_auxiliary,
     add_article_history: Callable[[Article], None] = _add_article_history,
     created_citation_groups: dict[str, CitationGroup] | None = None,
@@ -1624,34 +1575,26 @@ def execute_plan(
             article = create_article(action.recommendation.name, values)
         resolved_articles[action.recommendation.name] = article
         if file is None:
-            if enabled():
-                from taxonomy.library.integration import bind_article
+            from taxonomy.library.integration import bind_article
 
-                bind_article(article)
+            bind_article(article)
             if action.backing_item is not None:
                 run_auxiliary(article, add_history=True)
             elif action.article is None:
                 add_article_history(article)
             continue
         assert action.source_path is not None and action.destination_path is not None
-        if enabled():
-            current = primary(article)
-            if current is None:
-                article.promote_file(
-                    action.source_path, reason="Reviewed Article intake"
-                )
-            elif (current.sha256, current.size_bytes) != (file.sha256, file.size):
-                raise RecommendationError(
-                    "Preferred file changed since Article intake planning"
-                )
-        elif not action.destination_path.exists():
-            install_file(action.source_path, action.destination_path, file.sha256)
+        current = primary(article)
+        if current is None:
+            article.promote_file(action.source_path, reason="Reviewed Article intake")
+        elif (current.sha256, current.size_bytes) != (file.sha256, file.size):
+            raise RecommendationError(
+                "Preferred file changed since Article intake planning"
+            )
         run_auxiliary(article, add_history=True)
         for old in action.superseded_articles:
             if old.kind is not ArticleKind.alternative_version or old.parent != article:
                 old.make_alternative_version(article)
-        if action.source_path.exists() and not enabled():
-            action.source_path.unlink()
     mode = "Applied" if apply else "Dry run"
     print(f"{mode}: {len(plan.actions)} create_article recommendation(s).")
     if not apply:

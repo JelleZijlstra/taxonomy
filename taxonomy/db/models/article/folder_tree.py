@@ -1,9 +1,13 @@
 """Data structure that maintains a tree of folders, for the purpose of placement suggestions."""
 
+import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
 from typing import NamedTuple, Protocol
+
+from taxonomy.library.progress import progress_iter
 
 _ArticlePath = tuple[str, ...]
 _IGNORED_FIRST_WORDS = {
@@ -55,6 +59,28 @@ class CountTreeNode:
     def __init__(self) -> None:
         self.entries: set[str] = set()
         self.children = defaultdict(CountTreeNode)
+
+    @classmethod
+    def from_launchers(
+        cls, root: Path, *, progress: Callable[[str], None] | None = None
+    ) -> "CountTreeNode":
+        if root == Path():
+            raise ValueError("Configure launcher_path to check folders")
+        tree = cls()
+        for dirpath, directories, filenames in progress_iter(
+            os.walk(root), "Reading launcher folders", progress
+        ):
+            directory = Path(dirpath)
+            directories[:] = [
+                name for name in directories if not (directory / name).is_symlink()
+            ]
+            node = tree.get_tree(directory.relative_to(root).parts)
+            node.entries.update(
+                name for name in filenames if name.endswith(".taxonomy")
+            )
+            for name in directories:
+                node.get_tree((name,))
+        return tree
 
     def get_tree(self, path: Sequence[str]) -> "CountTreeNode":
         if not path:

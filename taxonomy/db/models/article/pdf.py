@@ -25,7 +25,6 @@ class PDFSource:
     auxiliary_ranges: tuple[tuple[int, int], ...] = ()
     immutable_key: str | None = None
     reference: PDFReference | None = None
-    legacy_path: Path | None = None
 
     @contextmanager
     def local(
@@ -38,9 +37,7 @@ class PDFSource:
 
             with (
                 configured_library() as library,
-                library.local_file(
-                    self.reference.file, policy=policy, legacy=self.legacy_path, use=use
-                ) as path,
+                library.local_file(self.reference.file, policy=policy, use=use) as path,
             ):
                 yield PDFSource(
                     path,
@@ -111,9 +108,7 @@ class PDFSource:
         if self.reference is not None:
             reference = PDFReference(self.reference.file, *ranges[0], tuple(ranges[1:]))
             key = reference.cache_key()
-        return PDFSource(
-            self.path, *ranges[0], tuple(ranges[1:]), key, reference, self.legacy_path
-        )
+        return PDFSource(self.path, *ranges[0], tuple(ranges[1:]), key, reference)
 
     def extract_text(self, output: Path, *, layout: bool = False) -> None:
         if self.reference is not None:

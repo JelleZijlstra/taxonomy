@@ -37,7 +37,6 @@ def test_legacy_search_source_token_round_trips_through_open_mutation() -> None:
     with (
         patch("hsweb.schema.Article", return_value=art) as article_cls,
         patch("hsweb.schema.build_object_type_from_model", return_value=article_type),
-        patch("hsweb.schema.has_library", return_value=True),
     ):
         article_cls.get.return_value = art
         hit = SearchResult.from_page_hit(1, 1, "<b>specimen</b>", source)

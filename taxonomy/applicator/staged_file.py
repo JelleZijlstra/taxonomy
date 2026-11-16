@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import shutil
-import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -28,9 +26,6 @@ class RecommendationError(Exception):
 
 
 class OptionsLike(Protocol):
-    @property
-    def library_path(self) -> Path: ...
-
     @property
     def new_path(self) -> Path: ...
 
@@ -76,10 +71,9 @@ class Recommendation:
 class PlannedAction:
     recommendation: Recommendation
     source_path: Path
-    destination_path: Path
+    destination_path: Path | None
     already_applied: bool
     article: Article | None = None
-    backup_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +308,7 @@ def build_plan(
     actions: list[PlannedAction] = []
     seen_sources: set[Path] = set()
     seen_destinations: set[Path] = set()
+    replaced_articles: set[int] = set()
     for recommendation in recommendations:
         line = recommendation.line_number
         source_rel = _safe_relative_path(recommendation.file.source_path, line=line)
@@ -330,20 +325,15 @@ def build_plan(
                 f"{recommendation.file.source_root}: {source}"
             )
         if recommendation.action == REPLACE_ARTICLE_FILE:
-            action = _plan_replacement(
-                recommendation, source, resolved_options, get_article
-            )
-            paths = (
-                {action.destination_path.resolve(), action.backup_path.resolve()}
-                if action.backup_path
-                else {action.destination_path.resolve()}
-            )
-            if resolved_source in seen_sources or paths & seen_destinations:
+            action = _plan_replacement(recommendation, source, get_article)
+            assert recommendation.article is not None
+            identity = recommendation.article.article_id
+            if resolved_source in seen_sources or identity in replaced_articles:
                 raise RecommendationError(
                     f"line {line}: duplicate replacement source or destination"
                 )
             seen_sources.add(resolved_source)
-            seen_destinations.update(paths)
+            replaced_articles.add(identity)
             actions.append(action)
             continue
         destination_name = recommendation.file.destination_name or source.name
@@ -399,10 +389,7 @@ def build_plan(
 
 
 def _plan_replacement(
-    row: Recommendation,
-    source: Path,
-    options: OptionsLike,
-    get_article: Callable[[int], Article],
+    row: Recommendation, source: Path, get_article: Callable[[int], Article]
 ) -> PlannedAction:
     spec = row.article
     assert spec is not None
@@ -412,6 +399,8 @@ def _plan_replacement(
         raise RecommendationError(
             f"line {line}: Article identity, path or PDF kind changed"
         )
+    if source.is_symlink():
+        raise RecommendationError(f"line {line}: symlinked files are not supported")
     managed = primary(article)
     if managed is not None:
         installed = (
@@ -424,58 +413,8 @@ def _plan_replacement(
             raise RecommendationError(f"line {line}: preferred file changed")
         if not installed:
             _check_file(source, row.file, line=line, label="replacement source")
-        return PlannedAction(row, source, source, installed, article)
-    destination = options.library_path / article.relative_path() / article.name
-    backup = (
-        options.new_path
-        / "Not to be cataloged"
-        / f"replaced-article-{spec.article_id}-{spec.old_file.sha256}.pdf"
-    )
-    if not destination.resolve().is_relative_to(options.library_path.resolve()):
-        raise RecommendationError(f"line {line}: Article path escapes library")
-    if not backup.resolve().is_relative_to(options.new_path.resolve()):
-        raise RecommendationError(f"line {line}: backup escapes disposition folder")
-    if any(path.is_symlink() for path in (source, destination, backup)):
-        raise RecommendationError(f"line {line}: symlinked files are not supported")
-    if len({path.resolve() for path in (source, destination, backup)}) != 3:
-        raise RecommendationError(f"line {line}: replacement paths overlap")
-    if not destination.is_file():
-        raise RecommendationError(f"line {line}: existing Article PDF is missing")
-    installed = _file_digest(destination) == (row.file.size, row.file.sha256)
-    if not installed:
-        _check_file(destination, spec.old_file, line=line, label="old Article file")
-    if backup.exists():
-        _check_file(backup, spec.old_file, line=line, label="backup")
-    elif installed:
-        raise RecommendationError(
-            f"line {line}: replacement is present but guarded old-file backup is missing"
-        )
-    if source.exists():
-        _check_file(source, row.file, line=line, label="replacement source")
-        with source.open("rb") as file:
-            if file.read(5) != b"%PDF-":
-                raise RecommendationError(f"line {line}: replacement is not a PDF")
-    elif not installed:
-        raise RecommendationError(f"line {line}: replacement source is missing")
-    return PlannedAction(row, source, destination, installed, article, backup)
-
-
-def _copy_verified(
-    source: Path, destination: Path, spec: FileSpec, *, line: int
-) -> None:
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as file:
-            temporary = Path(file.name)
-            with source.open("rb") as incoming:
-                shutil.copyfileobj(incoming, file)
-            file.flush()
-            os.fsync(file.fileno())
-        _check_file(temporary, spec, line=line, label="temporary copy")
-        temporary.replace(destination)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        return PlannedAction(row, source, None, installed, article)
+    raise RecommendationError(f"line {line}: Article has no registered library file")
 
 
 def _refresh_article(article: Article) -> None:
@@ -489,9 +428,12 @@ def _execute_replacement(
     spec = row.article
     article = action.article
     assert spec is not None and article is not None
-    if primary(article) is not None:
-        current = primary(article)
-        assert current is not None
+    if not article.is_virtual:
+        article.reload()
+    if article.name != spec.name or article.path != spec.path or not article.ispdf():
+        raise RecommendationError("Article changed after planning")
+    current = primary(article)
+    if current is not None:
         if (current.sha256, current.size_bytes) == (row.file.sha256, row.file.size):
             refresh_article(article)
             return
@@ -509,91 +451,7 @@ def _execute_replacement(
         article.promote_file(action.source_path, reason=row.reason)
         refresh_article(article)
         return
-    assert action.backup_path is not None
-    if not article.is_virtual:
-        article.reload()
-    if article.name != spec.name or article.path != spec.path or not article.ispdf():
-        raise RecommendationError(
-            f"line {row.line_number}: Article changed after planning"
-        )
-    from taxonomy.library.service import enabled
-
-    if enabled():
-        _check_file(
-            article.get_legacy_path(),
-            spec.old_file,
-            line=row.line_number,
-            label="old Article file",
-        )
-        _check_file(
-            action.source_path,
-            row.file,
-            line=row.line_number,
-            label="replacement source",
-        )
-        article.promote_file(action.source_path, reason=row.reason)
-        refresh_article(article)
-        return
-    # Revalidate every byte guard at execution, including retry after indexing failure.
-    installed = _file_digest(action.destination_path) == (
-        row.file.size,
-        row.file.sha256,
-    )
-    if action.source_path.exists():
-        _check_file(
-            action.source_path,
-            row.file,
-            line=row.line_number,
-            label="replacement source",
-        )
-    if action.backup_path.exists():
-        _check_file(
-            action.backup_path, spec.old_file, line=row.line_number, label="backup"
-        )
-    if not installed:
-        _check_file(
-            action.destination_path,
-            spec.old_file,
-            line=row.line_number,
-            label="old Article file",
-        )
-        _check_file(
-            action.source_path,
-            row.file,
-            line=row.line_number,
-            label="replacement source",
-        )
-        action.backup_path.parent.mkdir(parents=True, exist_ok=True)
-        if not action.backup_path.exists():
-            _copy_verified(
-                action.destination_path,
-                action.backup_path,
-                spec.old_file,
-                line=row.line_number,
-            )
-        _check_file(
-            action.destination_path,
-            spec.old_file,
-            line=row.line_number,
-            label="old Article file",
-        )
-        _copy_verified(
-            action.source_path, action.destination_path, row.file, line=row.line_number
-        )
-    else:
-        _check_file(
-            action.backup_path, spec.old_file, line=row.line_number, label="backup"
-        )
-    refresh_article(article)
-    # Retain staged bytes on auxiliary failure so the same row can finish on retry.
-    if action.source_path.exists():
-        _check_file(
-            action.source_path,
-            row.file,
-            line=row.line_number,
-            label="replacement source",
-        )
-        action.source_path.unlink()
+    raise RecommendationError("Article has no registered library file")
 
 
 def print_review_table(rows: Iterable[Recommendation]) -> None:
@@ -643,6 +501,7 @@ def execute_plan(
         if action.recommendation.action == REPLACE_ARTICLE_FILE:
             _execute_replacement(action, refresh_article)
             continue
+        assert action.destination_path is not None
         action.destination_path.parent.mkdir(parents=True, exist_ok=True)
         if not action.destination_path.exists():
             shutil.move(action.source_path, action.destination_path)

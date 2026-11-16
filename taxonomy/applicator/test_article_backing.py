@@ -101,6 +101,22 @@ def bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         ),
     )
 
+    def promote(item: ItemFile, path: Path, *, reason: str) -> None:
+        item._virtual_source_path = path
+
+    monkeypatch.setattr(ItemFile, "promote_file", promote)
+    from taxonomy.library.references import FileRef, digest
+
+    monkeypatch.setattr(
+        item_file,
+        "primary",
+        lambda item: (
+            FileRef(*digest(item.get_path()))
+            if item._virtual_source_path is not None
+            else None
+        ),
+    )
+
     # Virtual models stand in for persisted records; no database writer is called.
     def create_item(values: Mapping[str, Any]) -> ItemFile:
         item = ItemFile.virtual(**values)
@@ -180,7 +196,7 @@ def test_bundle_planning_execution_and_retry(
     cli.execute_plans(plans, apply=False)
     assert bundle.source.exists() and not bundle.articles
     result = cli.execute_plans(plans, apply=True)
-    assert not bundle.source.exists()
+    assert bundle.source.exists()
     assert len(bundle.items) == len(bundle.articles) == len(bundle.indexed) == 1
     actual = bundle.articles[0]
     assert (
@@ -189,9 +205,8 @@ def test_bundle_planning_execution_and_retry(
     )
     assert result.references["volume"] is bundle.items[0]
     assert result.references["paper"] is actual
-    assert [path.name for path in bundle.options.item_file_path.iterdir()] == [
-        "volume.pdf"
-    ]
+    assert bundle.source.exists()
+    assert not list(bundle.options.item_file_path.iterdir())
     retry = cli.build_plans(rows)
     assert isinstance(retry, cli.UnifiedRecommendationPlan)
     assert retry.article.actions[0].already_applied
@@ -315,8 +330,25 @@ def test_retry_after_indexing_failure(
     with pytest.raises(RuntimeError, match="index failed"):
         cli.execute_plans(cli.build_plans(rows), apply=True)
     assert len(bundle.items) == len(bundle.articles) == 1
-    assert not bundle.source.exists()
+    assert bundle.source.exists()
     monkeypatch.setattr(article, "execute_plan", executor)
     cli.execute_plans(cli.build_plans(rows), apply=True)
     assert bundle.indexed == bundle.articles
     assert len(bundle.items) == 1
+
+
+def test_isolated_item_intake_copies_only_explicit_source(
+    bundle: SimpleNamespace, tmp_path: Path
+) -> None:
+    from taxonomy.applicator.simulation import isolated_intake
+
+    plans = cli.build_plans(recommendations(bundle))
+    assert isinstance(plans, cli.UnifiedRecommendationPlan)
+    original = bundle.source.read_bytes()
+    with isolated_intake(plans, tmp_path / "simulation") as isolated:
+        assert isinstance(isolated, cli.UnifiedRecommendationPlan)
+        source = isolated.item_file.actions[0].source_path
+        assert source != bundle.source
+        assert source.read_bytes() == original
+        source.write_bytes(b"private simulation change")
+    assert bundle.source.read_bytes() == original

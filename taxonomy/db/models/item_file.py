@@ -67,19 +67,17 @@ class ItemFile(BaseModel):
     def open(self) -> None:
         if library_integration.open_document(self):
             return
-        subprocess.check_call(["open", str(self.get_path())])
+        if self.is_virtual:
+            subprocess.check_call(["open", str(self.get_path())])
+        else:
+            raise ValueError("No library file associated with this ItemFile")
 
     def get_path(self) -> Path:
-        if library_integration.primary(self) is not None:
-            raise ValueError("Managed ItemFile: use get_pdf_source().local() or open()")
-        return self.get_legacy_path()
-
-    def get_legacy_path(self) -> Path:
         if self.is_virtual and self._virtual_source_path is not None:
             return self._virtual_source_path
-        options = get_options()
-        item_file_path = options.item_file_path
-        return item_file_path / self.filename
+        raise ValueError(
+            "Use get_pdf_source().local() or open(); no direct document path"
+        )
 
     @property
     def primary_file(self) -> LibraryFile | None:
@@ -99,9 +97,7 @@ class ItemFile(BaseModel):
 
         reference = library_integration.primary(self)
         if reference is not None:
-            return library_integration.source(
-                PDFReference(reference), legacy=self.get_legacy_path()
-            )
+            return library_integration.source(PDFReference(reference))
         return PDFSource(self.get_path())
 
     def promote_file(self, path: Path, *, reason: str) -> None:
@@ -186,12 +182,12 @@ class ItemFile(BaseModel):
     ) -> Self | None:
         cg = CitationGroup.getter(None).get_one(
             prompt="Citation group> ",
-            callbacks=_make_cb_map(source or get_options().item_file_path / filename),
+            callbacks=_make_cb_map(source) if source is not None else {},
         )
         if cg is None:
             return None
         itf = cls.create(filename=filename, citation_group=cg)
-        if source is not None and library_integration.enabled():
+        if source is not None:
             itf.promote_file(source, reason="Manual ItemFile intake")
         for field in ("volume", "issue", "url"):
             itf.fill_field(field)
@@ -255,48 +251,9 @@ class ItemFile(BaseModel):
 
     @classmethod
     def check(cls) -> None:
-        if library_integration.enabled():
-            from .article.check import check
+        from .article.check import check
 
-            check(dry_run=True)
-            return
-        options = get_options()
-        existing_on_disk = {
-            f.name for f in options.item_file_path.iterdir() if f.is_file()
-        }
-        existing_in_db = {
-            item_file.filename: item_file for item_file in ItemFile.select_valid()
-        }
-
-        missing_in_db = existing_on_disk - existing_in_db.keys()
-        if missing_in_db:
-            print(f"Found {len(missing_in_db)} item files on disk not in DB")
-            for filename in sorted(missing_in_db):
-                print(f"Found item file on disk that is not in DB: {filename!r}")
-                full_path = options.item_file_path / filename
-                if getinput.yes_no(
-                    "Create entry in DB? ", callbacks=_make_cb_map(full_path)
-                ):
-                    # Try LLM-based auto classification and creation first
-                    itf: ItemFile | None = None
-                    try:
-                        itf = cls._auto_create_from_pdf(full_path)
-                    except Exception as e:
-                        print(
-                            f"LLM auto-create failed: {e!r}; falling back to manual input"
-                        )
-                    if itf is None:
-                        itf = cls.create_from_filename(filename)
-                    if itf is not None:
-                        print(f"Created {itf}")
-        missing_on_disk = existing_in_db.keys() - existing_on_disk
-        if missing_on_disk:
-            print(f"Found {len(missing_on_disk)} item files in DB missing on disk")
-            for filename in sorted(missing_on_disk):
-                print(f"Item file in DB but missing on disk: {filename!r}")
-                existing_in_db[filename].edit()
-
-        cls.check_new()
+        check(dry_run=True)
 
     @classmethod
     def check_new(cls, *, autonomous: bool = False) -> None:
@@ -335,12 +292,7 @@ class ItemFile(BaseModel):
                     )
                 if itf is None:
                     # Fallback to manual flow
-                    if not library_integration.enabled():
-                        shutil.move(full_path, options.item_file_path / f.name)
-                    itf = cls.create_from_filename(
-                        f.name,
-                        source=full_path if library_integration.enabled() else None,
-                    )
+                    itf = cls.create_from_filename(f.name, source=full_path)
                 if itf is not None:
                     print(f"Created {itf}")
             # Ask whether to move to the "Not to be cataloged" folder
@@ -385,11 +337,6 @@ class ItemFile(BaseModel):
         if verdict is None or verdict["type"] == "unknown":
             return None
 
-        # Move file into the item_file_path before creating DB object.
-        dest = options.item_file_path / filename
-        if full_path != dest and not library_integration.enabled():
-            shutil.move(full_path, dest)
-
         match verdict["type"]:
             case "journal":
                 verdict = cast(_JournalVerdict, verdict)  # type: ignore[redundant-cast]
@@ -410,8 +357,7 @@ class ItemFile(BaseModel):
                     volume=volume,
                     issue=issue,
                 )
-                if library_integration.enabled():
-                    itf.promote_file(full_path, reason="ItemFile intake")
+                itf.promote_file(full_path, reason="ItemFile intake")
                 itf.detect_url()
                 return itf
             case "book":
@@ -428,8 +374,7 @@ class ItemFile(BaseModel):
                 if cg is None:
                     return None
                 itf = cls.create(filename=filename, citation_group=cg, title=title)
-                if library_integration.enabled():
-                    itf.promote_file(full_path, reason="ItemFile intake")
+                itf.promote_file(full_path, reason="ItemFile intake")
                 itf.detect_url()
                 return itf
             case _:

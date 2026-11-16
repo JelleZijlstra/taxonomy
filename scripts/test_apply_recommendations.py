@@ -227,14 +227,16 @@ def test_item_file_static_review_does_not_plan_or_access_files(
 def test_article_and_item_share_inline_journal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, conflicting: bool
 ) -> None:
+    monkeypatch.setattr(Article, "promote_file", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ItemFile, "promote_file", lambda *args, **kwargs: None)
     pdf = b"%PDF-1.4\nfixture\n%%EOF\n"
     options = SimpleNamespace(
         new_path=tmp_path / "new",
-        library_path=tmp_path / "library",
+        launcher_path=tmp_path / "library",
         item_file_path=tmp_path / "items",
     )
     options.new_path.mkdir()
-    (options.library_path / "Mollusca").mkdir(parents=True)
+    (options.launcher_path / "Mollusca").mkdir(parents=True)
     options.item_file_path.mkdir()
     region = Region.virtual(name="Fiji")
     group = {
@@ -365,7 +367,7 @@ def test_article_and_item_share_inline_journal(
     assert len(created_groups) == 1
     assert len(created_records) == 2
     assert all(record.citation_group is created_groups[0] for record in created_records)
-    assert not list(options.new_path.iterdir())
+    assert len(list(options.new_path.iterdir())) == 2
 
 
 def test_classification_review_overlays_plan_on_existing_hierarchy(

@@ -20,12 +20,10 @@ from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
 from urllib.parse import parse_qs, unquote, urlsplit
 
 if TYPE_CHECKING:
     from scripts.apply_recommendations import AnyRecommendationPlans
-    from taxonomy.db.models import Article, ItemFile
 
 
 def snapshot_database(source: Path, destination: Path) -> None:
@@ -73,7 +71,6 @@ def run_simulation(manifest: Path) -> None:
         }
         section.update(use_sqlite="true", db_filename=str(database))
         section.update(
-            library_mode=options.library_mode,
             library_bucket=options.library_bucket,
             library_region=options.library_region,
             library_state_path=str(root / "library"),
@@ -260,7 +257,6 @@ def isolated_intake(
 ) -> Iterator[AnyRecommendationPlans]:
     """Run ordinary intake on copies, resolving installed files inside the worker."""
     from scripts.apply_recommendations import UnifiedRecommendationPlan
-    from taxonomy.db.models import Article, ItemFile
 
     if not isinstance(plans, UnifiedRecommendationPlan):
         yield plans
@@ -294,30 +290,10 @@ def isolated_intake(
     item_actions = []
     for action in plans.item_file.actions:
         source = copy_path(action.source_path)
-        destination = copy_path(action.destination_path)
-        assert source is not None and destination is not None
-        item_actions.append(
-            replace(action, source_path=source, destination_path=destination)
-        )
+        assert source is not None
+        item_actions.append(replace(action, source_path=source))
     item_plan = replace(plans.item_file, actions=tuple(item_actions))
-    article_path = Article.get_path
-    item_path = ItemFile.get_path
-
-    def get_article_path(article: Article) -> Path:
-        original = article_path(article)
-        return paths.get(original.resolve(), original)
-
-    def get_item_path(item: ItemFile) -> Path:
-        original = item_path(item)
-        return paths.get(original.resolve(), original)
-
-    # Planning used the real, read-only filesystem, including its stale-state
-    # checks. Only execution and subsequent lint see these private file copies.
-    with (
-        patch.object(Article, "get_path", get_article_path),
-        patch.object(ItemFile, "get_path", get_item_path),
-    ):
-        yield replace(plans, article=article_plan, item_file=item_plan)
+    yield replace(plans, article=article_plan, item_file=item_plan)
 
 
 def worker(root: Path) -> int:

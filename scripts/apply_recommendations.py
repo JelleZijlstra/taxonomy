@@ -1917,7 +1917,7 @@ def _validate_unique_intake_sources(
                 f"{previous_line} action {previous_action}"
             )
         seen[resolved] = (line, action.recommendation.action)
-        for path in (action.destination_path, getattr(action, "backup_path", None)):
+        for path in (getattr(action, "destination_path", None),):
             if path is None:
                 continue
             destination = path.resolve(strict=False)
@@ -1954,13 +1954,9 @@ def build_plans(
             raise RecommendationError("duplicate ItemFile reference")
         references.update(item_references)
         item_paths = {
-            action.recommendation.ref: (
-                action.source_path
-                if action.source_path.exists()
-                else action.destination_path
-            )
+            action.recommendation.ref: action.source_path
             for action in item_file_plan.actions
-            if action.recommendation.ref is not None
+            if action.recommendation.ref is not None and action.source_path.exists()
         }
         article_plan = article_recommendations.build_plan(
             recommendations.article_rows,
