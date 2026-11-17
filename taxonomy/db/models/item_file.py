@@ -103,6 +103,15 @@ class ItemFile(BaseModel):
     def promote_file(self, path: Path, *, reason: str) -> None:
         library_integration.promote(self, path, reason=reason)
 
+    def share_link(self, *, expires_in: int = 604800) -> str:
+        """Return a download URL for this ItemFile's complete archived file."""
+        from taxonomy.library.sharing import share_link
+
+        reference = library_integration.primary(self)
+        if reference is None:
+            raise ValueError("ItemFile has no managed file to share")
+        return share_link(reference, name=self.filename, expires_in=expires_in)
+
     def get_pdf_matching_cache_dir(self) -> Path:
         return get_options().pdf_text_path / "item_file_matching"
 

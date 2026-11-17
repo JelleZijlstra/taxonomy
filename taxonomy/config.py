@@ -29,6 +29,7 @@ class Options(NamedTuple):
     library_region: str = "us-east-1"
     library_read_profile: str = "hesperomys-library-read"
     library_archive_profile: str = "hesperomys-library-archive"
+    library_share_profile: str = "hesperomys-library-share"
     library_dropbox_credentials: Path = Path()
     library_cache_bytes: int = 300_000_000_000
     library_min_free_bytes: int = 30 * 1024**3
@@ -182,6 +183,9 @@ def parse_config_file(filename: Path) -> Options:
             ),
             library_archive_profile=section.get(
                 "library_archive_profile", "hesperomys-library-archive"
+            ),
+            library_share_profile=section.get(
+                "library_share_profile", "hesperomys-library-share"
             ),
             library_dropbox_credentials=parse_optional_path(
                 section, "library_dropbox_credentials", base_path

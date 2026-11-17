@@ -787,7 +787,8 @@ class Article(BaseModel):
         self.parent = target
 
     def change_folder(self) -> None:
-        if self.kind is not ArticleKind.electronic:
+        if self.kind is not ArticleKind.electronic and not self.has_pdf():
+            print("Article has no library file or PDF backing.")
             return
         old_folder = self.path
         previous = self.relative_path() / (self.name + ".taxonomy")
@@ -1058,6 +1059,28 @@ class Article(BaseModel):
 
     def get_pdf_reference(self) -> PDFReference | None:
         return library_integration.pdf_reference(self)
+
+    def share_link(self, *, expires_in: int = 604800, whole_file: bool = False) -> str:
+        """Return a download URL; page-backed Articles must opt into sharing the source."""
+        from taxonomy.library.sharing import share_link
+
+        reference = self.get_pdf_reference()
+        if reference is None:
+            raise ValueError("Article has no managed PDF to share")
+        selected = (
+            reference.start_page != 1
+            or reference.end_page is not None
+            or bool(reference.auxiliary_ranges)
+        )
+        if selected and not whole_file:
+            raise ValueError(
+                "This Article uses selected pages. share_link(whole_file=True) "
+                "shares the entire backing PDF, not just the Article's pages."
+            )
+        name = self.name
+        if selected:
+            name = f"{name.removesuffix('.pdf')} (whole source).pdf"
+        return share_link(reference.file, name=name, expires_in=expires_in)
 
     def promote_file(self, path: Path, *, reason: str) -> None:
         library_integration.promote(self, path, reason=reason)

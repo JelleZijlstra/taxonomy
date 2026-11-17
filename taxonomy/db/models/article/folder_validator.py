@@ -86,7 +86,13 @@ _FOLDER_COVERAGE_CONVENTIONS = {
 # These subjects span chordate classes and belong in the top-level Inter-group
 # hierarchy, even when the database has a shared ancestor named Chordata.
 _MULTICLASS_SUBJECTS = {"Chordata", "Vertebrata", "Craniata", "Tetrapoda", "Amniota"}
-_PRIMARY_RANKS = {Rank.class_, Rank.order, Rank.family, Rank.genus}
+_REQUIRED_FOLDER_RANKS = {
+    Rank.class_,
+    Rank.order,
+    Rank.family,
+    Rank.genus,
+    Rank.species,
+}
 
 
 @dataclass(frozen=True)
@@ -466,10 +472,12 @@ class FolderValidator:
         if new:
             nov = data["nov"]
             texts = [nov[1]] if isinstance(nov, tuple) else nov
+        elif "for" in data:
+            # A replacement-name paper concerns the nomen novum. The replaced
+            # spelling may resolve to an unrelated senior homonym.
+            texts = data["for"][:1]
         else:
-            texts = data.get(
-                "mammalianspecies", data.get("for", normal.get("names", []))
-            )
+            texts = data.get("mammalianspecies", normal.get("names", []))
         subjects = tuple(
             subject
             for text in texts
@@ -557,10 +565,11 @@ class FolderValidator:
         )
 
     def taxonomic_suggestions(
-        self, scope: Scope, folder: FolderScope
+        self, scope: Scope, folder: FolderScope, *, mismatch: bool = False
     ) -> tuple[Folder, ...]:
-        if not scope.complete_taxa or any(
-            subject.text in _MULTICLASS_SUBJECTS for subject in scope.subjects
+        if not scope.complete_taxa or (
+            not mismatch
+            and any(subject.text in _MULTICLASS_SUBJECTS for subject in scope.subjects)
         ):
             return ()
         if folder.trace_fossils and any(
@@ -573,32 +582,55 @@ class FolderValidator:
             and any(subject.taxon.age.is_ichno() for subject in scope.subjects)
         ):
             return ()
-        # Only primary ranks require a narrower placement. Intermediate folders
-        # remain valid destinations, but Eutheria papers may stay in Mammalia,
-        # for example, even when an Eutheria directory exists.
+        # Remember the most specific compatible destination at any rank, but
+        # require an existing narrower class/order/family/genus/species folder
+        # before flagging a broad placement. Intermediate ranks and subspecies
+        # remain optional. Mismatches already warrant a flag at any rank.
+        best_paths: tuple[Folder, ...] = ()
         taxon: models.Taxon | None = scope.subjects[0].taxon
         while taxon is not None:
+            if not all(subject.taxon.is_child_of(taxon) for subject in scope.subjects):
+                taxon = taxon.parent
+                continue
             if taxon.valid_name in _MULTICLASS_SUBJECTS:
+                path = ("Inter-group",)
+                if mismatch and not folder.trace_fossils and path in self.folders:
+                    return self.geographic_suggestions(scope, path) or (path,)
                 return ()
-            if folder.taxon is not None and (
-                taxon == folder.taxon or not taxon.is_child_of(folder.taxon)
+            if (
+                not mismatch
+                and folder.taxon is not None
+                and (taxon == folder.taxon or not taxon.is_child_of(folder.taxon))
             ):
                 return ()
-            if taxon.rank in _PRIMARY_RANKS and all(
-                subject.taxon.is_child_of(taxon) for subject in scope.subjects
-            ):
-                paths = self.taxon_folders.get(taxon, ())
-                compatible = [
-                    path
-                    for path in paths
-                    if self.folder_scope(path).producer_taxon == folder.producer_taxon
-                    and (
-                        self.folder_scope(path).region is None
-                        or (scope.complete_regions and self.geography_fits(scope, path))
+            paths = self.taxon_folders.get(taxon, ())
+            compatible = tuple(
+                path
+                for path in paths
+                if self.folder_scope(path).producer_taxon == folder.producer_taxon
+                and self.folder_scope(path).trace_fossils == folder.trace_fossils
+                and (
+                    self.folder_scope(path).region is None
+                    or (scope.complete_regions and self.geography_fits(scope, path))
+                )
+            )
+            if compatible:
+                if not best_paths:
+                    best_paths = compatible
+                if mismatch:
+                    return tuple(
+                        sorted(
+                            {
+                                destination
+                                for path in best_paths
+                                for destination in self.geographic_suggestions(
+                                    scope, path
+                                ) or (path,)
+                            }
+                        )
                     )
-                ]
-                if compatible:
-                    return tuple(compatible)
+                if taxon.rank in _REQUIRED_FOLDER_RANKS:
+                    return best_paths
             taxon = taxon.parent
         return ()
 
@@ -712,7 +744,7 @@ class FolderValidator:
         folder = self.folder_scope(path)
         if folder.ambiguous_taxon:
             return  # Do not mistake a homonymous folder for a broader scope.
-        mismatch = False
+        mismatches = []
         for subject in scope.subjects:
             constraint = folder.taxon_for(subject.taxon)
             if constraint is None or subject.taxon == constraint:
@@ -723,16 +755,22 @@ class FolderValidator:
                 f" implies {constraint.valid_name!r}"
             )
             if constraint.is_child_of(subject.taxon):
-                mismatch = True
-                yield Finding(
-                    "name_too_broad", detail + "; rename the Article or move it"
+                mismatches.append(
+                    ("name_too_broad", detail + "; rename the Article or move it")
                 )
             elif not subject.taxon.is_child_of(constraint):
-                mismatch = True
-                yield Finding(
-                    "taxon_mismatch", detail + "; review the name or placement"
+                mismatches.append(
+                    ("taxon_mismatch", detail + "; review the name or placement")
                 )
-        taxonomic_paths = () if mismatch else self.taxonomic_suggestions(scope, folder)
+        if mismatches:
+            suggestions = self.taxonomic_suggestions(scope, folder, mismatch=True)
+            for code, detail in mismatches:
+                if not suggestions:
+                    detail += "; no confident existing-folder suggestion"
+                yield Finding(code, detail, suggestions)
+        taxonomic_paths = (
+            () if mismatches else self.taxonomic_suggestions(scope, folder)
+        )
         if taxonomic_paths:
             yield Finding(
                 "folder_too_broad",
@@ -797,7 +835,7 @@ class FolderValidator:
                         " geographic overlap, the name, or placement",
                     )
                 break
-        if not mismatch and not region_mismatch and not taxonomic_paths:
+        if not mismatches and not region_mismatch and not taxonomic_paths:
             suggestions = self.geographic_suggestions(scope, path)
             if suggestions:
                 yield Finding(

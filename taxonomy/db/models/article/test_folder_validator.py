@@ -716,17 +716,48 @@ def trace_validator() -> folder_validator.FolderValidator:
     other = models.Taxon.virtual(
         valid_name="Avipedia", rank=Rank.class_, age=AgeClass.track, parent=tracks
     )
+    traces = models.Taxon.virtual(
+        valid_name="Ichnotaxa", rank=Rank.unranked, age=AgeClass.ichno, parent=chordate
+    )
+    bites = models.Taxon.virtual(
+        valid_name="Morsichnus", rank=Rank.genus, age=AgeClass.bite_trace, parent=traces
+    )
+    dimorphodon = models.Taxon.virtual(
+        valid_name="Morsichnus dimorphodon",
+        rank=Rank.species,
+        age=AgeClass.bite_trace,
+        parent=bites,
+    )
     africa = models.Region.virtual(name="Africa", parent=None)
     europe = models.Region.virtual(name="Europe", parent=None)
     return folder_validator.FolderValidator(
-        [chordate, mammal, bird, tracks, family, genus, other],
+        [
+            chordate,
+            mammal,
+            bird,
+            tracks,
+            family,
+            genus,
+            other,
+            traces,
+            bites,
+            dimorphodon,
+        ],
         [africa, europe],
-        [],
+        [
+            models.Name.virtual(
+                original_name="Machichnus dimorphodon",
+                corrected_original_name="Machichnus dimorphodon",
+                original_citation=None,
+                taxon=dimorphodon,
+            )
+        ],
         [
             tuple(path.split("/"))
             for path in (
                 "Mammalia",
                 "Aves",
+                "Chordata/Ichnotaxa",
                 "Chordata/Vertebratichnia/Avipedia",
                 "Chordata/Vertebratichnia/Pteraichnidae/Pteraichnus",
                 "Chordata/Vertebratichnia/Aves (ichnotaxa)/Inter-group/Africa",
@@ -752,6 +783,21 @@ def test_explicit_trace_producer_constraint(
     assert [
         f.code for f in trace_validator.validate(article("Mammalia-tracks.pdf", path))
     ] == ["taxon_mismatch"]
+    findings = list(trace_validator.validate(article("Mammalia-tracks.pdf", path)))
+    assert findings[0].suggestions == ()  # Do not suggest plain Mammalia.
+
+
+def test_bite_trace_mismatch_suggests_unranked_ichnotaxon_folder(
+    trace_validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Machichnus dimorphodon nov.pdf", "Chordata/Vertebratichnia")
+    findings = list(trace_validator.validate(art))
+    assert [f.code for f in findings] == ["taxon_mismatch"]
+    assert findings[0].suggestions == (("Chordata", "Ichnotaxa"),)
+    assert "consider 'Chordata/Ichnotaxa'" in str(findings[0])
+    assert list(trace_validator.validate(art, path=findings[0].suggestions[0])) == []
+    assert art.path == "Chordata/Vertebratichnia"
+    assert art.name == "Machichnus dimorphodon nov.pdf"
 
 
 def test_trace_taxa_still_checked_against_trace_taxa(
@@ -807,6 +853,64 @@ def test_original_description_overrides_historical_genus(
     assert [f.code for f in findings] == ["taxon_mismatch"]
     assert "Zyzomys argurus" in findings[0].message
     assert "original-description Name(s)" in findings[0].message
+    assert findings[0].suggestions == (("Rodentia", "Zyzomys"),)
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "expected"),
+    [
+        ("Desmodus.pdf", "Rodentia", (("Chiroptera", "Desmodus"),)),
+        ("Mus, Zyzomys.pdf", "Chiroptera", (("Rodentia",),)),
+        ("Mammalia.pdf", "Chiroptera/Desmodus", (("Mammalia",),)),
+        (
+            "Mammalia Kenya.pdf",
+            "Chiroptera/Desmodus",
+            (("Mammalia", "Inter-group", "Africa", "Kenya"),),
+        ),
+        ("Aves, Mammalia.pdf", "Aves", (("Inter-group",),)),
+        ("Aves, Mammalia Kenya.pdf", "Aves", (("Inter-group", "Africa", "Kenya"),)),
+        ("Desmodus, Unknown.pdf", "Rodentia", ()),
+    ],
+)
+def test_taxonomic_mismatch_destinations(
+    validator: folder_validator.FolderValidator,
+    name: str,
+    path: str,
+    expected: tuple[folder_validator.Folder, ...],
+) -> None:
+    art = article(name, path)
+    findings = list(validator.validate(art))
+    assert findings
+    for finding in findings:
+        assert finding.suggestions == expected
+    for destination in expected:
+        assert list(validator.validate(art, path=destination)) == []
+    if not expected:
+        assert "no confident existing-folder suggestion" in findings[0].message
+
+
+def test_mismatch_destination_geography_must_fit(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    vampire = validator.taxa["Desmodus"][0]
+    validator.taxon_folders[vampire] = [
+        ("Chiroptera", "Inter-group", "Europe", "Desmodus")
+    ]
+    findings = list(validator.validate(article("Desmodus Kenya.pdf", "Rodentia")))
+    assert findings[0].suggestions == (("Chiroptera",),)
+
+
+def test_mismatch_without_existing_destination() -> None:
+    taxa = [
+        models.Taxon.virtual(
+            valid_name=name, rank=Rank.genus, age=AgeClass.extant, parent=None
+        )
+        for name in ("Mus", "Zyzomys")
+    ]
+    validator = folder_validator.FolderValidator(taxa, [], [], [("Mus",)])
+    findings = list(validator.validate(article("Zyzomys.pdf", "Mus")))
+    assert findings[0].suggestions == ()
+    assert "no confident existing-folder suggestion" in findings[0].message
 
 
 def test_unrelated_original_descriptions_are_not_subjects(
@@ -821,6 +925,58 @@ def test_unrelated_original_descriptions_are_not_subjects(
         )
     )
     assert codes(validator, "Mus argurus nov.pdf", "Rodentia/Zyzomys") == []
+
+
+@pytest.mark.parametrize("replaced", ["Phanophilus", "Unknown"])
+def test_replacement_name_placement_ignores_replaced_spelling(replaced: str) -> None:
+    family = models.Taxon.virtual(
+        valid_name="Hegetotheriidae", rank=Rank.family, age=AgeClass.fossil, parent=None
+    )
+    replacement = models.Taxon.virtual(
+        valid_name="Medistylus", rank=Rank.genus, age=AgeClass.fossil, parent=family
+    )
+    homonym = models.Taxon.virtual(
+        valid_name="Phanophilus", rank=Rank.genus, age=AgeClass.extant, parent=None
+    )
+    path = ("Mammalia", "Eutheria", "Notoungulata", "Hegetotheriidae")
+    validator = folder_validator.FolderValidator(
+        [family, replacement, homonym], [], [], [path, ("Phanophilus",)]
+    )
+    art = article(f"Medistylus for {replaced}.pdf", "/".join(path))
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.complete_taxa
+    assert [s.taxon for s in scope.subjects] == [replacement]
+    assert list(validator.validate(art)) == []
+    findings = list(validator.validate(art, path=("Phanophilus",)))
+    assert [f.code for f in findings] == ["taxon_mismatch"]
+    assert findings[0].suggestions == (path,)
+
+
+def test_unresolved_replacement_does_not_fall_back_to_replaced_name(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Unknown for Mus.pdf", "Chiroptera")
+    scope, _ = validator.scope(art)
+    assert scope is not None and not scope.complete_taxa and scope.unresolved_taxa
+    assert scope.subjects == ()
+    assert list(validator.validate(art)) == []
+
+
+def test_species_replacement_uses_current_taxon_of_original_name(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Mus argurus for minor.pdf", "Rodentia/Zyzomys")
+    original = models.Name.virtual(
+        original_name="Mus argurus",
+        corrected_original_name="Mus argurus",
+        original_citation=art,
+        taxon=validator.taxa["Zyzomys argurus"][0],
+    )
+    validator.original_names[art.id] = [original]
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.complete_taxa
+    assert [s.taxon for s in scope.subjects] == [original.taxon]
+    assert list(validator.validate(art)) == []
 
 
 def test_too_broad_folder(validator: folder_validator.FolderValidator) -> None:
@@ -853,8 +1009,10 @@ def test_intermediate_folder_is_optional(path: str) -> None:
         assert list(validator.validate(article(name, path))) == []
 
 
-@pytest.mark.parametrize("rank", [Rank.class_, Rank.order, Rank.family, Rank.genus])
-def test_primary_rank_folder_is_required(rank: Rank) -> None:
+@pytest.mark.parametrize(
+    "rank", [Rank.class_, Rank.order, Rank.family, Rank.genus, Rank.species]
+)
+def test_required_folder_ranks(rank: Rank) -> None:
     parent = models.Taxon.virtual(
         age=AgeClass.extant, valid_name="Parent", rank=Rank.root, parent=None
     )
@@ -877,7 +1035,7 @@ def test_primary_rank_folder_is_required(rank: Rank) -> None:
         Rank.subfamily,
         Rank.tribe,
         Rank.subgenus,
-        Rank.species,
+        Rank.subspecies,
     ],
 )
 def test_nonprimary_rank_folder_is_optional(rank: Rank) -> None:
@@ -914,8 +1072,146 @@ def test_primary_ancestor_required_when_intermediate_folder_exists() -> None:
         [("Mammalia",), ("Chiroptera", "Yangochiroptera")],
     )
     findings = list(validator.validate(article("Yangochiroptera.pdf", "Mammalia")))
-    assert findings[0].suggestions == (("Chiroptera",),)
+    assert findings[0].suggestions == (("Chiroptera", "Yangochiroptera"),)
     assert list(validator.validate(article("Yangochiroptera.pdf", "Chiroptera"))) == []
+
+
+@pytest.mark.parametrize("rank", [Rank.species, Rank.subspecies])
+def test_species_folder_required_for_resolved_historical_name(
+    validator: folder_validator.FolderValidator, rank: Rank
+) -> None:
+    argurus = validator.taxa["Zyzomys argurus"][0]
+    genus_path = ("Rodentia", "Zyzomys")
+    species_path = (*genus_path, "Zyzomys argurus")
+    target = argurus
+    target_path: folder_validator.Folder = species_path
+    validator.taxon_folders[argurus] = [species_path]
+    if rank == Rank.subspecies:
+        target = models.Taxon.virtual(
+            valid_name="Zyzomys argurus argurus",
+            rank=rank,
+            age=AgeClass.extant,
+            parent=argurus,
+        )
+        validator.taxa[target.valid_name].append(target)
+        target_path = (*species_path, target.valid_name)
+    validator.taxon_folders[target] = [target_path]
+    art = article("Mus argurus nov.pdf", "Rodentia/Inter-group")
+    validator.original_names[art.id] = [
+        models.Name.virtual(
+            original_name="Mus argurus",
+            corrected_original_name="Mus argurus",
+            original_citation=art,
+            taxon=target,
+        )
+    ]
+
+    findings = list(validator.validate(art))
+    assert [f.code for f in findings] == ["folder_too_broad"]
+    assert findings[0].suggestions == (target_path,)
+    genus_findings = list(validator.validate(art, path=genus_path))
+    assert [f.code for f in genus_findings] == ["folder_too_broad"]
+    assert genus_findings[0].suggestions == (target_path,)
+    assert list(validator.validate(art, path=species_path)) == []
+    assert list(validator.validate(art, path=target_path)) == []
+
+
+def test_specific_destination_requires_compatible_geography(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    argurus = validator.taxa["Zyzomys argurus"][0]
+    species_path = ("Rodentia", "Zyzomys", "Inter-group", "Europe", "Zyzomys argurus")
+    validator.taxon_folders[argurus] = [species_path]
+    assert next(
+        validator.validate(article("Zyzomys argurus Kenya.pdf", "Rodentia"))
+    ).suggestions == (("Rodentia", "Zyzomys"),)
+    assert next(
+        validator.validate(article("Zyzomys argurus France.pdf", "Rodentia"))
+    ).suggestions == (species_path,)
+    assert (
+        list(
+            validator.validate(article("Zyzomys argurus Kenya.pdf", "Rodentia/Zyzomys"))
+        )
+        == []
+    )
+    assert (
+        list(validator.validate(article("Zyzomys argurus.pdf", "Rodentia/Zyzomys")))
+        == []
+    )
+
+
+def test_specific_destination_must_cover_every_subject(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    argurus = validator.taxa["Zyzomys argurus"][0]
+    validator.taxon_folders[argurus] = [("Rodentia", "Zyzomys", "Zyzomys argurus")]
+    findings = list(
+        validator.validate(article("Zyzomys argurus, Zyzomys.pdf", "Rodentia"))
+    )
+    assert findings[0].suggestions == (("Rodentia", "Zyzomys"),)
+
+
+def test_species_folder_required_even_without_genus_folder(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    argurus = validator.taxa["Zyzomys argurus"][0]
+    validator.taxon_folders[argurus] = [("Zyzomys argurus",)]
+    del validator.taxon_folders[validator.taxa["Zyzomys"][0]]
+    findings = list(validator.validate(article("Zyzomys argurus.pdf", "Rodentia")))
+    assert [f.code for f in findings] == ["folder_too_broad"]
+    assert findings[0].suggestions == (("Zyzomys argurus",),)
+
+
+def test_species_folder_does_not_capture_multi_species_or_unresolved_papers(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    argurus = validator.taxa["Zyzomys argurus"][0]
+    genus = validator.taxa["Zyzomys"][0]
+    other = models.Taxon.virtual(
+        valid_name="Zyzomys woodwardi",
+        rank=Rank.species,
+        age=AgeClass.extant,
+        parent=genus,
+    )
+    validator.taxa[other.valid_name].append(other)
+    validator.taxon_folders[argurus] = [("Rodentia", "Zyzomys", argurus.valid_name)]
+    validator.taxon_folders[other] = [("Rodentia", "Zyzomys", other.valid_name)]
+    for name in (
+        "Zyzomys argurus, Zyzomys woodwardi.pdf",
+        "Zyzomys.pdf",
+        "Zyzomys argurus, Unknown.pdf",
+    ):
+        art = article(name, "Rodentia/Zyzomys")
+        scope, _ = validator.scope(art)
+        assert scope is not None
+        assert scope.complete_taxa == ("Unknown" not in name)
+        assert list(validator.validate(art)) == []
+
+
+def test_multiple_subspecies_require_shared_species_folder(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    species = validator.taxa["Zyzomys argurus"][0]
+    species_path = ("Rodentia", "Zyzomys", species.valid_name)
+    validator.taxon_folders[species] = [species_path]
+    for epithet in ("argurus", "other"):
+        subspecies = models.Taxon.virtual(
+            valid_name=f"Zyzomys argurus {epithet}",
+            rank=Rank.subspecies,
+            age=AgeClass.extant,
+            parent=species,
+        )
+        validator.taxa[subspecies.valid_name].append(subspecies)
+        validator.taxon_folders[subspecies] = [(*species_path, subspecies.valid_name)]
+    art = article(
+        "Zyzomys argurus argurus, Zyzomys argurus other.pdf", "Rodentia/Zyzomys"
+    )
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.complete_taxa and len(scope.subjects) == 2
+    findings = list(validator.validate(art))
+    assert [f.code for f in findings] == ["folder_too_broad"]
+    assert findings[0].suggestions == (species_path,)
+    assert list(validator.validate(art, path=species_path)) == []
 
 
 def test_taxonomic_destination_precedes_regional_destination(

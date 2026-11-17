@@ -523,6 +523,7 @@ def test_exact_file_open_and_export_after_primary_changes(
         old, tmp_path / "shared.pdf", policy=DownloadPolicy.LOCAL_ONLY
     )
     assert exported.read_bytes() == b"old" and not exported.is_symlink()
+    assert not exported.samefile(opened)
     with pytest.raises(FileExistsError):
         library.export(new, exported)
 
@@ -530,12 +531,13 @@ def test_exact_file_open_and_export_after_primary_changes(
 @pytest.mark.parametrize(
     ("media_type", "name", "extension"),
     [
+        ("application/pdf", "Readable title.pdf", ".pdf"),
         ("application/rtf", "supplement.rtf", ".rtf"),
         ("application/rtf", None, ".rtf"),
         ("application/octet-stream", "scan.djvu", ".djvu"),
     ],
 )
-def test_open_binary_cache_preserves_document_extension(
+def test_open_cache_preserves_document_name_and_extension(
     catalog: Catalog,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -548,7 +550,13 @@ def test_open_binary_cache_preserves_document_extension(
     ref = catalog.archive_receipt(ref, "v1")
     library = Library(catalog, Cache(tmp_path / "state", min_free_bytes=0))
     with library.cache.acquire(ref, lambda p: p.write_bytes(data)) as cached:
-        assert cached.suffix == ".bin"
+        assert cached.suffix == ref.extension
+    if media_type == "application/pdf":
+        # Upgrade an existing readable symlink on the next open.
+        assert name is not None
+        previous = library.cache.root / "views" / ref.sha256 / name
+        previous.parent.mkdir(parents=True)
+        previous.symlink_to(cached)
     opener = Mock()
     monkeypatch.setattr("taxonomy.library.service.subprocess.run", opener)
 
@@ -556,7 +564,9 @@ def test_open_binary_cache_preserves_document_extension(
         library.open(ref, name=name, policy=DownloadPolicy.LOCAL_ONLY)
         display = Path(opener.call_args.args[0][1])
         assert display.suffix == extension
-        assert not display.is_symlink()  # macOS must not resolve back to .bin.
+        if name is not None:
+            assert display.name == name
+        assert not display.is_symlink()  # macOS must see the readable name.
         assert display.samefile(cached)
         assert display.read_bytes() == data
         assert cached.exists()  # Existing offline cache remains usable.

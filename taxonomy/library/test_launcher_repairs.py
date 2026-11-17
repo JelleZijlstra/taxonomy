@@ -79,6 +79,63 @@ def test_model_move_retires_previous_launcher(
         assert len(list(tmp_path.rglob("*.taxonomy"))) == 1
 
 
+@pytest.mark.parametrize("kind", [ArticleKind.electronic, ArticleKind.reference])
+def test_rename_then_change_folder_retires_both_previous_launchers(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: ArticleKind
+) -> None:
+    launcher = range_article(catalog)
+    old = write(tmp_path, Path("old/paper.pdf.taxonomy"), launcher)
+    monkeypatch.setattr(
+        config, "get_options", lambda: SimpleNamespace(launcher_path=tmp_path)
+    )
+    monkeypatch.setattr(
+        "taxonomy.library.launchers.configured_library",
+        lambda: nullcontext(SimpleNamespace(catalog=catalog)),
+    )
+    article: Any = SimpleNamespace(
+        id=1,
+        kind=kind,
+        is_virtual=False,
+        name="paper.pdf",
+        path="old",
+        has_pdf=lambda: True,
+        create_redirect_static=Mock(),
+    )
+    article.relative_path = lambda: Path(article.path)
+    article.write_launcher = lambda **kwargs: write_article(article, **kwargs)
+    monkeypatch.setattr(
+        set_path,
+        "folder_suggestions",
+        lambda obj, **kwargs: setattr(obj, "path", "new"),
+    )
+
+    Article.move(article, "renamed.pdf")
+    renamed = tmp_path / "old/renamed.pdf.taxonomy"
+    assert not old.exists()
+    assert Launcher.read(renamed, launcher.catalog_uuid) == launcher
+    article.create_redirect_static.assert_called_once_with("paper.pdf", article)
+
+    Article.change_folder(article)
+    canonical = tmp_path / "new/renamed.pdf.taxonomy"
+    assert not renamed.exists()
+    assert Launcher.read(canonical, launcher.catalog_uuid) == launcher
+    assert list(tmp_path.rglob("*.taxonomy")) == [canonical]
+    catalog.connection.execute(
+        "UPDATE article SET name=?,path=?,kind=? WHERE id=1",
+        (article.name, article.path, kind),
+    )
+    assert {f.kind for f in audit(catalog, tmp_path)} <= {
+        "unarchived",
+        "backup_pending",
+    }
+
+    # A genuinely leftover copy with the renamed basename is still detected.
+    write(tmp_path, Path("old/renamed.pdf.taxonomy"), launcher)
+    findings = list(audit(catalog, tmp_path))
+    assert any(f.kind == "duplicate_launcher" for f in findings)
+    assert any(f.kind == "moved_launcher" for f in findings)
+
+
 @pytest.mark.parametrize(
     "old_path", ["old-name.pdf.taxonomy", "old/paper.pdf.taxonomy"]
 )

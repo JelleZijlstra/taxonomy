@@ -16,7 +16,7 @@ from taxonomy import getinput, search
 from taxonomy.apis import bhl
 from taxonomy.db.constants import ArticleKind, ArticleType
 from taxonomy.db.models import CitationGroup, ItemFile
-from taxonomy.db.models.article import Article, ArticleTag, check, lint
+from taxonomy.db.models.article import Article, ArticleTag, check, lint, set_path
 from taxonomy.db.models.article import article as article_module
 from taxonomy.db.models.article.pdf import PDFSource, split_pdf_text
 from taxonomy.db.models.article.pdf_matching import matching_ranges
@@ -139,6 +139,53 @@ def test_reference_access(
     opener.assert_called_once_with(["open", str(library.get_path())])
     assert "PDF pages 2–3" in capsys.readouterr().out
     assert art.get_pdf_page_label(2) == "Page 2 (source PDF page 3)"
+
+
+@pytest.mark.parametrize("collision", [False, True])
+@pytest.mark.parametrize("kind", [ArticleKind.reference, ArticleKind.part])
+def test_change_folder_item_file_backing(
+    library: ItemFile,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: ArticleKind,
+    *,
+    collision: bool,
+) -> None:
+    art = make_article(library, path="old", kind=kind)
+    backing = art.tags
+    source_bytes = library.get_path().read_bytes()
+
+    def choose_folder(article: Article, *, allow_skip: bool) -> bool:
+        assert allow_skip
+        article.path = "new"
+        return True
+
+    monkeypatch.setattr(set_path, "folder_suggestions", choose_folder)
+    writer = Mock(side_effect=ConflictError("occupied") if collision else None)
+    monkeypatch.setattr(Article, "write_launcher", writer)
+    if collision:
+        with pytest.raises(ConflictError, match="occupied"):
+            art.change_folder()
+        assert art.path == "old"
+    else:
+        art.change_folder()
+        assert art.path == "new"
+    writer.assert_called_once_with(previous=Path("old/Test article.taxonomy"))
+    assert art.tags == backing
+    assert library.get_path().read_bytes() == source_bytes
+
+
+def test_change_folder_without_backing_explains_noop(
+    library: ItemFile,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    art = make_article(library, path="old", tags=())
+    chooser = Mock()
+    monkeypatch.setattr(set_path, "folder_suggestions", chooser)
+    art.change_folder()
+    assert "no library file or PDF backing" in capsys.readouterr().out
+    chooser.assert_not_called()
+    assert art.path == "old"
 
 
 def test_own_pdf_takes_precedence(library: ItemFile) -> None:

@@ -126,10 +126,9 @@ class Catalog:
         return row[0] if row else None
 
     def save_pdf_facts(self, sha256: str, facts: str) -> None:
-        with self.transaction():
-            self.connection.execute(
-                "UPDATE library_file SET pdf_facts=? WHERE sha256=?", (facts, sha256)
-            )
+        self.connection.execute(
+            "UPDATE library_file SET pdf_facts=? WHERE sha256=?", (facts, sha256)
+        )
 
     def _execute_with_lock_retry(self, statement: str) -> None:
         """Retry transaction boundaries, never replay the body or remote I/O."""

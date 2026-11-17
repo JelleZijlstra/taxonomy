@@ -326,19 +326,14 @@ class Library:
                 display = self.cache.root / "views" / reference.sha256 / name
                 self.cache.check_path(display.parent)
                 display.parent.mkdir(parents=True, exist_ok=True)
-                # Launch Services resolves symlinks before choosing an app. A
-                # hard link lets it see .rtf (etc.) instead of the cache's .bin.
-                hardlink = path.suffix.lower() != extension
+                # macOS resolves symlinks back to the hash-named cache file.
+                # Hard links preserve the display name without copying the bytes.
                 if display.is_symlink():
-                    if hardlink or display.resolve() != path.resolve():
-                        display.unlink()
-                elif display.exists() and not (hardlink and display.samefile(path)):
+                    display.unlink()
+                elif display.exists() and not display.samefile(path):
                     raise FileExistsError(display)
                 if not display.exists():
-                    if hardlink:
-                        display.hardlink_to(path)
-                    else:
-                        display.symlink_to(path.resolve())
+                    display.hardlink_to(path)
                 path = display
             subprocess.run(["open", str(path)], check=True)
 
