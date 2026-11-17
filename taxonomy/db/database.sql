@@ -420,7 +420,8 @@ CREATE TABLE `item_file` (
     `end_page` varchar(255) default null,
     `url` varchar(1024) default null,
     `primary_file_id` integer DEFAULT NULL REFERENCES library_file(id),
-    `tags` text default null
+    `tags` text default null,
+    `target_id` integer default null
 );
 CREATE INDEX "idx_cg_file" on "item_file" (`citation_group_id`);
 CREATE UNIQUE INDEX "uniq_file" on "item_file" (`filename`);

@@ -2815,6 +2815,108 @@ def dupe_journal_with_title(art: Article) -> tuple[object, ...] | None:
     )
 
 
+def _duplicate_authors(art: Article) -> tuple[int, ...]:
+    authors = []
+    for person in art.get_authors():
+        seen = set()
+        while (target := person.get_redirect_target()) is not None:
+            if person.id in seen:
+                return ()
+            seen.add(person.id)
+            person = target
+        if person.is_invalid() or person.family_name == "Anonymous":
+            return ()
+        authors.append(person.id)
+    return tuple(authors)
+
+
+def _duplicate_title(art: Article) -> tuple[str, str] | None:
+    if not art.title or not (title := helpers.simplify_string(art.title)):
+        return None
+    # simplify_string discards leading numbers, which may distinguish installments.
+    leading = re.match(r"^\d+", art.title)
+    return (leading.group() if leading else "", title)
+
+
+def _eligible_duplicate(art: Article, article_type: ArticleType) -> bool:
+    return (
+        art.type is article_type
+        and not art.is_invalid()
+        and art.kind is not ArticleKind.alternative_version
+        and not art.is_in_press()
+        and not art.has_tag(ArticleTag.Incomplete)
+    )
+
+
+def _journal_duplicate_key(art: Article) -> tuple[object, ...] | None:
+    if (
+        not _eligible_duplicate(art, ArticleType.JOURNAL)
+        or art.citation_group is None
+        or not art.volume
+        or not (authors := _duplicate_authors(art))
+    ):
+        return None
+    return (art.citation_group.name, art.volume, authors)
+
+
+def journal_title_page_keys(art: Article) -> Iterable[Hashable]:
+    if (key := _journal_duplicate_key(art)) is None or (
+        title := _duplicate_title(art)
+    ) is None:
+        return
+    for field in ("start_page", "end_page"):
+        if page := getattr(art, field):
+            yield (*key, title, field, page)
+
+
+dupe_journal_title_pages = LINT.add_multi_duplicate_finder(
+    "dupe_journal_title_pages",
+    query=Article.select_valid().filter(Article.type == ArticleType.JOURNAL),
+    interactive_fixer=dupe_fixer,
+)(journal_title_page_keys)
+
+
+def journal_author_page_key(art: Article) -> tuple[object, ...] | None:
+    if (
+        (key := _journal_duplicate_key(art)) is None
+        or not art.start_page
+        or not art.end_page
+        or art.has_tag(ArticleTag.PartialPage)
+    ):
+        return None
+    return (*key, art.start_page, art.end_page)
+
+
+def _compatible_issues(left: Article, right: Article) -> bool:
+    return not left.issue or not right.issue or left.issue == right.issue
+
+
+dupe_journal_author_pages = LINT.add_duplicate_finder(
+    "dupe_journal_author_pages",
+    query=Article.select_valid().filter(Article.type == ArticleType.JOURNAL),
+    matches=_compatible_issues,
+    interactive_fixer=dupe_fixer,
+)(journal_author_page_key)
+
+
+def thesis_duplicate_key(art: Article) -> tuple[object, ...] | None:
+    if (
+        not _eligible_duplicate(art, ArticleType.THESIS)
+        or (title := _duplicate_title(art)) is None
+        or not (authors := _duplicate_authors(art))
+        or not (year := art.get_year_only())
+    ):
+        return None
+    return (title, authors, year)
+
+
+dupe_thesis = LINT.add_duplicate_finder(
+    "dupe_thesis",
+    query=Article.select_valid().filter(Article.type == ArticleType.THESIS),
+    interactive_fixer=dupe_fixer,
+)(thesis_duplicate_key)
+
+
 def _standardize_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
     parsed = parsed._replace(scheme="https")

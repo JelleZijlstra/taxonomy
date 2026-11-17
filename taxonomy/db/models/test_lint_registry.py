@@ -608,3 +608,29 @@ def test_legacy_autofix_branches_are_explicitly_allowlisted() -> None:
         for branch in actual | set(_LEGACY_AUTOFIX_BRANCHES)
         if branch not in actual or branch not in _LEGACY_AUTOFIX_BRANCHES
     }
+
+
+def test_duplicate_pair_filter_does_not_make_transitive_matches() -> None:
+    objects = [FakeObject(i, needs_ignore=True, is_virtual=True) for i in range(1, 4)]
+    lint = make_lint(objects)
+    issues = {1: "one", 2: "two", 3: None}
+
+    @lint.add_duplicate_finder(
+        "duplicate",
+        matches=lambda a, b: not issues[a.id]
+        or not issues[b.id]
+        or issues[a.id] == issues[b.id],
+    )
+    def key(obj: FakeObject) -> str:
+        return "same"
+
+    cfg = LintConfig(autofix=False)
+    assert list(key.linter(cast(Any, objects[0]), cfg)) == []
+    assert list(key.linter(cast(Any, objects[1]), cfg)) == []
+    assert list(key.linter(cast(Any, objects[2]), cfg)) == [
+        "Duplicate of [FakeObject(1), FakeObject(2)] (key 'same')"
+    ]
+    issues[3] = "one"
+    assert list(key.linter(cast(Any, objects[2]), cfg)) == [
+        "Duplicate of [FakeObject(1)] (key 'same')"
+    ]

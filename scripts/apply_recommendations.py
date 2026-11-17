@@ -290,6 +290,8 @@ def _declared_affected_objects(
             )
             if generic_action.recommendation.action in {
                 generic_recommendations.MERGE_PERSON,
+                generic_recommendations.MERGE_ARTICLE,
+                generic_recommendations.MERGE_ITEM_FILE,
                 generic_recommendations.REASSIGN_PERSON_REFERENCES,
                 generic_recommendations.SYNONYMIZE_TAXON,
             }:

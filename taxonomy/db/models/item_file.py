@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal, NotRequired, Self, TypedDict, cast
 
 import httpx
 import pymupdf
-from clirm import Field
+from clirm import Field, Query
 
 from taxonomy import getinput, urlparse
 from taxonomy.adt import ADT
@@ -63,6 +63,61 @@ class ItemFile(BaseModel):
     end_page = Field[str | None](default=None)
     url = Field[str | None](default=None)
     tags = ADTField[ItemFileTag](is_ordered=False)
+    target = Field[Self | None]("target_id", related_name="redirects", default=None)
+
+    @classmethod
+    def add_validity_check(cls, query: Query[Self]) -> Query[Self]:
+        return query.filter(cls.target == None)
+
+    def get_redirect_target(self) -> Self | None:
+        return self.target
+
+    def is_invalid(self) -> bool:
+        return self.target is not None
+
+    def should_skip(self) -> bool:
+        return self.target is not None
+
+    def merge(self, target: Self | None = None) -> None:
+        """Redirect an identical scan; retain the source record and file history.
+
+        BaseModel's reference lint updates Article tags without changing page ranges.
+        """
+        if target is None:
+            target = self.getter(None).get_one("merge target> ")
+        if target is None:
+            return
+        if self == target:
+            raise ValueError("cannot merge an ItemFile into itself")
+        if self.is_invalid() or target.is_invalid():
+            raise ValueError("cannot merge an ItemFile that is already a redirect")
+        source_file = library_integration.primary(self)
+        target_file = library_integration.primary(target)
+        if (
+            source_file is None
+            or target_file is None
+            or source_file.identity() != target_file.identity()
+        ):
+            raise ValueError("ItemFile merging requires identical primary files")
+        self._merge_metadata(target)
+
+    def _merge_metadata(self, target: Self) -> None:
+        for field in (
+            "title",
+            "series",
+            "volume",
+            "issue",
+            "start_page",
+            "end_page",
+            "url",
+        ):
+            if getattr(target, field) is None:
+                setattr(target, field, getattr(self, field))
+        tags = set(target.tags) | set(self.tags)
+        if self.url is not None and self.url != target.url:
+            tags.add(ItemFileTag.IFAlternativeUrl(self.url))
+        target.tags = tuple(sorted(tags))  # type: ignore[assignment]
+        self.target = target
 
     def open(self) -> None:
         if library_integration.open_document(self):
@@ -141,6 +196,7 @@ class ItemFile(BaseModel):
             "virtual_burst": self.virtual_burst,
             "cache_pdf_text": self.cache_pdf_text,
             "articles": self.display_articles,
+            "merge": self.merge,
         }
 
     def get_allowed_volumes(self) -> Iterable[str]:

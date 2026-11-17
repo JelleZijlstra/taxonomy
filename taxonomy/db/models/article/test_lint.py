@@ -1252,3 +1252,108 @@ def test_infer_lsid_virtual_update_reads_origin_pdf(
     assert issues == []
     origin.get_all_pdf_pages.assert_called_once_with()
     extract.assert_called_once_with([], "An Article")
+
+
+def _duplicate_article(**kwargs: object) -> Article:
+    from taxonomy.db.models import CitationGroup
+    from taxonomy.db.models.person import AuthorTag
+
+    author = Person.virtual(family_name="Smith", type=PersonType.checked)
+    author._clirm_virtual_values["id"] = 101
+    return Article.virtual(
+        **{
+            "name": "duplicate.pdf",
+            "type": ArticleType.JOURNAL,
+            "kind": ArticleKind.electronic,
+            "title": "The fossil mammals",
+            "volume": "5",
+            "start_page": "10",
+            "end_page": "20",
+            "year": "2000",
+            "citation_group": CitationGroup.virtual(name="Journal"),
+            "author_tags": (AuthorTag.Author(author),),
+            **kwargs,
+        }
+    )
+
+
+def test_narrow_duplicate_title_pages() -> None:
+    first = _duplicate_article(issue="1", series="old")
+    second = _duplicate_article(
+        title="Fossil Mammals", issue="2", series="new", end_page="21"
+    )
+    assert set(lint.journal_title_page_keys(first)) & set(
+        lint.journal_title_page_keys(second)
+    )
+    second.start_page = "11"
+    assert not set(lint.journal_title_page_keys(first)) & set(
+        lint.journal_title_page_keys(second)
+    )
+    first.title = "1. Fossil mammals"
+    second.title = "2. Fossil mammals"
+    second.start_page = "10"
+    assert not set(lint.journal_title_page_keys(first)) & set(
+        lint.journal_title_page_keys(second)
+    )
+
+
+def test_narrow_duplicate_author_pages() -> None:
+    first = _duplicate_article(issue="1")
+    second = _duplicate_article(title="Another spelling", issue=None, series="new")
+    assert lint.journal_author_page_key(first) == lint.journal_author_page_key(second)
+    assert lint._compatible_issues(first, second)
+    second.issue = "2"
+    assert not lint._compatible_issues(first, second)
+    second.tags = (ArticleTag.PartialPage(),)  # type: ignore[assignment]
+    assert lint.journal_author_page_key(second) is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"author_tags": ()},
+        {"volume": None},
+        {"citation_group": None},
+        {"kind": ArticleKind.redirect},
+        {"kind": ArticleKind.alternative_version},
+        {"tags": (ArticleTag.Incomplete(),)},
+        {"start_page": "in press"},
+        {"type": ArticleType.CHAPTER},
+    ],
+)
+def test_narrow_duplicate_journal_exclusions(overrides: dict[str, object]) -> None:
+    article = _duplicate_article(**overrides)
+    assert list(lint.journal_title_page_keys(article)) == []
+    assert lint.journal_author_page_key(article) is None
+
+
+def test_thesis_duplicate_authors_and_dates() -> None:
+    first = _duplicate_article(type=ArticleType.THESIS)
+    second = _duplicate_article(
+        type=ArticleType.THESIS,
+        year="2000-05",
+        title="Fossil mammals",
+        citation_group=None,
+    )
+    assert lint.thesis_duplicate_key(first) == lint.thesis_duplicate_key(second)
+    second.year = "2000-2001"
+    assert lint.thesis_duplicate_key(first) != lint.thesis_duplicate_key(second)
+    second.type = ArticleType.BOOK
+    assert lint.thesis_duplicate_key(second) is None
+    first.author_tags = ()  # type: ignore[assignment]
+    assert lint.thesis_duplicate_key(first) is None
+
+
+def test_duplicate_authors_resolve_redirects_and_exclude_anonymous() -> None:
+    from taxonomy.db.models.person import AuthorTag
+
+    article = _duplicate_article()
+    author = article.get_authors()[0]
+    redirect = Person.virtual(
+        family_name="Old spelling", type=PersonType.hard_redirect, target=author
+    )
+    redirect._clirm_virtual_values["id"] = 102
+    other = _duplicate_article(author_tags=(AuthorTag.Author(redirect),))
+    assert lint.journal_author_page_key(article) == lint.journal_author_page_key(other)
+    author.family_name = "Anonymous"
+    assert lint.journal_author_page_key(other) is None

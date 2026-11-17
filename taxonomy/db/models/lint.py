@@ -650,6 +650,7 @@ class Lint(Generic[ModelT]):
         query: Iterable[ModelT] | None = None,
         fixer: DuplicateFixer[ModelT] | None = None,
         interactive_fixer: InteractiveDuplicateFixer[ModelT] | None = None,
+        matches: Callable[[ModelT, ModelT], bool] | None = None,
     ) -> Callable[[DuplicateKey[ModelT]], LintWrapper[ModelT]]:
         def decorator(dupe_key: DuplicateKey[ModelT]) -> LintWrapper[ModelT]:
             def get_keys(obj: ModelT) -> Iterable[Hashable]:
@@ -664,6 +665,7 @@ class Lint(Generic[ModelT]):
                 query=query,
                 fixer=fixer,
                 interactive_fixer=interactive_fixer,
+                matches=matches,
             )
 
         return decorator
@@ -676,6 +678,7 @@ class Lint(Generic[ModelT]):
         query: Iterable[ModelT] | None = None,
         fixer: DuplicateFixer[ModelT] | None = None,
         interactive_fixer: InteractiveDuplicateFixer[ModelT] | None = None,
+        matches: Callable[[ModelT, ModelT], bool] | None = None,
     ) -> Callable[[DuplicateKeys[ModelT]], LintWrapper[ModelT]]:
         """Register a duplicate finder where each object may have multiple keys."""
 
@@ -687,6 +690,7 @@ class Lint(Generic[ModelT]):
                 query=query,
                 fixer=fixer,
                 interactive_fixer=interactive_fixer,
+                matches=matches,
             )
 
         return decorator
@@ -700,6 +704,7 @@ class Lint(Generic[ModelT]):
         query: Iterable[ModelT] | None,
         fixer: DuplicateFixer[ModelT] | None,
         interactive_fixer: InteractiveDuplicateFixer[ModelT] | None,
+        matches: Callable[[ModelT, ModelT], bool] | None,
     ) -> LintWrapper[ModelT]:
         @cache
         def get_object_to_issues() -> (
@@ -715,7 +720,13 @@ class Lint(Generic[ModelT]):
                     objs = sorted(objs, key=lambda o: o.id)
                     # Skip the first object, as it's likely the one we'd want to keep
                     for obj in objs[1:]:
-                        others = [o for o in objs if o != obj]
+                        others = [
+                            o
+                            for o in objs
+                            if o != obj and (matches is None or matches(obj, o))
+                        ]
+                        if not any(o.id < obj.id for o in others):
+                            continue
                         message = f"Duplicate of {others} (key {key!r})"
                         output.setdefault(obj.id, []).append((key, message, others))
             return output
@@ -734,9 +745,12 @@ class Lint(Generic[ModelT]):
                 matching_others = [
                     other
                     for other in others
-                    if key in set(dupe_keys(other)) and not other.is_invalid()
+                    if key in set(dupe_keys(other))
+                    and not other.is_invalid()
+                    and (matches is None or matches(obj, other))
                 ]
                 if matching_others:
+                    message = f"Duplicate of {matching_others} (key {key!r})"
                     is_ignored = self.is_ignoring_lint(obj, label)
                     if fixer is None or is_ignored:
                         yield message

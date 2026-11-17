@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from taxonomy import adt
-from taxonomy.applicator import article_placement, taxon_synonymy
+from taxonomy.applicator import article_placement, library_merge, taxon_synonymy
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db import constants, models
 from taxonomy.db.models import BaseModel
@@ -32,6 +32,8 @@ REMOVE_TAG = "remove_tag"
 MANUAL_REVIEW = "manual_review"
 MERGE_COLLECTION = "merge_collection"
 MERGE_PERSON = "merge_person"
+MERGE_ARTICLE = "merge_article"
+MERGE_ITEM_FILE = "merge_item_file"
 REASSIGN_PERSON_REFERENCES = "reassign_person_references"
 MERGE_REGION = "merge_region"
 SYNONYMIZE_TAXON = "synonymize_taxon"
@@ -46,6 +48,8 @@ ALLOWED_ACTIONS = {
     MANUAL_REVIEW,
     MERGE_COLLECTION,
     MERGE_PERSON,
+    MERGE_ARTICLE,
+    MERGE_ITEM_FILE,
     REASSIGN_PERSON_REFERENCES,
     MERGE_REGION,
     SYNONYMIZE_TAXON,
@@ -322,6 +326,8 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     if action in {
         MERGE_COLLECTION,
         MERGE_PERSON,
+        MERGE_ARTICLE,
+        MERGE_ITEM_FILE,
         REASSIGN_PERSON_REFERENCES,
         MERGE_REGION,
         SYNONYMIZE_TAXON,
@@ -333,6 +339,8 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         expected_model = {
             MERGE_COLLECTION: "Collection",
             MERGE_PERSON: "Person",
+            MERGE_ARTICLE: "Article",
+            MERGE_ITEM_FILE: "ItemFile",
             REASSIGN_PERSON_REFERENCES: "Person",
             MERGE_REGION: "Region",
             SYNONYMIZE_TAXON: "Taxon",
@@ -354,7 +362,13 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             )
         person_guard: Mapping[str, Any] | None = None
         person_resolution: Mapping[str, Any] | None = None
-        if action in {MERGE_PERSON, REASSIGN_PERSON_REFERENCES, SYNONYMIZE_TAXON}:
+        if action in {
+            MERGE_PERSON,
+            REASSIGN_PERSON_REFERENCES,
+            SYNONYMIZE_TAXON,
+            MERGE_ARTICLE,
+            MERGE_ITEM_FILE,
+        }:
             guard = data.get("guard")
             if not isinstance(guard, dict):
                 raise RecommendationError(
@@ -1564,6 +1578,8 @@ def build_plan(
                 UPDATE_OBJECT,
                 MERGE_COLLECTION,
                 MERGE_PERSON,
+                MERGE_ARTICLE,
+                MERGE_ITEM_FILE,
                 REASSIGN_PERSON_REFERENCES,
                 MERGE_REGION,
                 SYNONYMIZE_TAXON,
@@ -1653,6 +1669,12 @@ def build_plan(
                         lambda name: find_objects_by_label(models.Article, name),
                     )
                 )
+                continue
+            if row.action in library_merge.ACTIONS:
+                assert isinstance(obj, (models.Article, models.ItemFile))
+                assert row.target is not None and row.target.object_id is not None
+                target = get_object(model, row.target.object_id)
+                actions.append(library_merge.plan(row, obj, target))
                 continue
             if row.action == SYNONYMIZE_TAXON:
                 assert isinstance(obj, models.Taxon)
@@ -2624,6 +2646,7 @@ def build_plan(
             errors.append(f"line {row.line_number}: {exc}")
     try:
         taxon_synonymy.validate_interactions(actions)
+        library_merge.validate_interactions(actions)
     except RecommendationError as exc:
         errors.append(str(exc))
     if errors:
@@ -2692,6 +2715,9 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
                 f"move guarded references and ORCID {row.values['orcid']} to Person "
                 f"{row.target.object_id} {row.target.label}; retain source Person"
             )
+        elif row.action in library_merge.ACTIONS:
+            assert row.target is not None
+            change = f"merge identical file into {row.target.model} {row.target.object_id} {row.target.label}; retain source redirect"
         elif row.action == SYNONYMIZE_TAXON:
             assert row.target is not None
             change = (
@@ -2754,7 +2780,7 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
                     "guard",
                     f"{field_name}={_format_create_value(model, field_name, value)}",
                 )
-        elif row.action == SYNONYMIZE_TAXON:
+        elif row.action == SYNONYMIZE_TAXON or row.action in library_merge.ACTIONS:
             for key, snapshot in (row.match or {}).items():
                 _print_review_detail("guard", f"{key}={snapshot!r}")
         elif row.action == MERGE_COLLECTION:
@@ -2829,6 +2855,9 @@ def add_virtual_models(plan: RecommendationPlan, builder: ProposalBuilder) -> No
             or planned.already_applied
             or not isinstance(planned.object, BaseModel)
         ):
+            continue
+        if row.action in library_merge.ACTIONS:
+            library_merge.add_virtual_models(planned, builder)
             continue
         if row.action == SYNONYMIZE_TAXON:
             taxon_synonymy.add_virtual_models(planned, builder)
@@ -3202,6 +3231,19 @@ def execute_plan(
                 f"SKIP_ALREADY_APPLIED action={row.action} "
                 f"object={row.object.model}:{row.object.object_id} field={row.field!r}"
             )
+            continue
+        if row.action in library_merge.ACTIONS:
+            source = planned.object
+            target = planned.new_value["target"]
+            verb = row.action.upper() if apply else "WOULD_" + row.action.upper()
+            print(
+                f"{verb} source={type(source).__name__}:{source.id} target={type(target).__name__}:{target.id}"
+            )
+            if apply:
+                # Recheck guards immediately before the model performs the merge.
+                library_merge.plan(row, source, target)
+                source.merge(target)
+            applied += 1
             continue
         if row.action == SYNONYMIZE_TAXON:
             taxon_source = cast(models.Taxon, planned.object)
