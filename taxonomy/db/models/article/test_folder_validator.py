@@ -1,7 +1,14 @@
 import pytest
 
 from taxonomy.db import models
-from taxonomy.db.constants import AgeClass, ArticleKind, ArticleType, Rank
+from taxonomy.db.constants import (
+    AgeClass,
+    ArticleKind,
+    ArticleType,
+    Group,
+    Rank,
+    TypeSpeciesDesignation,
+)
 from taxonomy.db.models.article import Article, folder_validator, lint
 from taxonomy.db.models.base import LintConfig
 
@@ -54,12 +61,14 @@ def validator() -> folder_validator.FolderValidator:
         models.Name.virtual(
             original_name="Mus argurus",
             corrected_original_name="Mus argurus",
+            group=Group.species,
             original_citation=Article.virtual(),
             taxon=argurus,
         ),
         models.Name.virtual(
             original_name="Mus argurus",
             corrected_original_name="Mus argurus",
+            group=Group.species,
             original_citation=Article.virtual(),
             taxon=mus,
         ),
@@ -856,6 +865,119 @@ def test_original_description_overrides_historical_genus(
     assert findings[0].suggestions == (("Rodentia", "Zyzomys"),)
 
 
+@pytest.fixture(
+    params=[
+        ("Molossides", "Eumops", "floridanus"),
+        ("Sturnirops", "Sturnira", "mordax"),
+    ]
+)
+def new_genus_description(
+    request: pytest.FixtureRequest,
+) -> tuple[folder_validator.FolderValidator, Article, models.Name, models.Name]:
+    original, current, epithet = request.param
+    genus = models.Taxon.virtual(
+        valid_name=current, rank=Rank.genus, age=AgeClass.extant, parent=None
+    )
+    species = models.Taxon.virtual(
+        valid_name=f"{current} {epithet}",
+        rank=Rank.species,
+        age=AgeClass.extant,
+        parent=genus,
+    )
+    art = article(f"{original} nov.pdf", f"{current}/{species.valid_name}")
+    species_name = models.Name.virtual(
+        original_name=f"{original} {epithet}",
+        corrected_original_name=f"{original} {epithet}",
+        group=Group.species,
+        taxon=species,
+        original_citation=art,
+    )
+    genus_name = models.Name.virtual(
+        original_name=original,
+        corrected_original_name=original,
+        group=Group.genus,
+        taxon=genus,
+        original_citation=art,
+        type=species_name,
+        genus_type_kind=TypeSpeciesDesignation.original_designation,
+    )
+    validator = folder_validator.FolderValidator(
+        [genus, species], [], [genus_name, species_name], [tuple(art.path_list())]
+    )
+    return validator, art, genus_name, species_name
+
+
+def test_new_genus_with_new_type_species_uses_species_scope(
+    new_genus_description: tuple[
+        folder_validator.FolderValidator, Article, models.Name, models.Name
+    ],
+) -> None:
+    validator, art, genus, species = new_genus_description
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.subjects[0].taxon == species.taxon
+    assert list(validator.validate(art)) == []
+    findings = list(validator.validate(art, path=(genus.taxon.valid_name,)))
+    assert [f.code for f in findings] == ["folder_too_broad"]
+    assert findings[0].suggestions == (tuple(art.path_list()),)
+
+
+def test_new_genus_with_other_new_species_keeps_broader_scope(
+    new_genus_description: tuple[
+        folder_validator.FolderValidator, Article, models.Name, models.Name
+    ],
+) -> None:
+    validator, art, genus, _ = new_genus_description
+    other = models.Taxon.virtual(
+        valid_name=f"{genus.taxon.valid_name} other",
+        rank=Rank.species,
+        age=AgeClass.extant,
+        parent=genus.taxon,
+    )
+    validator.original_names[art.id].append(
+        models.Name.virtual(
+            original_name=f"{genus.original_name} other",
+            corrected_original_name=f"{genus.original_name} other",
+            group=Group.species,
+            taxon=other,
+            original_citation=art,
+        )
+    )
+    findings = list(validator.validate(art))
+    assert [f.code for f in findings] == ["name_too_broad"]
+    assert findings[0].suggestions == ((genus.taxon.valid_name,),)
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (TypeSpeciesDesignation.monotypy, []),
+        (TypeSpeciesDesignation.original_designation, ["name_too_broad"]),
+        (TypeSpeciesDesignation.subsequent_monotypy, ["name_too_broad"]),
+    ],
+)
+def test_existing_type_species_requires_original_monotypy(
+    new_genus_description: tuple[
+        folder_validator.FolderValidator, Article, models.Name, models.Name
+    ],
+    kind: TypeSpeciesDesignation,
+    expected: list[str],
+) -> None:
+    validator, art, genus, _ = new_genus_description
+    validator.original_names[art.id] = [genus]
+    genus.genus_type_kind = kind
+    assert [f.code for f in validator.validate(art)] == expected
+
+
+def test_type_species_does_not_narrow_general_genus_paper(
+    new_genus_description: tuple[
+        folder_validator.FolderValidator, Article, models.Name, models.Name
+    ],
+) -> None:
+    validator, art, genus, _ = new_genus_description
+    art.name = f"{genus.original_name}-morphology.pdf"
+    assert [f.code for f in validator.validate(art)] == ["name_too_broad"]
+
+
 @pytest.mark.parametrize(
     ("name", "path", "expected"),
     [
@@ -1261,10 +1383,60 @@ def test_mixed_classes(validator: folder_validator.FolderValidator) -> None:
     assert codes(validator, "Aves, Mammalia.pdf", "Inter-group") == []
 
 
-def test_new_subject_takes_precedence(
+def test_new_subject_does_not_hide_other_explicit_subjects(
     validator: folder_validator.FolderValidator,
 ) -> None:
-    assert codes(validator, "Mus argurus nov, Mammalia.pdf", "Rodentia/Zyzomys") == []
+    assert codes(validator, "Mus argurus nov, Mammalia.pdf", "Rodentia/Zyzomys") == [
+        "name_too_broad"
+    ]
+    assert codes(validator, "Mus argurus nov, Mammalia.pdf", "Mammalia") == []
+
+
+def test_mixed_new_and_existing_subjects_require_shared_folder(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Mus argurus nov, Desmodus.pdf", "Mammalia/Inter-group")
+    validator.original_names[art.id] = next(iter(validator.original_names.values()))
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.complete_taxa
+    assert [s.taxon.valid_name for s in scope.subjects] == [
+        "Zyzomys argurus",
+        "Desmodus",
+    ]
+    assert list(validator.validate(art)) == []
+    findings = list(validator.validate(art, path=("Rodentia", "Zyzomys")))
+    assert [f.code for f in findings] == ["taxon_mismatch"]
+    assert findings[0].suggestions == (("Mammalia",),)
+
+
+def test_unresolved_subject_after_nov_blocks_narrowing(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Mus argurus nov, Unknown.pdf", "Rodentia/Inter-group")
+    validator.original_names[art.id] = next(iter(validator.original_names.values()))
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.unresolved_taxa and not scope.complete_taxa
+    assert list(validator.validate(art)) == []
+
+
+def test_existing_genus_after_nov_is_not_resolved_as_new_species(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    art = article("Mus argurus nov, Mus.pdf", "Rodentia/Inter-group")
+    validator.original_names[art.id] = next(iter(validator.original_names.values()))
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.complete_taxa
+    assert [s.taxon.valid_name for s in scope.subjects] == ["Zyzomys argurus", "Mus"]
+    assert list(validator.validate(art)) == []
+
+
+def test_numbered_nov_group_keeps_additional_subjects(
+    validator: folder_validator.FolderValidator,
+) -> None:
+    assert codes(validator, "Chiroptera 10nov, Zyzomys.pdf", "Mammalia") == []
+    assert codes(validator, "Chiroptera 10nov, Zyzomys.pdf", "Chiroptera") == [
+        "taxon_mismatch"
+    ]
 
 
 def test_numbered_nov_group(validator: folder_validator.FolderValidator) -> None:
@@ -1284,6 +1456,142 @@ def test_homonym_is_ambiguous_without_article_match(
 ) -> None:
     art = article("Mus argurus nov.pdf", "Chiroptera")
     assert list(validator.validate(art)) == []
+
+
+@pytest.fixture
+def taxon_homonym_validator() -> folder_validator.FolderValidator:
+    family = models.Taxon.virtual(
+        valid_name="Louisinidae", rank=Rank.family, age=AgeClass.fossil, parent=None
+    )
+    mammal = models.Taxon.virtual(
+        valid_name="Teilhardimys", rank=Rank.genus, age=AgeClass.fossil, parent=family
+    )
+    beetle_family = models.Taxon.virtual(
+        valid_name="Curculionidae", rank=Rank.family, age=AgeClass.extant, parent=None
+    )
+    beetle = models.Taxon.virtual(
+        valid_name="Microhyus",
+        rank=Rank.genus,
+        age=AgeClass.extant,
+        parent=beetle_family,
+    )
+    return folder_validator.FolderValidator(
+        [family, mammal, beetle_family, beetle],
+        [],
+        [
+            models.Name.virtual(
+                original_name="Microhyus",
+                corrected_original_name="Microhyus",
+                group=Group.genus,
+                type=None,
+                original_citation=None,
+                taxon=taxon,
+            )
+            for taxon in (mammal, beetle)
+        ],
+        [("Louisinidae",), ("Curculionidae",)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [("Louisinidae", "Teilhardimys"), ("Curculionidae", "Microhyus")],
+)
+def test_historical_homonym_fits_either_family(
+    taxon_homonym_validator: folder_validator.FolderValidator, path: str, expected: str
+) -> None:
+    validator = taxon_homonym_validator
+    art = article("Microhyus-morphology.pdf", path)
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.complete_taxa
+    assert scope.subjects[0].taxon.valid_name == expected
+    assert list(validator.validate(art)) == []
+    # Explicit destination checks must use that path, not the stored one.
+    other = "Curculionidae" if path == "Louisinidae" else "Louisinidae"
+    assert list(validator.validate(art, path=(other,))) == []
+
+
+def test_homonym_still_requires_narrower_folder(
+    taxon_homonym_validator: folder_validator.FolderValidator,
+) -> None:
+    validator = taxon_homonym_validator
+    mammal = validator.taxa["Teilhardimys"][0]
+    destination = ("Louisinidae", "Teilhardimys")
+    validator.taxon_folders[mammal] = [destination]
+    art = article("Microhyus-morphology.pdf", "Louisinidae")
+    findings = list(validator.validate(art))
+    assert [f.code for f in findings] == ["folder_too_broad"]
+    assert findings[0].suggestions == (destination,)
+    assert list(validator.validate(art, path=destination)) == []
+
+
+def test_homonymous_taxon_names_use_folder_context(
+    taxon_homonym_validator: folder_validator.FolderValidator,
+) -> None:
+    validator = taxon_homonym_validator
+    mammal = validator.taxa["Teilhardimys"][0]
+    validator.taxa["Microhyus"].append(mammal)
+    validator.names.clear()
+    scope, _ = validator.scope(article("Microhyus.pdf", "Louisinidae"))
+    assert scope is not None and scope.complete_taxa
+    assert scope.subjects[0].taxon == mammal
+
+
+@pytest.mark.parametrize("path", [None, "Various", "Unknown"])
+def test_homonym_without_taxonomic_context_stays_unresolved(
+    taxon_homonym_validator: folder_validator.FolderValidator, path: str | None
+) -> None:
+    validator = taxon_homonym_validator
+    art = article("Microhyus-morphology.pdf", path)
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.unresolved_taxa and not scope.complete_taxa
+    assert list(validator.validate(art)) == []
+
+
+def test_original_description_overrides_homonym_folder_context(
+    taxon_homonym_validator: folder_validator.FolderValidator,
+) -> None:
+    validator = taxon_homonym_validator
+    art = article("Microhyus nov.pdf", "Curculionidae")
+    validator.original_names[art.id] = [validator.names["Microhyus"][0]]
+    findings = list(validator.validate(art))
+    assert [f.code for f in findings] == ["taxon_mismatch"]
+    assert findings[0].suggestions == (("Louisinidae",),)
+
+
+def test_multiple_homonyms_in_same_folder_do_not_justify_narrowing(
+    taxon_homonym_validator: folder_validator.FolderValidator,
+) -> None:
+    validator = taxon_homonym_validator
+    mammal = validator.taxa["Teilhardimys"][0]
+    other = models.Taxon.virtual(
+        valid_name="Other", rank=Rank.genus, age=AgeClass.fossil, parent=mammal.parent
+    )
+    validator.taxa["Microhyus"].append(other)
+    validator.taxon_folders[mammal] = [("Louisinidae", "Teilhardimys")]
+    art = article("Microhyus.pdf", "Louisinidae")
+    scope, _ = validator.scope(art)
+    assert scope is not None and scope.unresolved_taxa
+    assert list(validator.validate(art)) == []
+
+
+def test_homonym_genus_in_species_folder_is_still_too_broad(
+    taxon_homonym_validator: folder_validator.FolderValidator,
+) -> None:
+    validator = taxon_homonym_validator
+    mammal = validator.taxa["Teilhardimys"][0]
+    species = models.Taxon.virtual(
+        valid_name="Teilhardimys minor",
+        rank=Rank.species,
+        age=AgeClass.fossil,
+        parent=mammal,
+    )
+    validator.taxa[species.valid_name].append(species)
+    findings = list(
+        validator.validate(article("Microhyus.pdf", "Louisinidae/Teilhardimys minor"))
+    )
+    assert [f.code for f in findings] == ["name_too_broad"]
+    assert findings[0].suggestions == (("Louisinidae",),)
 
 
 @pytest.mark.parametrize(
@@ -1485,6 +1793,7 @@ def test_generic_nov_uses_all_matching_described_species(
     second = models.Name.virtual(
         original_name="Mus other",
         corrected_original_name="Mus other",
+        group=Group.species,
         taxon=models.Taxon.virtual(
             age=AgeClass.extant,
             valid_name="Zyzomys other",

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import unidecode
 
 from taxonomy.db import models
-from taxonomy.db.constants import Rank
+from taxonomy.db.constants import Group, Rank, TypeSpeciesDesignation
 
 from .article import Article
 from .name_parser import get_name_parser
@@ -398,7 +398,9 @@ class FolderValidator:
         self.folder_scopes[path] = scope
         return scope
 
-    def subject(self, text: str, art: Article, *, new: bool) -> Subject | None:
+    def subject(
+        self, text: str, art: Article, *, new: bool, folder: FolderScope | None = None
+    ) -> Subject | None:
         matches = []
         for name in self.original_names.get(art.id, ()):
             spellings = {name.original_name, name.corrected_original_name} - {None}
@@ -409,35 +411,84 @@ class FolderValidator:
             ):
                 matches.append(name)
         if matches:
-            taxon = _unique(name.taxon for name in matches)
+            taxa = []
+            for name in matches:
+                # A new genus and its new type species can describe the same
+                # narrow subject. The genus may now be synonymized with a much
+                # larger genus; that modern circumscription is not the paper's
+                # scope. Keep all other described species in the calculation.
+                if (
+                    new
+                    and " " not in text
+                    and name.group is Group.genus
+                    and name.type is not None
+                    and (
+                        name.type in matches
+                        or name.genus_type_kind is TypeSpeciesDesignation.monotypy
+                    )
+                    and name.type.taxon.is_child_of(name.taxon)
+                ):
+                    taxa.append(name.type.taxon)
+                else:
+                    taxa.append(name.taxon)
+            taxon = _unique(taxa)
             # A genus-level nov filename may represent several new species.
             # Use their shared current placement, not the historical genus.
             if taxon is None and new and " " not in text:
-                taxon = matches[0].taxon
+                taxon = taxa[0]
                 while taxon is not None and not all(
-                    name.taxon.is_child_of(taxon) for name in matches
+                    candidate.is_child_of(taxon) for candidate in taxa
                 ):
                     taxon = taxon.parent
             if taxon is None:
                 return None
             ids = ", ".join(str(name.id) for name in matches)
             return Subject(text, taxon, f"original-description Name(s) {ids}")
-        taxon = self.folder_taxon(text)
+        # A valid Taxon name can be the senior homonym of a historical Name
+        # belonging elsewhere. Consider both before using the folder context.
+        candidates = set(self.taxa.get(text, ())) | {
+            name.taxon for name in self.names.get(text, ())
+        }
+        ambiguous = len(candidates) > 1
+        if ambiguous and folder is not None and not folder.ambiguous_taxon:
+            descendants = set()
+            ancestors = set()
+            for candidate in candidates:
+                constraint = folder.taxon_for(candidate)
+                if constraint is None:
+                    continue
+                if candidate.is_child_of(constraint):
+                    descendants.add(candidate)
+                elif constraint.is_child_of(candidate):
+                    ancestors.add(candidate)
+            # Prefer an interpretation that actually fits. An ancestor-only
+            # match still warrants name_too_broad. Multiple interpretations
+            # remain unresolved and cannot justify a narrower destination.
+            candidates = descendants or ancestors
+        taxon = _unique(candidates)
         if taxon is not None:
-            return Subject(text, taxon, "Taxon name")
-        taxon = _unique(name.taxon for name in self.names.get(text, ()))
-        if taxon is not None:
-            return Subject(text, taxon, "unambiguous Name spelling")
+            if ambiguous:
+                evidence = "homonymous spelling disambiguated by folder"
+            elif taxon in self.taxa.get(text, ()):
+                evidence = "Taxon name"
+            else:
+                evidence = "unambiguous Name spelling"
+            return Subject(text, taxon, evidence)
         return None
 
-    def scope(self, art: Article) -> tuple[Scope | None, tuple[Finding, ...]]:
+    def scope(
+        self, art: Article, *, path: Folder | None = None
+    ) -> tuple[Scope | None, tuple[Finding, ...]]:
+        if path is None and art.path and art.path != "NOFILE":
+            path = tuple(art.path_list())
+        folder = self.folder_scope(path) if path is not None else None
         parser = get_name_parser(art.name)
         # The parser treats hyphenated clade names as a genus plus a topic.
         # Resolve a known complete clade name, never silently interpret Pan as
         # chimpanzees in Pan-Serpentes-definition.
         clade = re.match(r"^((?:Pan|Apo)-[A-Z][a-z]+)(?=[ -.]|$)", art.name)
         if clade:
-            subject = self.subject(clade[1], art, new=False)
+            subject = self.subject(clade[1], art, new=False, folder=folder)
             if subject is None:
                 return None, ()
             return Scope((subject,), (), complete_taxa=True, complete_regions=False), ()
@@ -468,20 +519,27 @@ class FolderValidator:
                     " review/rename before validating placement",
                 ),
             )
-        new = "nov" in data
-        if new:
+        if "nov" in data:
             nov = data["nov"]
-            texts = [nov[1]] if isinstance(nov, tuple) else nov
+            texts = [
+                (text, True) for text in ([nov[1]] if isinstance(nov, tuple) else nov)
+            ]
+            # A mixed filename explicitly names additional subjects. Include
+            # them in the scope without treating them as new descriptions.
+            texts.extend((text, False) for text in normal.get("names", []))
         elif "for" in data:
             # A replacement-name paper concerns the nomen novum. The replaced
             # spelling may resolve to an unrelated senior homonym.
-            texts = data["for"][:1]
+            texts = [(text, False) for text in data["for"][:1]]
         else:
-            texts = data.get("mammalianspecies", normal.get("names", []))
+            texts = [
+                (text, False)
+                for text in data.get("mammalianspecies", normal.get("names", []))
+            ]
         subjects = tuple(
             subject
-            for text in texts
-            if (subject := self.subject(text, art, new=new)) is not None
+            for text, new in texts
+            if (subject := self.subject(text, art, new=new, folder=folder)) is not None
         )
         regions = []
         ambiguous_regions = []
@@ -737,7 +795,7 @@ class FolderValidator:
             if art.path is None or art.path == "NOFILE":
                 return
             path = tuple(art.path_list())
-        scope, findings = self.scope(art)
+        scope, findings = self.scope(art, path=path)
         yield from findings
         if scope is None:
             return

@@ -28,6 +28,23 @@ def test_nov() -> None:
     check("Thomasomys 4nov.pdf", base_name={"nov": (4, "Thomasomys")})
 
 
+def test_nov_with_additional_subjects() -> None:
+    check(
+        "Vesperus melanopterus nov, Kerivoula picta Sumatra.pdf",
+        base_name={
+            "nov": ["Vesperus melanopterus"],
+            "normal": {
+                "names": ["Kerivoula picta"],
+                "geography": [(("", "Sumatra"), "")],
+            },
+        },
+    )
+    check(
+        "Chiroptera 10nov, Zyzomys.pdf",
+        base_name={"nov": (10, "Chiroptera"), "normal": {"names": ["Zyzomys"]}},
+    )
+
+
 def test_find_term_prefers_longest_match() -> None:
     assert NameParser.find_term(
         "San Luis Potosi-notes", {"San Luis", "San Luis Potosi"}

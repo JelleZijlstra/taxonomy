@@ -72,10 +72,9 @@ class NameParser:
         if name.endswith("nov") and not re.search(r"-[A-Z]", name):
             # possibility 1
             self.parse_nov_phrase(name)
-        elif " nov, " in name:
-            parts = re.split(r"(?<= nov), ", name, maxsplit=1)
-            self.parse_nov_phrase(parts[0])
-            self.parse_normal_name(parts[1])
+        elif match := re.search(r" (?:\d+)?nov(?=, )", name):
+            self.parse_nov_phrase(name[: match.end()])
+            self.parse_normal_name(name[match.end() + 2 :])
         elif re.search(r"^[A-Z][a-z]+( [a-z]+){0,2} for [A-Za-z][a-z]+$", name):
             self.parse_for_phrase(name)
         elif name.startswith("MS "):

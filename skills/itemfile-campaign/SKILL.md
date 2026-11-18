@@ -35,6 +35,17 @@ citations, relevant gaps, and selection reasons. Prefer targets whose citations 
 identify an accessible volume; cluster targets sharing a volume to avoid redundant
 downloads.
 
+For campaigns looking for new scans, use the
+[missing ItemFile inventory](../../notes/itemfile-campaign/README.md) to shortlist
+volumes with authority-linked Names that lack an original citation. From the repository
+root, regenerate the local CSV with
+`CLIRM_READONLY=1 python notes/itemfile-campaign/generate_inventory.py` and filter it
+with `python notes/itemfile-campaign/pick_items.py`. For example, use
+`--order Rodentia --missing-citation` to find volumes with authority-linked rodent Names
+that lack an original citation. Pass `--broad` to the generator when you also want scans
+with other Name associations. Check the resulting targets against live data, existing
+library copies, intake, and prior campaign ledgers before downloading.
+
 Choose the Article-selection mode and state it in the ledger. These selection rules also
 govern campaign cataloging performed through `add-article`:
 
