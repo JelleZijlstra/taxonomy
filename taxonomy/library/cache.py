@@ -4,6 +4,8 @@ The conservative lock is also a read lease: it is held for the whole context, so
 pruning cannot race a consumer. Desktop opens and prefetches update LRU recency.
 """
 
+from __future__ import annotations
+
 import fcntl
 import functools
 import json
@@ -43,10 +45,12 @@ class Cache:
         *,
         max_bytes: int = 300_000_000_000,
         min_free_bytes: int = 30 * 1024**3,
+        read_fallback: Cache | None = None,
     ) -> None:
         self.root = root
         self.max_bytes = max_bytes
         self.min_free_bytes = min_free_bytes
+        self.read_fallback = read_fallback
         if max_bytes < 0 or min_free_bytes < 0:
             raise ValueError("Cache limits must be nonnegative")
 
@@ -114,6 +118,44 @@ class Cache:
             if row and is_local_file(Path(row[0])):
                 return Path(row[0])
         return None
+
+    @contextmanager
+    def review(self, reference: FileRef) -> Iterator[Path]:
+        path = self.peek(reference)
+        if path is not None and path.is_file():
+            verify(path, reference)
+            yield path
+            return
+        if self.read_fallback is not None:
+            with self.read_fallback.read_cached_pdf(reference) as path:
+                if path is not None:
+                    yield path
+                    return
+        raise NotAvailableOffline(reference.sha256)
+
+    @contextmanager
+    def read_cached_pdf(self, reference: FileRef) -> Iterator[Path | None]:
+        """Hold an existing cache lock in shared mode without opening its index."""
+        if reference.media_type != "application/pdf":
+            yield None
+            return
+        lock_path = self.root / "cache.lock"
+        self.check_path(lock_path)
+        try:
+            lock = lock_path.open("rb")
+        except FileNotFoundError:
+            yield None
+            return
+        with lock:
+            # Ordinary cache writers hold an exclusive lock, including for eviction.
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            path = self.path(reference)
+            self.check_path(path)
+            if is_local_file(path):
+                verify(path, reference)
+                yield path
+            else:
+                yield None
 
     @contextmanager
     def locked(self) -> Iterator[sqlite3.Connection]:
@@ -344,6 +386,11 @@ class Cache:
                     # Registered originals/staging are never eviction candidates.
                     yield source
                     return
+                if not cache_only and self.read_fallback is not None:
+                    with self.read_fallback.read_cached_pdf(reference) as borrowed:
+                        if borrowed is not None:
+                            yield borrowed
+                            return
                 if download is None:
                     raise NotAvailableOffline(reference.sha256)
                 self._prune(db, incoming=reference.size_bytes)

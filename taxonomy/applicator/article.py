@@ -43,7 +43,7 @@ from taxonomy.db.models.article.lint import is_valid_doi
 from taxonomy.db.models.article.name_parser import get_name_parser
 from taxonomy.db.models.article.pdf import PDFSource
 from taxonomy.db.models.person import AuthorTag, VirtualPerson
-from taxonomy.library.integration import local_path, primary, review_path
+from taxonomy.library.integration import local_path, primary, review_local_path
 from taxonomy.library.references import LibraryError
 
 SCHEMA_VERSION = 1
@@ -1150,9 +1150,7 @@ def build_plan(
                 )
             try:
                 with (
-                    nullcontext(path)
-                    if path is not None
-                    else nullcontext(review_path(item))
+                    nullcontext(path) if path is not None else review_local_path(item)
                 ) as backing_path:
                     PDFSource(
                         backing_path,

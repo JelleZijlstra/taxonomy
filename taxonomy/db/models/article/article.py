@@ -177,10 +177,7 @@ class Article(BaseModel):
     citation_group = Field[CitationGroup | None]("citation_group_id")
     article_number = Field[str | None]()  # article number (for electronic articles)
 
-    folder_tree: ClassVar[FolderTree] = FolderTree()
-    _folder_tree_loaded: ClassVar[bool] = False
-    save_event.on(lambda _: Article.clear_folder_cache())
-    creation_event.on(lambda _: Article.clear_folder_cache())
+    folder_tree: ClassVar[FolderTree | None] = None
     derived_fields: ClassVar[list[DerivedField[Any]]] = [
         DerivedField(
             "ordered_new_names",
@@ -1143,7 +1140,7 @@ class Article(BaseModel):
         if self.parent is not None and not self.kind.is_electronic():
             self.parent.openf(_seen=_seen | {self.id})
             return
-        raise ValueError("No library file associated with this Article")
+        print("No library file associated with this Article")
 
     def isfile(self) -> bool:
         # returns whether this 'file' is a file
@@ -2088,18 +2085,14 @@ class Article(BaseModel):
         )
 
     @classmethod
-    def clear_folder_cache(cls) -> None:
-        cls._folder_tree_loaded = False
+    def rebuild_folder_cache(cls) -> FolderTree:
+        cls.folder_tree = FolderTree(file for file in cls.select_valid() if file.path)
+        return cls.folder_tree
 
     @classmethod
     def get_foldertree(cls) -> FolderTree:
-        if cls._folder_tree_loaded:
-            return cls.folder_tree
-        cls.folder_tree.reset()
-        for file in cls.select_valid():
-            if file.path:
-                cls.folder_tree.add(file)
-        cls._folder_tree_loaded = True
+        if cls.folder_tree is None:
+            return cls.rebuild_folder_cache()
         return cls.folder_tree
 
 

@@ -155,7 +155,7 @@ def check(*, dry_run: bool = False) -> None:
                 print(
                     f"Updated Article {identity} folder: {old_path!r} -> {new_path!r}"
                 )
-    Article.clear_folder_cache()
+    Article.rebuild_folder_cache()
     oversized_folders(progress=progress)
     progress(f"Library check complete ({time.monotonic() - started:.0f}s)")
 

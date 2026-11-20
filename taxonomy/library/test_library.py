@@ -1,4 +1,5 @@
 import base64
+import fcntl
 import hashlib
 import json
 import sqlite3
@@ -123,6 +124,34 @@ def test_cache_lru_and_protections(tmp_path: Path) -> None:
         pass
     assert cache.path(a).exists() and not cache.path(b).exists()
     assert len(cache.prune(target=0)) == 2
+
+
+def test_read_fallback_holds_shared_lease_without_initializing_cache(
+    tmp_path: Path,
+) -> None:
+    shared = Cache(tmp_path / "shared", min_free_bytes=0)
+    private = Cache(tmp_path / "private", read_fallback=shared)
+    ref = reference(b"shared PDF")
+    with pytest.raises(NotAvailableOffline), private.review(ref):
+        pytest.fail("A missing cache must not provide a PDF")
+    assert not shared.root.exists()
+    assert not private.root.exists()
+
+    with shared.acquire(ref, partial(write_bytes, data=b"shared PDF")):
+        pass
+    with (shared.root / "cache.lock").open("rb") as lock:
+        for read in (private.review, private.acquire):
+            with read(ref) as path:
+                assert path == shared.path(ref)
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+    path.chmod(0o644)
+    path.write_bytes(b"corrupt")
+    with pytest.raises(IntegrityError), private.review(ref):
+        pytest.fail("A corrupt cache entry must not provide a PDF")
 
 
 def test_audit_is_cold_and_lru_is_clock_independent(

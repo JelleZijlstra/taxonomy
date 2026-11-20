@@ -105,19 +105,16 @@ def test_open_dir_uses_current_directories_including_empty_ones(
     opener.assert_called_once_with(["open", folder])
 
 
-def test_folder_cache_loads_completely_and_refreshes_after_save(
+def test_folder_cache_survives_article_changes_until_rebuilt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from .folder_tree import FolderTree
-
     first = Article.virtual(name="First.pdf", path="First", kind=ArticleKind.electronic)
     second = Article.virtual(
         name="Second.pdf", path="Mustelinae", kind=ArticleKind.electronic
     )
-    partial = FolderTree([first])
-    monkeypatch.setattr(Article, "folder_tree", partial)
-    monkeypatch.setattr(Article, "_folder_tree_loaded", False)
-    select = Mock(return_value=[first, second])
+    articles = [first, second]
+    monkeypatch.setattr(Article, "folder_tree", None)
+    select = Mock(return_value=articles)
     monkeypatch.setattr(Article, "select_valid", select)
     assert "Mustelinae" in Article.get_foldertree().folder_name_occurrences
     Article.get_foldertree()
@@ -125,6 +122,17 @@ def test_folder_cache_loads_completely_and_refreshes_after_save(
 
     second.path = "Renamed"
     Article.save_event.trigger(second)
+    third = Article.virtual(name="Third.pdf", path="Third", kind=ArticleKind.electronic)
+    articles.append(third)
+    Article.creation_event.trigger(third)
+    assert set(Article.get_foldertree().folder_name_occurrences) == {
+        "First",
+        "Mustelinae",
+    }
+    select.assert_called_once()
+
+    Article.rebuild_folder_cache()
+    assert select.call_count == 2
     folders = Article.get_foldertree().folder_name_occurrences
-    assert "Renamed" in folders and "Mustelinae" not in folders
+    assert set(folders) == {"First", "Renamed", "Third"}
     assert select.call_count == 2

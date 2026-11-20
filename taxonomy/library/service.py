@@ -7,6 +7,7 @@ import tempfile
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -31,6 +32,11 @@ if TYPE_CHECKING:
     from taxonomy.apis.library_dropbox import DropboxBackup
     from taxonomy.apis.library_s3 import S3Archive
     from taxonomy.db.models.article.pdf import PDFSource
+
+
+shared_pdf_cache: ContextVar[Cache | None] = ContextVar(
+    "shared_pdf_cache", default=None
+)
 
 
 class Archive(Protocol):
@@ -838,6 +844,7 @@ def configured_library(*, writable: bool = False) -> Iterator[Library]:
                 options.library_state_path,
                 max_bytes=options.library_cache_bytes,
                 min_free_bytes=options.library_min_free_bytes,
+                read_fallback=shared_pdf_cache.get(),
             ),
         )
     finally:

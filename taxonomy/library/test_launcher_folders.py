@@ -80,8 +80,13 @@ def test_check_reconciles_folder_only_outside_dry_run(
     dry_run: bool,
 ) -> None:
     write(tmp_path, Path("Primates/paper.pdf.taxonomy"), range_article(catalog))
-    article = SimpleNamespace(name="paper.pdf", path=None, load=Mock())
+    article = Article.virtual(name="paper.pdf", path=None, kind=ArticleKind.reference)
     monkeypatch.setattr(Article, "get", Mock(return_value=article))
+    monkeypatch.setattr(Article, "load", Mock())
+    monkeypatch.setattr(Article, "folder_tree", None)
+    select = Mock(return_value=[article])
+    monkeypatch.setattr(Article, "select_valid", select)
+    assert not Article.get_foldertree().folder_name_occurrences
     monkeypatch.setattr(
         "taxonomy.library.service.configured_library",
         lambda: nullcontext(SimpleNamespace(catalog=catalog)),
@@ -109,6 +114,11 @@ def test_check_reconciles_folder_only_outside_dry_run(
     check.check(dry_run=dry_run)
     assert scanned_roots == [tmp_path]
     assert article.path == (None if dry_run else "Primates")
+    assert select.call_count == 2
+    assert set(Article.get_foldertree().folder_name_occurrences) == (
+        set() if dry_run else {"Primates"}
+    )
+    assert select.call_count == 2
     oversized.assert_called_once()
     assert callable(oversized.call_args.kwargs["progress"])
     output = capsys.readouterr().out
@@ -142,6 +152,7 @@ def test_check_prompts_for_duplicate_repair_only_when_writable(
         config, "get_options", lambda: SimpleNamespace(launcher_path=tmp_path)
     )
     monkeypatch.setattr(check, "oversized_folders", Mock())
+    monkeypatch.setattr(Article, "rebuild_folder_cache", Mock())
     confirm = Mock(return_value=True)
     monkeypatch.setattr("taxonomy.getinput.yes_no", confirm)
     check.check(dry_run=dry_run)

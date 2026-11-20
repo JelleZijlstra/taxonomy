@@ -1,12 +1,15 @@
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import pymupdf
 import pytest
 
 from scripts import apply_recommendations as app
@@ -22,6 +25,9 @@ from taxonomy.db.constants import (
     Status,
 )
 from taxonomy.db.models import Article, Name, Taxon
+from taxonomy.library.cache import Cache
+from taxonomy.library.catalog import Catalog, migrate
+from taxonomy.library.references import FileRef
 
 
 def test_snapshot_includes_committed_wal_and_leaves_source_unchanged(
@@ -363,6 +369,119 @@ def test_simulation_launcher_keeps_parent_readonly_and_discards_snapshot(
     if not invalid:
         assert '"live_database_writes": 0' in output
         assert "SIMULATION_END snapshot discarded" in output
+
+
+@pytest.mark.skipif(shutil.which("pdftotext") is None, reason="requires pdftotext")
+def test_simulation_reads_shared_item_pdf_and_indexes_privately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pymupdf.open() as document:
+        document.new_page().insert_text((72, 72), "Shared cache test text")
+        pdf = document.tobytes()
+    reference = FileRef(hashlib.sha256(pdf).hexdigest(), len(pdf))
+    source = tmp_path / "source.db"
+    _fixture_database(source)
+    with closing(sqlite3.connect(source)) as connection:
+        migrate(connection, bucket="test-bucket", region="test-region")
+        with connection:
+            connection.execute(
+                "INSERT INTO citation_group (id, name, type, deleted, tags) "
+                "VALUES (1, 'Test Journal', ?, 0, '[]')",
+                (ArticleType.JOURNAL,),
+            )
+            connection.execute(
+                "INSERT INTO item_file (id, filename, volume, citation_group_id, tags) "
+                "VALUES (1, 'volume.pdf', '1', 1, '[]')"
+            )
+        catalog = Catalog(connection, writable=True)
+        registered = catalog.register(reference)
+        catalog.promote("item_file", 1, registered, expected=None, reason="Test PDF")
+    source_before = source.read_bytes()
+    shared = Cache(tmp_path / "shared", min_free_bytes=0)
+    with shared.acquire(reference, lambda path: path.write_bytes(pdf), use=False):
+        pass
+    shared_before = {
+        path: (path.stat().st_mtime_ns, path.read_bytes())
+        for path in shared.root.rglob("*")
+        if path.is_file()
+    }
+
+    manifest = tmp_path / "recommendations.jsonl"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "action": "create_article",
+                "confidence": "high",
+                "reason": "The paper is contained in the volume.",
+                "evidence": [{"kind": "first_page", "text": "Shared cache test text"}],
+                "article": {
+                    "name": "Shared cache test",
+                    "type": "JOURNAL",
+                    "fields": {
+                        "year": "1900",
+                        "title": "Shared cache test",
+                        "volume": "1",
+                        "start_page": "1",
+                        "end_page": "1",
+                    },
+                    "authors": [{"family_name": "Smith", "given_names": "John"}],
+                    "citation_group": {"id": 1, "name": "Test Journal"},
+                    "backing": {
+                        "item_file": {"id": 1, "filename": "volume.pdf"},
+                        "start_page": 1,
+                        "end_page": 1,
+                    },
+                },
+            }
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(
+        config,
+        "get_options",
+        lambda: config.Options(
+            db_filename=source,
+            parserdata_path=Path(__file__).parents[1] / "db/models/article/parserdata",
+            library_state_path=shared.root,
+            library_bucket="test-bucket",
+            library_region="test-region",
+        ),
+    )
+    real_run = subprocess.run
+    roots = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        root = kwargs["cwd"]
+        roots.append(root)
+        result = real_run(command, **kwargs)
+        if result.returncode == 0:
+            assert not list(root.rglob("*.pdf"))
+            with closing(sqlite3.connect(root / "taxonomy.db")) as connection:
+                row = connection.execute(
+                    "SELECT id FROM article WHERE name='Shared cache test'"
+                ).fetchone()
+                assert row is not None
+                article_id = row[0]
+            extracted = root / "pdf_text" / f"{article_id}.txt"
+            assert "Shared cache test text" in extracted.read_text()
+            with closing(sqlite3.connect(root / "search.db")) as connection:
+                row = connection.execute(
+                    "SELECT text FROM pages WHERE article_id=? AND page_num=1",
+                    (article_id,),
+                ).fetchone()
+                assert row is not None and "Shared cache test text" in row[0]
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    simulation.run_simulation(manifest)
+    assert roots and all(not root.exists() for root in roots)
+    assert source.read_bytes() == source_before
+    assert {
+        path: (path.stat().st_mtime_ns, path.read_bytes())
+        for path in shared.root.rglob("*")
+        if path.is_file()
+    } == shared_before
 
 
 @pytest.mark.parametrize(

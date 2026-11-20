@@ -7,14 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .catalog import Catalog
-from .references import (
-    ConflictError,
-    DownloadPolicy,
-    FileRef,
-    NotAvailableOffline,
-    PDFReference,
-    verify,
-)
+from .references import ConflictError, DownloadPolicy, FileRef, PDFReference, verify
 from .service import configured_catalog, configured_library
 
 
@@ -41,19 +34,20 @@ def local_path(
 
 
 def review_path(obj: Any) -> Path:
-    """Read-only planning: no cache initialization, leases, touches or downloads.
+    """Return a verified path without retaining any cache lease."""
+    with review_local_path(obj) as path:
+        return path
 
-    Plans revalidate the source under a lease when explicitly applied.
-    """
+
+@contextmanager
+def review_local_path(obj: Any) -> Iterator[Path]:
+    """Read for planning without initializing the cache or recording usage."""
     reference = primary(obj)
     if reference is None:
-        return obj.get_path()
-    with configured_library() as library:
-        path = library.cache.peek(reference)
-    if path is None or not path.is_file():
-        raise NotAvailableOffline(reference.sha256)
-    verify(path, reference)
-    return path
+        yield obj.get_path()
+        return
+    with configured_library() as library, library.cache.review(reference) as path:
+        yield path
 
 
 def backing(article: Any) -> PDFReference | None:

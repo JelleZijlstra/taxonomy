@@ -119,12 +119,11 @@ def run_simulation(manifest: Path) -> None:
             "offline; no interactive editing",
             flush=True,
         )
+        command = [sys.executable, str(Path(__file__).resolve()), str(root)]
+        if options.library_state_path != Path():
+            command.append(str(options.library_state_path.resolve()))
         completed = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), str(root)],
-            env=env,
-            cwd=root,
-            stdin=subprocess.DEVNULL,
-            check=False,
+            command, env=env, cwd=root, stdin=subprocess.DEVNULL, check=False
         )
         if completed.returncode:
             raise ValueError(
@@ -296,7 +295,7 @@ def isolated_intake(
     yield replace(plans, article=article_plan, item_file=item_plan)
 
 
-def worker(root: Path) -> int:
+def worker(root: Path, shared_cache_root: Path | None = None) -> int:
     root = root.resolve(strict=True)
     expected_database = root / "taxonomy.db"
     config_path = root / "taxonomy.ini"
@@ -310,15 +309,19 @@ def worker(root: Path) -> int:
     blocked = install_worker_guards(root)
     from scripts import apply_recommendations as app
     from taxonomy.config import get_options
+    from taxonomy.library.cache import Cache
+    from taxonomy.library.service import shared_pdf_cache
 
     if get_options().db_filename.resolve() != expected_database:
         raise ValueError("worker configuration does not point to the snapshot")
-    recommendations = app.read_recommendations(root / "recommendations.jsonl")
-    if recommendations.staged_file_rows:
-        raise ValueError("simulation does not support file replacement or discard")
-    plans = app.build_plans(recommendations)
-    with isolated_intake(plans, root) as private_plans:
-        return execute_and_lint(private_plans, blocked)
+    fallback = Cache(shared_cache_root) if shared_cache_root is not None else None
+    with shared_pdf_cache.set(fallback):
+        recommendations = app.read_recommendations(root / "recommendations.jsonl")
+        if recommendations.staged_file_rows:
+            raise ValueError("simulation does not support file replacement or discard")
+        plans = app.build_plans(recommendations)
+        with isolated_intake(plans, root) as private_plans:
+            return execute_and_lint(private_plans, blocked)
 
 
 def execute_and_lint(plans: AnyRecommendationPlans, blocked: list[str]) -> int:
@@ -392,4 +395,4 @@ def execute_and_lint(plans: AnyRecommendationPlans, blocked: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(worker(Path(sys.argv[1])))
+    raise SystemExit(worker(*map(Path, sys.argv[1:])))
