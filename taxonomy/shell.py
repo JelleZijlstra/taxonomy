@@ -2273,11 +2273,23 @@ def _must_have_citation_groups() -> list[CitationGroup]:
     ]
 
 
+type CitationMatchReporter = Callable[
+    [Name, Sequence[citation_match.CitationMatch]], None
+]
+
+
 @command
 def find_potential_citations(
-    *, fix: bool = True, region: models.Region | None = None, aggressive: bool = True
+    *,
+    fix: bool = True,
+    region: models.Region | None = None,
+    aggressive: bool = True,
+    report_matches: CitationMatchReporter | None = None,
 ) -> int:
-    """Suggest original citations for review; aggressive adds corroborated fallbacks."""
+    """Suggest original citations for review; aggressive adds corroborated fallbacks.
+
+    Supply report_matches to replace the per-Name display with a custom report.
+    """
     cgs: Iterable[CitationGroup]
     if region is None:
         cgs = CitationGroup.select_valid()
@@ -2286,7 +2298,11 @@ def find_potential_citations(
     index = citation_match.CitationIndex(Article.select_valid())
     count = sum(
         find_potential_citations_for_group(
-            cg, fix=fix, aggressive=aggressive, _index=index
+            cg,
+            fix=fix,
+            aggressive=aggressive,
+            _index=index,
+            report_matches=report_matches,
         )
         for cg in cgs
         if not cg.has_tag(CitationGroupTag.IgnorePotentialCitations)
@@ -2300,6 +2316,7 @@ def find_potential_citations(
             fix=fix,
             aggressive=aggressive,
             label="Names without a citation group",
+            report_matches=report_matches,
         )
     return count
 
@@ -2337,6 +2354,7 @@ def find_potential_citations_for_group(
     fix: bool = True,
     aggressive: bool = True,
     _index: citation_match.CitationIndex | None = None,
+    report_matches: CitationMatchReporter | None = None,
 ) -> int:
     if cg is None:
         cg = CitationGroup.getter(None).get_one()
@@ -2348,7 +2366,12 @@ def find_potential_citations_for_group(
     if _index is None:
         _index = citation_match.CitationIndex(Article.select_valid())
     return _find_potential_citations_for_names(
-        nams, _index, fix=fix, aggressive=aggressive, label=str(cg)
+        nams,
+        _index,
+        fix=fix,
+        aggressive=aggressive,
+        label=str(cg),
+        report_matches=report_matches,
     )
 
 
@@ -2359,6 +2382,7 @@ def _find_potential_citations_for_names(
     fix: bool,
     aggressive: bool,
     label: str,
+    report_matches: CitationMatchReporter | None = None,
 ) -> int:
     count = 0
     for nam in nams:
@@ -2370,29 +2394,31 @@ def _find_potential_citations_for_names(
             aggressive=aggressive,
             classification_entries=nam.get_classification_entries(),
         )
-        candidates = [match.article for match in matches]
-
-        if candidates:
+        if matches:
             if count == 0:
                 print(f"Trying {label}...", flush=True)
-            getinput.print_header(nam)
             count += 1
-            nam.display()
-            for match in matches:
-                print(repr(match.article))
-                print(f"    Match: {'; '.join(match.reasons)}")
+            if report_matches is None:
+                getinput.print_header(nam)
+                nam.display()
+                for match in matches:
+                    print(repr(match.article))
+                    print(f"    Match: {'; '.join(match.reasons)}")
+            else:
+                report_matches(nam, matches)
             if fix:
-                for candidate in candidates:
+                for match in matches:
+                    candidate = match.article
                     candidate.openf()
                     candidate.add_to_history()
                 nam.edit()
                 if nam.original_citation is not None:
                     nam.edit_until_clean()
                 elif getinput.yes_no("Add IgnorePotentialCitationFrom?"):
-                    for candidate in candidates:
+                    for match in matches:
                         nam.add_type_tag(
                             TypeTag.IgnorePotentialCitationFrom(
-                                article=candidate, comment=""
+                                article=match.article, comment=""
                             )
                         )
     if count:

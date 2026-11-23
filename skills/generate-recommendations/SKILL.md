@@ -32,11 +32,11 @@ General model semantics and conventions remain in `docs/`.
 | [Taxon](references/models/taxon.md)           | Synonymizing taxa through the model's merge semantics.                   |
 
 Read [manifest format](references/manifest-format.md) when writing generic actions,
-values, refs, or guards. Read [review options](references/review-and-validation.md) for
-filtered review and lint diagnostics, and
-[extending actions](references/extending-actions.md) only when an applicator change is
-needed. Prefer specialized actions when they provide required multi-object validation or
-domain semantics.
+values, refs, or guards. Follow
+[lint review and resolution](references/review-and-validation.md#resolve-lint-findings)
+for every manifest. Read [extending actions](references/extending-actions.md) only when
+an applicator change is needed. Prefer specialized actions when they provide required
+multi-object validation or domain semantics.
 
 Keep model-specific rules in `references/models/<model>.md`, with lowercase, hyphenated
 filenames and a loading condition in this index. Keep shared mechanics in the shared
@@ -86,32 +86,20 @@ references; avoid duplicating them in model files.
      --review --review-manual --simulate-apply --dry-run
    ```
 
-   `--review-manual` exposes unresolved rows and actionable review caveats.
-   `--simulate-apply` applies the manifest and noninteractive lint autofixes only to a
-   disposable SQLite snapshot. SQL queries see proposed rows and newly materialized
-   Names; a final non-mutating pass reports residual `SIMULATION_ISSUES`. The live
-   database remains read-only. Report the summary, unresolved findings, cleanup-limit or
-   execution failures, and `SIMULATION_INCOMPLETE` resource checks. Simulation is
-   offline and does not settle source judgments or manual-review rows.
-
-   Run the final complete-proposal validation after the last manifest edit. If resolving
-   findings changes the proposal, rerun it before handoff; an earlier clean result does
-   not cover the edited bundle. Check interactions between changed fields and existing
-   tags rather than reviewing each correction only in isolation.
-
-   Article/ItemFile intake runs on private copies of the files, with PDF extraction and
-   indexing confined to the temporary workspace. File replacement and discard actions
-   (`replace_article_file`, `move_to_not_cataloged`) are not supported; for bundles
-   containing those actions, use `--virtual-lint-issues-only` and disclose its graph
-   limitations. This in-memory mode also remains useful for a quick preliminary check.
-   Do not treat its dependent diagnostics as manual problems when snapshot autofixes
-   resolve them. Do not turn simulated or deferred autofixes into duplicate manifest
-   edits. Run focused tests, Ruff, formatting, and mypy for implementation work.
+   Investigate every residual lint finding on the proposed and affected records. Follow
+   the lint rule and source evidence to fix all supported issues within scope, including
+   companion and dependency changes. Account for each remaining finding and incomplete
+   check. Use the documented virtual-lint fallback for unsupported actions and targeted
+   read-only checks for applicable resources skipped by offline simulation. Rerun
+   complete-proposal validation after the last manifest edit and verify that the
+   intended fixes cleared their diagnostics. Check changed fields and existing tags
+   together. Run focused tests, Ruff, formatting, and mypy for implementation work.
 
 7. Hand off the manifest, a compact review table, coverage counts, and the remaining
    queue with reasons. Distinguish affected records from action rows and created
-   dependencies, and current counts from prospective counts. Report the exact review,
-   dry-run, and virtual-lint results. Leave application to the user.
+   dependencies, and current counts from prospective counts. Report review and dry-run
+   results, the lint mode and summary, and the disposition of every remaining finding
+   and any applicable check left incomplete. Leave application to the user.
 
 For a campaign delivered in batches, provide a unified final manifest of outstanding
 recommendations and validate the combined proposal, including cross-batch dependencies

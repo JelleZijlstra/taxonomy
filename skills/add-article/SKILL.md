@@ -3,18 +3,18 @@ name: add-article
 description:
   Find and verify an Article file, choose its catalog filename and library folder,
   resolve bibliographic metadata, CitationGroup, and edited-volume parent dependencies,
-  create ItemFile-backed Articles without separate PDFs, and write reviewed
-  create_article or create_item_file recommendations without changing the database. Use
-  when adding a new electronic Article, book, dissertation, book chapter, or parented
-  supplementary file to the taxonomy library, or retaining a whole journal volume or
-  issue as an ItemFile.
+  extract database-relevant evidence, and write reviewed Article, ItemFile, and
+  companion recommendations without changing the database. Use when adding a new
+  electronic Article, book, dissertation, book chapter, or parented supplementary file
+  to the taxonomy library, or retaining a whole journal volume or issue as an ItemFile.
 ---
 
 # Add an Article
 
 Prepare source-faithful electronic files and executable `create_article`,
-`create_item_file`, or `move_to_not_cataloged` recommendations. Leave each input file in
-its current configured intake folder and leave application to the user.
+`create_item_file`, or `move_to_not_cataloged` recommendations, with supported companion
+data from each Article. Leave each input file in its current configured intake folder
+and leave application to the user.
 
 ## Scope
 
@@ -209,6 +209,13 @@ Without a DOI, provide at least `article.type`, the required fields for that typ
 `article.authors`. Preserve source spelling in bibliographic fields except for the
 ordinary database formatting documented in `docs/`.
 
+Check all applicable catalog fields and tags against the publication and its supporting
+pages. Capture verified identifiers, edition or installment information, publication
+evidence, and stable links that the database can represent. Prefer a verified BHL link
+where available for eligible works and retain a verified publisher or repository link as
+appropriate. Include evidence-backed changes to related bibliographic records when
+needed for this work, such as a corrected journal series or issue date.
+
 For an existing CitationGroup, snapshot its ID and exact name. For a new one, supply its
 name, ArticleType, Region ID and name, and any serialized CitationGroup tags. Follow
 `docs/citation-group.md`; a CrossRef container title is evidence, not automatic
@@ -232,41 +239,39 @@ new bundle workflows should use typed refs.
 
 ### 7. Review related Names and write companion recommendations
 
-Cataloging and full classification ingestion are separate outcomes. It is often
-appropriate to add an interesting Article without ingesting its full classification.
-That does not defer original-name data: when the paper contains original nomenclatural
-acts in the campaign's scope, complete the companion extraction below for all of them,
-including other covered taxa in a paper selected for bats or another focal group, even
-when the rest of the classification is omitted. Catalog-only treatment is suitable for
-papers without such acts, or when the user explicitly requests cataloging alone. By
-default, flag other passages that bear directly on tracked database data, such as
-discussions of type localities, type specimens, repositories, type designations, or
-nomenclatural acts. Record the relevant Names, page locators, and a brief description of
-the follow-up. Run full classification ingestion only when requested. For competing
-original citations, record focused CEs for each inspected early usage under the
-[campaign's publication-comparison rule](../itemfile-campaign/SKILL.md#4-extract-source-backed-data),
-even when full classification is omitted. Ingest occurrences only when the user
-explicitly requests occurrence ingestion; even a full classification ingestion does not
-imply creating `OccurrenceRecord` objects. Continue extracting applicable type-locality
-and specimen evidence when completing original-citation data.
+Survey the complete work within the user's scope, including other accounts, tables,
+footnotes, appendices, plates, captions and relevant supplements, unless the user
+explicitly requests cataloging alone. Use contents, indexes and searchable text to find
+leads, then check the source pages. Cover other eligible taxa in a paper selected for a
+focal group. Track passages that supply data the database models and reconcile them
+against live records and planned changes.
 
-When the acquisition resolves original citations, inspect every Name whose original
-nomenclatural act is actually contained in the publication, not merely the search
-target. Prepare guarded companion recommendations setting `original_citation` and
-completing its applicable source and derived data. A later mention or redescription is
-not the original citation. Existing correct original-citation links may still need
-enrichment. Inventory new names across the whole paper, including other accounts and
-legends, before declaring this extraction complete. The difficulty or length of a full
-classification is not a reason to omit a readable original description. Direct guarded
-Name updates are sufficient when CE ingestion is deferred; if proposing only the
-original-act CEs and their source-supported parents, report classification coverage as
-partial. Distinguish completion of the new-name inventory from classification coverage.
+- **Original acts.** Inventory every new name and other original nomenclatural act.
+  Resolve each to the correct database record, then set or correct `original_citation`
+  and complete supported source and derived data. A correct existing link can still need
+  companion data. For an uncataloged act within database scope, verify identity, status
+  and necessary placement or dependencies before staging a new record. Record the exact
+  obstacle when a defensible recommendation remains out of reach.
+- **Other database evidence.** Stage supported additions and corrections even in papers
+  without original names. Examples include a later type designation, a correction to a
+  specimen number, repository or locality, and evidence of authorship, priority or
+  nomenclatural status. Cite the later source for the information it contributes and
+  assign `original_citation` only to the source of the original act. Reuse existing
+  objects and include any supported dependent changes and faithful Detail quotations.
+- **Classification and occurrences.** Use direct guarded Name changes for ordinary
+  companion work. Ingest full classifications and occurrences only when each is
+  requested. For competing original citations, record focused CEs for the inspected
+  early usages under the
+  [campaign's publication-comparison rule](../itemfile-campaign/SKILL.md#4-extract-source-backed-data).
+  Report any partial classification coverage separately from Article extraction.
 
 Defer an individual field only for a specific evidentiary obstacle, such as an
-unreadable passage, ambiguous identity, or competing original citation. Still supply the
-supported fields and quotations. An original citation already added by the user is a
-dependency to reuse, not evidence that the remaining Detail and derived data are
-complete.
+unreadable passage, ambiguous identity, or competing original citation. Follow concrete
+leads and stage the supported part now. Account for database-relevant passages in the
+coverage ledger with affected records, page locators, and the corresponding manifest
+rows, existing coverage, or specific unresolved questions. Audit that ledger against the
+manifest before handoff. Catalog-only treatment is appropriate after a survey finds no
+data to add or correct within scope, or when the user requests cataloging alone.
 
 Use `taxonomy/db/models/name/required_fields.py` and the Name lints as the maintained
 completion policy, rather than maintaining a separate list of requirements in this
@@ -277,10 +282,9 @@ source-supported derived fields and tags such as type locality, type material,
 collection, typification, `Organ`, `Age`, `Gender`, date, collector, coordinates and
 `NamedAfter`. Newly cataloged accessible original citations activate stricter
 completeness checks, including original works published before 1900. Resolve residual
-lint issues or report specific unresolved evidence; do not add lint ignores merely to
-mark extraction complete. If a source-completeness obligation escapes lint, fix or
-report the missing lint rule rather than treating a parallel prose checklist as the
-permanent enforcement mechanism.
+issues using the shared lint workflow. Also check coverage directly against the source
+survey, since lints can assess only the records and data they see. Fix or report a
+missing lint rule when it would catch a recurring completeness failure.
 
 Do not infer a type designation, locality, repository, specimen identity, or wording
 that the source does not establish. Detail text must be a faithful quotation with only
@@ -417,29 +421,25 @@ make the row verbose.
 
 ### 9. Review and validate
 
-Run review, snapshot simulation, and dry run with the repository interpreter:
-
-```bash
-CLIRM_READONLY=1 /Users/jelle/py/venvs/taxonomy314/bin/python \
-  scripts/apply_recommendations.py recs/manifests/<file>.jsonl \
-  --review --review-manual --simulate-apply --dry-run
-```
+Follow the full-manifest validation and
+[lint resolution workflow](../generate-recommendations/references/review-and-validation.md#resolve-lint-findings)
+in [generate-recommendations](../generate-recommendations/SKILL.md#workflow) for the
+Article, ItemFile, and all companion rows.
 
 `--review` is database- and network-independent. Planning verifies the current database,
 expands the DOI, resolves parents in manifest order, requires an existing destination
 folder for every file, checks PDF magic bytes where applicable plus size and SHA-256 for
 all formats, and blocks name, DOI, CitationGroup, parent, or destination conflicts.
-Snapshot simulation uses private file copies and PDF-text caches so proposed Articles
-are visible to SQL-backed lint and their PDFs can be read. Inspect remaining Article,
-CitationGroup, Person, and companion Name issues, including title-formatting findings
-such as `must_have_italics`. Virtual lint remains useful as a preliminary check. Bundles
-containing `replace_article_file` or `move_to_not_cataloged` still require virtual lint;
-these actions are not supported by snapshot simulation.
+Snapshot simulation makes proposed Articles and their private PDF copies available to
+SQL-backed lint. Resolve findings across the Article, CitationGroup, Person, and other
+dependent records. When offline simulation skips an applicable link check such as
+`must_have_bhl`, use focused read-only verification against the proposed Article,
+CitationGroup and source pages where feasible.
 
 Do not use `--apply`. Tell the user where the staged file and manifest are, summarize
 CrossRef overrides, fuller author identities, representative filename choices, any new
-CitationGroup, the companion Name scope, and the intake-closure audit. Hand off the
-exact validation results.
+CitationGroup, the source coverage and companion changes, and the intake-closure audit.
+Hand off the exact validation results and any remaining evidence gaps.
 
 ## Whole-volume and issue PDFs: ItemFile
 
@@ -456,10 +456,9 @@ plus a separate file move: the dedicated action guards the file size and SHA-256
   interrelationships, or geographic distribution of any living or fossil tetrapod.
   Survey contents, index, and body, including short notes and plates. Record relevant
   publications as existing, proposed, or unresolved, with inspected boundaries. An OCR
-  hit list alone is not a completed volume survey. Full classification ingestion is
-  optional. Papers with original nomenclatural acts in scope still require the companion
-  extraction in step 7 unless the user explicitly requests cataloging alone; other
-  papers may be cataloged with follow-up flags and no immediate extraction.
+  hit list alone is not a completed volume survey. Follow step 7 for each selected
+  paper, including source-backed additions and corrections from papers without original
+  names. Full classification ingestion requires a request.
 - Check existing ItemFiles by source URL/identifier, CitationGroup, series, volume,
   issue, and filename. A matching title or volume number alone does not establish the
   same source, particularly across series. Reuse an appropriate existing ItemFile; do
@@ -521,10 +520,10 @@ Write a new JSONL row with this shape (replace example values with verified data
 ```
 
 `file.source_path` is relative to the selected `source_root`, which defaults to
-`new_path`; unlike `create_article`, this action has no `destination_folder`. Run the
-same review, virtual lint, and dry run as step 9, including any companion Article rows.
-Leave installation and database creation to the user; do not call interactive ItemFile
-creation/check methods during preparation.
+`new_path`; unlike `create_article`, this action has no `destination_folder`. Follow
+step 9 for the ItemFile and any companion Article and data rows. Leave installation and
+database creation to the user; do not call interactive ItemFile creation/check methods
+during preparation.
 
 ## Files that should not be cataloged
 
@@ -582,9 +581,6 @@ interrupted exact partial state can be rerun; an exact completed database-and-li
 state cleans up a still-present matching source, while any differing database value,
 parent, or file checksum blocks the action.
 
-The action deliberately does not call the interactive `edittitle()`,
-`specify_authors()`, or `edit_until_clean()` loops used by the traditional shell flow.
-Source inspection, explicit overrides, and advisory virtual lint replace those prompts.
-Do not duplicate `VIRTUAL_LINT_AUTOFIXABLE` findings as Article overrides or generic
-manifest edits; resolve only remaining `VIRTUAL_LINT_ISSUES` before the user applies the
-row.
+Source inspection, explicit overrides, and step 9 validation cover the checks that the
+traditional shell flow performs with `edittitle()`, `specify_authors()`, and
+`edit_until_clean()`. Leave ordinary autofixes to the applicator's cleanup.

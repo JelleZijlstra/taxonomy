@@ -4,7 +4,7 @@ Read this file for filtered review, detailed lint diagnostics, or an explanation
 user's interactive application workflow. Generation remains read-only; interactive
 editing and application require the user's explicit authorization.
 
-## Virtual lint diagnostics
+## Snapshot and virtual lint
 
 Prefer the complete-proposal snapshot check, including Article/ItemFile creation:
 
@@ -26,10 +26,12 @@ against its private snapshot; network access, external file writes and interacti
 are blocked. Article/ItemFile intake runs on private file copies, and PDF text
 extraction and indexing use temporary stores. Existing source files remain available
 read-only. The snapshot and private files are deleted afterward, including on failure.
-No library or intake files are moved. File replacement and discard actions
-(`replace_article_file` and `move_to_not_cataloged`) remain unsupported; use ordinary
-virtual lint for those manifests. Edits to existing Article metadata are supported.
-Application/editing flags and `--skip-invalid` cannot be combined with this mode.
+No library or intake files are moved. For manifests containing `replace_article_file` or
+`move_to_not_cataloged`, run full-manifest review and dry run with
+`--virtual-lint-issues-only`. For a mixed bundle, also simulate a supported subset if it
+preserves all dependencies and the proposed state being tested. Identify which rows and
+interactions the snapshot did not cover. Application/editing flags and `--skip-invalid`
+cannot be combined with simulation.
 
 Read `SIMULATION_SUMMARY` for applied structured fixes, created objects, final
 diagnostic counts, execution failures and the cleanup limit. `SIMULATION_ISSUES`
@@ -43,12 +45,39 @@ The snapshot reflects the database at its start. Concurrent real application can
 guards stale in a later run; do not bypass those guards or replay an already applied
 campaign merely to reconstruct an obsolete before-state.
 
-Use `--virtual-lint` to inspect the full lint process. Its `VIRTUAL_LINT_AUTOFIXABLE`,
-`VIRTUAL_AUTOFIX_SIMULATED`, and `VIRTUAL_AUTOFIX_DEFERRED` findings are derived lint
-work and must not be duplicated as manifest edits. Investigate `VIRTUAL_LINT_ISSUES`
-with snapshot simulation before classifying dependent findings as manifest errors or
-manual decisions. In-memory database queries may not see newly proposed objects, so
-identify graph limitations rather than weakening source evidence.
+Use `--virtual-lint` to inspect autofixes and summaries omitted by the issues-only mode.
+Treat `VIRTUAL_LINT_AUTOFIXABLE`, `VIRTUAL_AUTOFIX_SIMULATED`, and
+`VIRTUAL_AUTOFIX_DEFERRED` as automatic cleanup work. Use the snapshot, where supported,
+to confirm which fixes run and which `VIRTUAL_LINT_ISSUES` persist. In-memory queries
+may miss proposed records and field changes. Verify suspected graph artifacts against
+the projected state before deciding whether a change is needed.
+
+## Resolve lint findings
+
+1. Save the full validation output for the manifest revision. Review the complete
+   `SIMULATION_ISSUES` or `VIRTUAL_LINT_ISSUES` output, including findings on related
+   and newly created records. Check `SIMULATION_SUMMARY`, `SIMULATION_ERROR`, and
+   `SIMULATION_INCOMPLETE` or `VIRTUAL_LINT_INCOMPLETE` for coverage gaps. Diagnose
+   execution failures, blocked operations, and cleanup limits and retry where feasible.
+2. Trace each residual finding to its lint rule, proposed record, and relevant evidence.
+   Compare with live read-only state when needed to distinguish a pre-existing finding
+   from a regression or a newly applicable rule. Fix the underlying data with guarded,
+   source-backed changes wherever the task permits. Group shared causes while tracking
+   every affected record. Use lint ignores only for documented exceptions supported by
+   the rule and the evidence. Keep ordinary autofixes out of the manifest.
+3. Check which skipped or resource-limited lints apply to the proposed records. Run
+   focused, non-mutating checks when the resource is available. Use the proposed values
+   and dependencies, including for records that have no live ID yet. Record which checks
+   ran, any equivalent direct source verification, and specific access or tooling
+   limits. Fix supported findings from this pass as well.
+4. Rerun review, dry run and the applicable lint passes after the final edits. Confirm
+   that fixes cleared the relevant diagnostics and investigate newly surfaced issues. In
+   the coverage ledger, give every residual finding a record ID or manifest ref, lint
+   code or message, evidence checked, and a disposition. For anything unresolved, give
+   the specific blocker and next useful check. Use `manual_review` for an actual pending
+   decision. Document substantiated pre-existing findings outside scope,
+   source-supported uncertainty, and verified lint or projection defects so they remain
+   visible. Report applicable unrun checks and execution failures separately.
 
 ## Review and application modes
 

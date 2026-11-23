@@ -181,13 +181,12 @@ interpretation, and add source-specific absence tags only after source inspectio
 not maintain a second list of required fields here. If an extraction obligation escapes
 lint, fix or report the missing lint rule.
 
-For a paper selected to fill a database gap, extract the evidence needed for that gap
-even if it contains no original acts. In broader discovery mode, a paper without
-original acts or an identified gap may receive catalog-only treatment. Flag additional
-passages directly relevant to tracked data, such as type-locality, type-specimen,
-repository, or nomenclatural discussions, with affected Names and page locators. When
-full classification is requested, use `ingest-classification` for source-faithful
-coverage and reconciliation. Even then, create occurrences only when explicitly asked.
+Apply `add-article`'s companion extraction to all selected papers. Include supported
+changes for other database-relevant passages even when the paper contains no original
+acts or was selected in broader discovery mode. Record the affected records and page
+locators. When full classification is requested, use `ingest-classification` for
+source-faithful coverage and reconciliation. Create occurrences only when explicitly
+asked.
 
 Before deferring a source question, follow concrete references in stored evidence and
 the paper, checking the existing library first. Compare relevant earlier usages and
