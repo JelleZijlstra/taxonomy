@@ -26,6 +26,7 @@ from taxonomy.db.models.tags import TaxonTag
 from .name import NameTag, TypeTag, TypeTagCons
 from .required_fields import (
     Requiredness,
+    describe_missing_requirements,
     get_missing_requirements,
     get_requiredness,
     get_type_tag_requiredness,
@@ -666,10 +667,11 @@ def test_pending_report_counts_obligations_and_accepts_alternatives() -> None:
     }
 
 
-def test_presence_lint_explains_source_and_alternative() -> None:
+def test_presence_lint_explains_source_and_accepts_alternative() -> None:
     from .lint.other import check_type_tags_presence
 
     nam = make_name()
+    nam.type_specimen = "BMNH 1"
     assert nam.original_citation is not None
     other = Article.virtual(name="later.pdf")
     nam.type_tags = (  # type: ignore[assignment]
@@ -677,10 +679,13 @@ def test_presence_lint_explains_source_and_alternative() -> None:
         TypeTag.LocationDetail("Later locality", other),
     )
     issues = list(check_type_tags_presence(nam, CFG))
-    assert any(
-        "expected LocationDetail or NoLocation from original_citation" in str(issue)
-        for issue in issues
-    )
+    assert (
+        "missing required type tag LocationDetail (from the original citation)"
+        " [type_tags_presence]"
+    ) in map(str, issues)
+    missing = describe_missing_requirements(nam)
+    assert "type tag LocationDetail (from the original citation)" in missing
+    assert "type tag Date" in missing
     nam.type_tags = (*nam.type_tags, TypeTag.NoLocation(nam.original_citation))  # type: ignore[assignment]
     assert not any(
         "LocationDetail" in str(issue) for issue in check_type_tags_presence(nam, CFG)

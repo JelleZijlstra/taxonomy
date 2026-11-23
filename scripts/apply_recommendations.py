@@ -40,6 +40,8 @@ compose: static review views run first, followed by the validated classification
 requested lint and dry-run output, application or per-row review,
 affected-object cleanup, and finally manual editing. The only incompatible pair is ``--apply`` with
 ``--review-each``, because one applies every row while the other selects a subset.
+Before ``--apply``, missing archive-backed ItemFile PDFs are fetched into the
+normal library cache when network access is available.
 Use ``--skip-invalid`` to omit whole manifest rows whose validation errors identify
 their line numbers, then rebuild and validate the remaining rows together before any
 write. Validation failures that cannot be attributed to specific lines still abort.
@@ -53,8 +55,9 @@ import time
 import traceback
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Self, cast
 
@@ -1940,6 +1943,7 @@ def build_plans(
     recommendations: Recommendations,
     *,
     initial_references: Mapping[str, BaseModel] | None = None,
+    backing_leases: ExitStack | None = None,
 ) -> AnyRecommendationPlans:
     # Validate every family before any executor is allowed to write.
     try:
@@ -1954,6 +1958,19 @@ def build_plans(
             for row in relocations
             for name in (row.object.label, (row.values or {})["name"])
         }
+        range_edit_ids = {
+            row.object.object_id
+            for row in recommendations.generic_rows
+            if row.action == generic_recommendations.SET_ARTICLE_AUXILIARY_RANGES
+        }
+        if any(
+            old.article_id in range_edit_ids
+            for row in recommendations.article_rows
+            for old in row.supersedes
+        ):
+            raise RecommendationError(
+                "Article supersession conflicts with an auxiliary PDF range edit"
+            )
         if any(
             row.name in relocated_names
             or any(old.article_id in relocated_ids for old in row.supersedes)
@@ -1977,6 +1994,12 @@ def build_plans(
         if references.keys() & item_references.keys():
             raise RecommendationError("duplicate ItemFile reference")
         references.update(item_references)
+        if backing_leases is not None:
+            backing_leases.enter_context(
+                article_recommendations.prepare_item_file_backings(
+                    recommendations.article_rows, item_file_references=references
+                )
+            )
         item_paths = {
             action.recommendation.ref: action.source_path
             for action in item_file_plan.actions
@@ -2131,7 +2154,7 @@ def _line_validation_errors(exc: RecommendationError) -> dict[int, str]:
 
 
 def build_plans_skipping_invalid(
-    recommendations: Recommendations,
+    recommendations: Recommendations, *, backing_leases: ExitStack | None = None
 ) -> tuple[
     Recommendations, AnyRecommendationPlans, tuple[SkippedInvalidRecommendation, ...]
 ]:
@@ -2151,8 +2174,15 @@ def build_plans_skipping_invalid(
     while True:
         filtered = _filter_recommendations(recommendations, remaining_lines)
         try:
-            return filtered, build_plans(filtered), tuple(skipped)
+            plans = (
+                build_plans(filtered)
+                if backing_leases is None
+                else build_plans(filtered, backing_leases=backing_leases)
+            )
+            return filtered, plans, tuple(skipped)
         except RecommendationError as exc:
+            if backing_leases is not None:
+                backing_leases.close()
             reasons = _line_validation_errors(exc)
             failed_lines = sorted(remaining_lines & reasons.keys())
             if not failed_lines:
@@ -2384,7 +2414,9 @@ def execute_plans(plans: AnyRecommendationPlans, *, apply: bool) -> ExecutionRes
     )
 
 
-def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+def _run(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, backing_leases: ExitStack
+) -> None:
     manual_items: tuple[ManualReviewObject, ...] | None = None
     individual_items: tuple[IndividualReviewItem, ...] | None = None
     plans: AnyRecommendationPlans | None = None
@@ -2440,17 +2472,27 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
     try:
         if needs_complete_plan:
+            prefetch = args.apply and any(
+                row.backing for row in recommendations.article_rows
+            )
             if args.skip_invalid:
-                recommendations, plans, skipped = build_plans_skipping_invalid(
-                    recommendations
+                build = (
+                    partial(build_plans_skipping_invalid, backing_leases=backing_leases)
+                    if prefetch
+                    else build_plans_skipping_invalid
                 )
+                recommendations, plans, skipped = build(recommendations)
                 if skipped:
                     begin_output()
                     print_skipped_invalid(
                         skipped, remaining_count=recommendations.count
                     )
             else:
-                plans = build_plans(recommendations)
+                plans = (
+                    build_plans(recommendations, backing_leases=backing_leases)
+                    if prefetch
+                    else build_plans(recommendations)
+                )
         else:
             assert args.edit_manual
             try:
@@ -2530,6 +2572,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         assert plans is not None
         begin_output()
         execution_result = execute_plans(plans, apply=True)
+        backing_leases.close()
 
     if individual_items is not None:
         begin_output()
@@ -2772,8 +2815,8 @@ def main() -> None:
         if args.apply or args.edit_manual or args.review_each
         else readonly()
     )
-    with context:
-        _run(args, parser)
+    with context, ExitStack() as backing_leases:
+        _run(args, parser, backing_leases)
 
 
 if __name__ == "__main__":

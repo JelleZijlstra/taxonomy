@@ -176,6 +176,27 @@ def test_lint_all_passes_explicit_available_resources(
     assert seen[0].available_resources == frozenset({LintResource.SLOW})
 
 
+def test_lint_output_groups_issues_and_identifies_objects_in_batches(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    issues = ("first issue", "second issue")
+    monkeypatch.setattr(models.Location, "general_lint", lambda self, cfg: issues)
+    monkeypatch.setattr(models.Location, "__str__", lambda self: f"Location {self.id}")
+    monkeypatch.setattr(
+        models.Location, "clear_lint_caches", classmethod(lambda cls: None)
+    )
+    cfg = LintConfig(autofix=False, interactive=False)
+    first, second = models.Location(1), models.Location(2)
+
+    assert not first.format(cfg=cfg)
+    assert capsys.readouterr().out == "lint:\n    first issue\n    second issue\n"
+
+    models.Location.lint_all(autofix=False, query=[first, second])
+    output = capsys.readouterr().out
+    assert "Location 1:\n    first issue\n    second issue\n" in output
+    assert "Location 2:\n    first issue\n    second issue\n" in output
+
+
 def test_read_only_lint_reports_invalid_model_reference_in_tag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -202,7 +223,7 @@ def test_read_only_lint_reports_invalid_model_reference_in_tag(
         location.check_all_fields(LintConfig(autofix=False, interactive=False))
     )
 
-    expected = "Location #1: references invalid object OccurrenceRecord #2 in tags tag CoordinatesFromOccurrenceRecord(OccurrenceRecord #2)"
+    expected = "references invalid object OccurrenceRecord #2 in tags tag CoordinatesFromOccurrenceRecord(OccurrenceRecord #2)"
     assert messages == [expected]
 
 

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from .migration import retire_original
+from .migration import RetirementDeferred, RetirementSourceChanged, retire_copies
 from .references import FileRef
 from .service import Library
 
@@ -44,9 +44,29 @@ def intake_sources(library: Library, roots: list[Path]) -> dict[FileRef, list[Pa
 
 def finish_intake(library: Library, roots: list[Path], launchers: Path) -> None:
     library.organize_operations()
-    for ref, inputs in intake_sources(library, roots).items():
+    sources = intake_sources(library, roots)
+    total = len(sources)
+    noun = "file" if total == 1 else "files"
+    library.report(f"Cleaning up {total} staged library {noun}...")
+    for index, (ref, inputs) in enumerate(sources.items(), 1):
+        prefix = f"({index}/{total})"
         # Remove the staging copy last: it is our durable cleanup retry queue.
-        for path in [*inputs, library.cache.staging_path(ref)]:
-            if path.exists():
-                library.report(f"Finishing library intake: {path.name}")
-                retire_original(library, ref, path, launchers)
+        staged = library.cache.staging_path(ref)
+        with retire_copies(library, ref, launchers) as retire:
+            for path in [*inputs, staged]:
+                if not path.exists():
+                    continue
+                try:
+                    library.report(f"{prefix} Finishing library intake: {path.name}")
+                    retire(path)
+                except RetirementDeferred as exc:
+                    library.report(
+                        f"{prefix} Deferred library intake cleanup for {path.name}: {exc}"
+                    )
+                    break
+                except RetirementSourceChanged:
+                    if not path.exists():
+                        continue
+                    if path == staged:
+                        raise
+                    library.report(f"{prefix} Keeping changed intake file: {path.name}")

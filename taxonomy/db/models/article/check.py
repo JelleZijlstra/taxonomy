@@ -14,8 +14,9 @@ from taxonomy.command_set import CommandSet
 from taxonomy.db import models
 from taxonomy.db.constants import ArticleKind
 from taxonomy.db.models.base import get_static_callbacks
-from taxonomy.library.references import FileRef, digest
+from taxonomy.library.references import digest
 
+from . import folder_validator
 from .add_data import add_data_for_new_file
 from .article import Article, ArticleTag
 from .folder_tree import CountTreeNode
@@ -86,13 +87,11 @@ def check_new() -> None:
         library.progress = lambda message: print(message, flush=True)
         library.organize_operations()
         roots = [_options.new_path, _options.downloads_path]
-        registered = {
-            path: ref
-            for ref, paths in intake_sources(library, roots).items()
-            for path in paths
-        }
+        registered: dict[Path, set[tuple[str, int]]] = {}
+        for ref, paths in intake_sources(library, roots).items():
+            for path in paths:
+                registered.setdefault(path, set()).add((ref.sha256, ref.size_bytes))
         _check_new_files(registered)
-        print("Archiving pending library files to S3 and Dropbox...", flush=True)
         try:
             library.archive_pending()
             finish_intake(library, roots, _options.launcher_path)
@@ -102,10 +101,13 @@ def check_new() -> None:
                 "check_new() will retry pending uploads and cleanup on its next run."
             )
             raise
-        print("Library uploads and backups are complete.")
+        print("Library upload batch complete.")
 
 
-def _check_new_files(registered: dict[Path, FileRef] | None = None) -> None:
+def _check_new_files(
+    registered: dict[Path, set[tuple[str, int]]] | None = None,
+) -> None:
+    folder_validator.clear_caches()
     try:
         newcheck(registered=registered)
         newcheck(downloads_folder=True, registered=registered)
@@ -176,7 +178,7 @@ def newcheck(
     *,
     dry_run: bool = False,
     downloads_folder: bool = False,
-    registered: dict[Path, FileRef] | None = None,
+    registered: dict[Path, set[tuple[str, int]]] | None = None,
 ) -> bool:
     # look for new files
     print("checking for newly added articles... ", end="")
@@ -186,12 +188,8 @@ def newcheck(
         newlist = build_newlist()
     for file in newlist.values():
         path = file.base_path / file.name
-        ref = (registered or {}).get(path.resolve())
-        if (
-            ref is not None
-            and not path.is_symlink()
-            and digest(path) == (ref.sha256, ref.size_bytes)
-        ):
+        known_digests = (registered or {}).get(path.resolve())
+        if known_digests and not path.is_symlink() and digest(path) in known_digests:
             print(f"Already registered; pending intake cleanup: {file.name}")
             continue
         if dry_run:

@@ -576,6 +576,37 @@ def test_open_cache_preserves_document_name_and_extension(
     assert not display.exists()
 
 
+@pytest.mark.parametrize("display_bytes", [b"PDF", b"bad"])
+def test_open_existing_display_with_different_inode(
+    catalog: Catalog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    display_bytes: bytes,
+) -> None:
+    data = b"PDF"
+    ref = catalog.register(reference(data))
+    library = Library(catalog, Cache(tmp_path / "state", min_free_bytes=0))
+    with library.cache.acquire(ref, lambda path: path.write_bytes(data)) as cached:
+        pass
+    display = library.cache.root / "views" / ref.sha256 / "paper.pdf"
+    display.parent.mkdir(parents=True)
+    display.write_bytes(display_bytes)
+    assert not display.samefile(cached)
+    opener = Mock()
+    monkeypatch.setattr("taxonomy.library.service.subprocess.run", opener)
+
+    if display_bytes == data:
+        library.open(ref, name=display.name, policy=DownloadPolicy.LOCAL_ONLY)
+        assert display.samefile(cached)
+        opener.assert_called_once_with(["open", str(display)], check=True)
+    else:
+        with pytest.raises(FileExistsError):
+            library.open(ref, name=display.name, policy=DownloadPolicy.LOCAL_ONLY)
+        assert not display.samefile(cached)
+        assert display.read_bytes() == display_bytes
+        opener.assert_not_called()
+
+
 def test_failed_open_hardlink_does_not_prevent_eviction(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -15,7 +15,7 @@ from .cache import Cache
 from .catalog import Catalog
 from .intake import finish_intake, intake_sources
 from .launchers import Launcher, write
-from .references import ConflictError, IntegrityError, PDFReference
+from .references import ConflictError, FileRef, IntegrityError, PDFReference
 from .service import Library
 from .test_library import FakeArchive, FakeBackup
 from .test_library import catalog as catalog
@@ -50,8 +50,10 @@ def library(
     return library
 
 
-def stage(library: Library, tmp_path: Path) -> None:
-    for identity in (1, 2):
+def stage(
+    library: Library, tmp_path: Path, *, identities: tuple[int, ...] = (1, 2)
+) -> None:
+    for identity in identities:
         library.catalog.connection.execute(
             "INSERT OR REPLACE INTO article(id,name,path) VALUES (?,?,'papers')",
             (identity, f"paper{identity}.pdf"),
@@ -72,7 +74,10 @@ def stage(library: Library, tmp_path: Path) -> None:
 
 
 def test_check_new_archives_all_intake_without_checkpoints(
-    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    library: Library,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
 
     def intake(**kwargs: object) -> bool:
@@ -82,6 +87,18 @@ def test_check_new_archives_all_intake_without_checkpoints(
 
     monkeypatch.setattr(check, "newcheck", intake)
     check.check_new()
+    lines = capsys.readouterr().out.splitlines()
+    start = lines.index("Archiving 2 pending library files to S3 and Dropbox...")
+    assert lines[start + 1].startswith("(1/2) S3 upload:")
+    assert lines[start + 3].startswith("(1/2) Dropbox verified:")
+    assert lines[start + 4].startswith("(2/2) S3 upload:")
+    assert lines[start + 6].startswith("(2/2) Dropbox verified:")
+    cleanup = lines.index("Cleaning up 2 staged library files...", start + 7)
+    assert [
+        line.split()[0]
+        for line in lines[cleanup + 1 :]
+        if "Finishing library intake:" in line
+    ] == ["(1/2)", "(1/2)", "(2/2)", "(2/2)"]
     for ref in library.catalog.files():
         assert ref.version_id and library.catalog.backup(ref)
         job = json.loads(
@@ -125,6 +142,40 @@ def test_check_new_retries_backup_without_new_files(
     assert not list((library.cache.root / "checkpoints").glob("*"))
 
 
+def test_check_new_retries_file_registered_during_upload(
+    library: Library,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    stage(library, tmp_path, identities=(1,))
+    backup = library.backup()
+    original_upload = backup.upload
+    late_path = tmp_path / "paper2.pdf"
+
+    def upload(ref: FileRef, path: Path) -> dict[str, str]:
+        stage(library, tmp_path, identities=(2,))
+        return original_upload(ref, path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "upload", upload)
+        check.check_new()
+    late_ref = library.catalog.primary("article", 2)
+    assert late_ref is not None and late_ref.version_id is None
+    assert late_path.read_bytes() == b"PDF 2"
+    assert library.cache.staging_path(late_ref).exists()
+    assert not (tmp_path / "paper1.pdf").exists()
+    output = capsys.readouterr().out
+    assert "Deferred library intake cleanup for paper2.pdf" in output
+    assert "Archiving 1 pending library file to S3 and Dropbox..." in output
+
+    check.check_new()
+    assert library.catalog.backup(late_ref) is not None
+    assert not late_path.exists()
+    assert not library.cache.staging_path(late_ref).exists()
+    assert "(1/1) S3 upload:" in capsys.readouterr().out
+
+
 def test_intake_cleanup_resumes_after_input_removed(
     library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -152,18 +203,104 @@ def test_intake_cleanup_resumes_after_input_removed(
     assert not list((library.cache.root / "staging").iterdir())
 
 
-@pytest.mark.parametrize("failure", ["changed", "backup", "association", "launcher"])
+def test_cleanup_verifies_remote_and_cache_once_per_file(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage(library, tmp_path)
+    library.archive_pending()
+    archive = Mock(wraps=library.archive)
+    backup = Mock(wraps=library.backup())
+    make_archive = Mock(return_value=archive)
+    make_backup = Mock(return_value=backup)
+    monkeypatch.setattr("taxonomy.library.service.make_archive", make_archive)
+    monkeypatch.setattr("taxonomy.library.service.make_backup", make_backup)
+    acquire = Mock(wraps=library.cache.acquire)
+    monkeypatch.setattr(library.cache, "acquire", acquire)
+    cleanup = Library(library.catalog, library.cache)
+
+    finish_intake(cleanup, [tmp_path], tmp_path / "launchers")
+
+    make_archive.assert_called_once_with()
+    make_backup.assert_called_once_with()
+    assert archive.stat.call_count == backup.stat.call_count == acquire.call_count == 2
+    assert not list((cleanup.cache.root / "staging").iterdir())
+
+
+@pytest.mark.parametrize(
+    ("change", "error", "message"),
+    [
+        ("bytes", IntegrityError, "Content differs"),
+        ("receipt", ConflictError, "Catalog file receipts changed"),
+        ("association", ConflictError, "File association is missing"),
+        ("launcher", FileNotFoundError, "paper1.pdf.taxonomy"),
+    ],
+)
+def test_cleanup_rechecks_staging_after_retiring_input(
+    library: Library,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    error: type[Exception],
+    message: str,
+) -> None:
+    stage(library, tmp_path, identities=(1,))
+    (ref,) = library.archive_pending()
+    original = tmp_path / "paper1.pdf"
+    staged = library.cache.staging_path(ref)
+    launchers = tmp_path / "launchers"
+    unlink_path = Path.unlink
+
+    def unlink(path: Path, *, missing_ok: bool = False) -> None:
+        unlink_path(path, missing_ok=missing_ok)
+        if path != original:
+            return
+        match change:
+            case "bytes":
+                staged.chmod(0o644)
+                staged.write_bytes(b"changed staging")
+            case "receipt":
+                old_receipt = library.catalog.backup(ref)
+                assert old_receipt is not None
+                receipt = {**old_receipt, "rev": "changed"}
+                library.catalog.save_backup(ref, receipt)
+                library.journal(ref, backup=receipt)
+            case "association":
+                library.catalog.connection.execute(
+                    "DELETE FROM library_association WHERE file_id=?", (ref.file_id,)
+                )
+            case "launcher":
+                unlink_path(launchers / "papers" / "paper1.pdf.taxonomy")
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(error, match=message):
+        finish_intake(library, [tmp_path], launchers)
+    assert not original.exists()
+    assert staged.exists()
+    assert library.cache.path(ref).read_bytes() == b"PDF 1"
+
+
+def test_cleanup_preserves_changed_input_and_finishes_other_files(
+    library: Library, tmp_path: Path
+) -> None:
+    stage(library, tmp_path)
+    path = tmp_path / "paper1.pdf"
+    path.write_bytes(b"edited after intake")
+    check.check_new()
+    assert path.read_bytes() == b"edited after intake"
+    assert not (tmp_path / "paper2.pdf").exists()
+    assert not list((library.cache.root / "staging").iterdir())
+
+
+@pytest.mark.parametrize("failure", ["backup", "association", "launcher"])
 def test_cleanup_preserves_unverified_input(
     library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     stage(library, tmp_path)
     library.archive_pending()
     path = tmp_path / "paper1.pdf"
-    if failure == "changed":
-        path.write_bytes(b"edited after intake")
-    elif failure == "backup":
+    if failure == "backup":
         monkeypatch.setattr(
-            library.backup(), "stat", Mock(side_effect=RuntimeError("offline"))
+            library.backup(), "stat", Mock(side_effect=IntegrityError("wrong receipt"))
         )
     elif failure == "association":
         library.catalog.connection.execute(
@@ -174,9 +311,7 @@ def test_cleanup_preserves_unverified_input(
     if failure == "association":
         finish_intake(library, [tmp_path], tmp_path / "launchers")
     else:
-        with pytest.raises(
-            (IntegrityError, ConflictError, RuntimeError, FileNotFoundError)
-        ):
+        with pytest.raises((IntegrityError, FileNotFoundError)):
             finish_intake(library, [tmp_path], tmp_path / "launchers")
     assert path.exists()
     assert library.cache.staging_path(library.catalog.files()[0]).exists()
@@ -219,11 +354,11 @@ def test_newcheck_skips_registered_input_but_not_changed_bytes(
     library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stage(library, tmp_path)
-    registered = {
-        path: ref
-        for ref, paths in intake_sources(library, [tmp_path]).items()
-        for path in paths
-    }
+    registered: dict[Path, set[tuple[str, int]]] = {}
+    for ref, paths in intake_sources(library, [tmp_path]).items():
+        for path in paths:
+            registered[path] = {(ref.sha256, ref.size_bytes)}
+    registered[tmp_path / "paper1.pdf"].add(("0" * 64, 0))
     # Exercise the real newcheck; the fixture mocks it for orchestration tests.
     (tmp_path / "paper2.pdf").write_bytes(b"a replacement")
     add = Mock()
@@ -297,10 +432,10 @@ def test_cleanup_still_blocks_an_edit_whose_work_copy_failed(
     monkeypatch.setattr(library, "export", Mock(side_effect=RuntimeError("disk")))
     with pytest.raises(RuntimeError, match="disk"):
         library.work_copy(ref, owner="article", owner_id=1, reason="annotations")
-    with pytest.raises(ConflictError, match="not eligible"):
-        finish_intake(library, [tmp_path], tmp_path / "launchers")
+    finish_intake(library, [tmp_path], tmp_path / "launchers")
     assert (tmp_path / "paper1.pdf").exists()
     assert library.cache.staging_path(ref).exists()
+    assert not (tmp_path / "paper2.pdf").exists()
     # Existing UUID-named edit records need no index or format migration.
     operation, data = library.operation_records(edits_only=True)[0]
     data["state"] = "complete"

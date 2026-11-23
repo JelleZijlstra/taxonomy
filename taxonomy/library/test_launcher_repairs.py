@@ -20,7 +20,7 @@ from .test_launcher_folders import range_article
 from .test_library import catalog as catalog
 
 
-@pytest.mark.parametrize("change", ["rename", "folder"])
+@pytest.mark.parametrize("change", ["rename", "folder", "suggested_folder"])
 @pytest.mark.parametrize("collision", [False, True])
 def test_model_move_retires_previous_launcher(
     catalog: Catalog,
@@ -63,8 +63,10 @@ def test_model_move_retires_previous_launcher(
     def move() -> None:
         if change == "rename":
             Article.move(article, "renamed.pdf")
-        else:
+        elif change == "folder":
             Article.change_folder(article)
+        else:
+            Article.change_folder(article, folder=("new",))
 
     if collision:
         with pytest.raises(ConflictError):

@@ -717,20 +717,17 @@ def enforce_must_have(nam: Name, cfg: LintConfig) -> Iterable[str]:
     if nam.original_citation is not None:
         return
     if nam.citation_group.must_have(nam.numeric_year()):
-        yield f"{nam} is in {nam.citation_group}, but has no original_citation"
+        yield f"no original_citation for {nam.citation_group}"
 
 
 def _lint_requiredness_status(
     nam: Name, label: str, status: required_fields.FieldStatus
 ) -> Iterable[str]:
-    if status.message is None:
-        extra = ""
-    else:
-        extra = f": {status.message}"
+    extra = f" ({status.message})" if status.message else ""
     match status.requiredness:
         case required_fields.Requiredness.disallowed:
             if status.is_nonempty:
-                yield f"{nam} has disallowed {label} (value {status.value}){extra}"
+                yield f"disallowed {label} (value {status.value}){extra}"
         case (
             required_fields.Requiredness.optional
             | required_fields.Requiredness.desired
@@ -739,10 +736,10 @@ def _lint_requiredness_status(
             pass
         case required_fields.Requiredness.required:
             if not status.is_nonempty:
-                yield f"{nam} is missing required {label}{extra}"
+                yield f"missing required {label}{extra}"
         case required_fields.Requiredness.required_high_coverage:
             if nam.taxon.is_high_coverage() and not status.is_nonempty:
-                yield f"{nam} is missing required {label}{extra}"
+                yield f"missing required {label}{extra}"
         case _:
             assert_never(status.requiredness)
 

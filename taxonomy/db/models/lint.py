@@ -10,13 +10,11 @@ from dataclasses import field as dataclass_field
 from functools import cache
 from typing import Any, ClassVar, Generic, Protocol, TypeVar, cast
 
-from clirm import UnsetVirtualFieldError
-
 from taxonomy import getinput
 from taxonomy.config import is_network_available
 from taxonomy.library.references import DownloadPolicy, document_download_policy
 
-from .base import BaseModel, LintConfig, LintResource
+from .base import BaseModel, LintConfig, LintResource, format_lint_object
 from .lint_types import LintIssue, LintResult
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -348,6 +346,16 @@ def apply_lint_fix(issue: LintIssue, cfg: LintConfig) -> tuple[bool, LintIssue |
     return changed, None
 
 
+def report_lint_fix(obj: BaseModel, issue: LintIssue, cfg: LintConfig) -> None:
+    if cfg.fix_callback is not None:
+        cfg.fix_callback(issue)
+    if cfg.autofix:
+        if cfg.include_object:
+            print(f"{format_lint_object(obj)}: {issue}")
+        else:
+            print(issue)
+
+
 Linter = Callable[[ModelT, LintConfig], Iterable[LintResult]]
 DuplicateKey = Callable[[ModelT], Hashable | None]
 DuplicateKeys = Callable[[ModelT], Iterable[Hashable]]
@@ -411,15 +419,6 @@ class LintWrapper(Generic[ModelT]):
     def missing_optional_resources(self, cfg: LintConfig) -> frozenset[LintResource]:
         return self._missing_resources(self.optional_resources, cfg)
 
-    @staticmethod
-    def _format_object(obj: ModelT) -> str:
-        try:
-            return str(obj)
-        except UnsetVirtualFieldError:
-            if not obj.is_virtual:
-                raise
-            return f"<virtual {type(obj).__name__} {obj.id!r}>"
-
     def __call__(
         self, obj: ModelT, cfg: LintConfig
     ) -> Generator[LintIssue, None, set[str]]:
@@ -440,10 +439,7 @@ class LintWrapper(Generic[ModelT]):
                 document_download_policy.reset(token)
         except Exception as e:
             traceback.print_exc()
-            yield LintIssue(
-                f"{self._format_object(obj)}: error running {self.label} linter: {e}",
-                code=self.label,
-            )
+            yield LintIssue(f"error running {self.label} linter: {e}", code=self.label)
             # The linter could not establish whether an IgnoreLint is still needed.
             # Preserve it rather than allowing Lint.run() to remove it as unused.
             return {self.label}
@@ -463,18 +459,13 @@ class LintWrapper(Generic[ModelT]):
                 else LintIssue(str(raw_issue), code=self.label)
             )
             code = issue.code or self.label
-            formatted = issue.with_message(
-                f"{self._format_object(obj)}: {issue} [{code}]"
-            )
+            formatted = issue.with_message(f"{issue} [{code}]")
             changed, remaining = apply_lint_fix(formatted, cfg)
             if remaining is not None:
                 yield remaining
                 continue
             if changed:
-                if cfg.fix_callback is not None:
-                    cfg.fix_callback(formatted)
-                if cfg.autofix:
-                    print(formatted)
+                report_lint_fix(obj, formatted, cfg)
         return set()
 
 
@@ -792,7 +783,7 @@ class Lint(Generic[ModelT]):
                 if tag.label not in unused:
                     continue
                 issue = remove_tag_issue(
-                    f"{obj}: remove unused IgnoreLint tag {tag}",
+                    f"remove unused IgnoreLint tag {tag}",
                     obj,
                     tag,
                     field=self.ignore_field,
@@ -802,10 +793,7 @@ class Lint(Generic[ModelT]):
                 if remaining is not None:
                     yield remaining
                 elif changed:
-                    if cfg.fix_callback is not None:
-                        cfg.fix_callback(issue)
-                    if cfg.autofix:
-                        print(issue)
+                    report_lint_fix(obj, issue, cfg)
 
     def is_ignoring_lint(self, obj: ModelT, label: str) -> bool:
         ignored_lints = self.get_ignored_lints(obj)

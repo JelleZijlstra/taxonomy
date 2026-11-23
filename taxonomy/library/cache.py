@@ -135,7 +135,7 @@ class Cache:
 
     @contextmanager
     def read_cached_pdf(self, reference: FileRef) -> Iterator[Path | None]:
-        """Hold an existing cache lock in shared mode without opening its index."""
+        """Borrow a verified local PDF without changing the shared cache."""
         if reference.media_type != "application/pdf":
             yield None
             return
@@ -149,13 +149,10 @@ class Cache:
         with lock:
             # Ordinary cache writers hold an exclusive lock, including for eviction.
             fcntl.flock(lock, fcntl.LOCK_SH)
-            path = self.path(reference)
-            self.check_path(path)
-            if is_local_file(path):
+            path = self.peek(reference)
+            if path is not None:
                 verify(path, reference)
-                yield path
-            else:
-                yield None
+            yield path
 
     @contextmanager
     def locked(self) -> Iterator[sqlite3.Connection]:
@@ -242,6 +239,23 @@ class Cache:
             return path
         return None
 
+    def _cache_size(self) -> int:
+        # Count files on disk, including any not yet recorded in the index.
+        total = 0
+        directories = [os.fspath(self.root / "cache")]
+        while directories:
+            try:
+                entries = os.scandir(directories.pop())
+            except FileNotFoundError:
+                continue
+            with entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        directories.append(entry.path)
+                    elif entry.is_file():
+                        total += entry.stat().st_size
+        return total
+
     def _prune(
         self, db: sqlite3.Connection, *, incoming: int = 0, target: int | None = None
     ) -> list[str]:
@@ -252,11 +266,7 @@ class Cache:
         if incoming > limit:
             raise CapacityError("Document is larger than the cache budget")
         removed = []
-        total = sum(
-            path.stat().st_size
-            for path in (self.root / "cache").rglob("*")
-            if path.is_file()
-        )
+        total = self._cache_size()
         candidates = iter(
             db.execute("""SELECT sha,size,path FROM entry WHERE evictable=1
             ORDER BY used_seq,sha""").fetchall()

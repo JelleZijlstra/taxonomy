@@ -406,19 +406,9 @@ def get_type_tag_status(
         )
     )
     message = requirement.message
-    if not matching_tags and requirement.requiredness.is_desired():
-        expected = [getattr(tag_cls, "__name__", str(tag_cls))]
-        if requirement.alternative_with_citation is not None:
-            expected.append(requirement.alternative_with_citation.__name__)
-        description = " or ".join(expected)
-        if requirement.must_be_from_original_citation:
-            description += " from original_citation"
-        if requirement.alternative is not None:
-            description += f" or {requirement.alternative.__name__}"
-        if accepts_conflict:
-            description += f" or ConflictingTypeData({conflict_field!r})"
-        explanation = f"expected {description}"
-        message = f"{message}; {explanation}" if message else explanation
+    if not matching_tags and requirement.must_be_from_original_citation:
+        source = "from the original citation"
+        message = f"{message}; {source}" if message else source
     return FieldStatus(
         requiredness=requirement.requiredness,
         message=message,
@@ -457,12 +447,12 @@ def get_missing_requirements(
                 yield f"type tag {label}", status
 
 
-def describe_missing_requirements(nam: Name) -> str:
-    """Describe all missing desired data, or return an empty string if complete."""
-    return "; ".join(
+def describe_missing_requirements(nam: Name) -> list[str]:
+    """Describe each missing desired field or tag."""
+    return [
         f"{label} ({status.message})" if status.message else label
         for label, status in get_missing_requirements(nam, levels=None)
-    )
+    ]
 
 
 def iter_field_statuses(nam: Name) -> Iterable[tuple[str, FieldStatus]]:

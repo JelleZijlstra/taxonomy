@@ -7,7 +7,7 @@ import subprocess
 import time
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import (
     Any,
@@ -783,14 +783,17 @@ class Article(BaseModel):
         self.kind = ArticleKind.alternative_version
         self.parent = target
 
-    def change_folder(self) -> None:
+    def change_folder(self, *, folder: Sequence[str] | None = None) -> None:
         if self.kind is not ArticleKind.electronic and not self.has_pdf():
             print("Article has no library file or PDF backing.")
             return
         old_folder = self.path
         previous = self.relative_path() / (self.name + ".taxonomy")
         try:
-            models.article.set_path.folder_suggestions(self, allow_skip=True)
+            if folder is None:
+                models.article.set_path.folder_suggestions(self, allow_skip=True)
+            else:
+                models.article.set_path.set_path(self, folder)
             self.write_launcher(previous=previous)
         except Exception:
             self.path = old_folder

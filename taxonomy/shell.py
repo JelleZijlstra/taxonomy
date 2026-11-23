@@ -76,6 +76,8 @@ from .db.models import (
     Taxon,
     TypeTag,
 )
+from .db.models.article import folder_validator
+from .db.models.article import lint as article_lint
 from .db.models.base import LintConfig, Linter, LintResource, ModelT
 from .db.models.ignored_doi import IgnoreReason
 from .db.models.item_file import ItemFile
@@ -1930,6 +1932,92 @@ def fix_justified_emendations() -> None:
         )
     )
     run_linter_and_fix(Name, models.name.lint.tags.check_justified_emendations, query)
+
+
+@command
+def fix_folders() -> None:
+    """Review root launchers and unresolved Article folder lint findings."""
+    queue = getinput.get_with_completion(
+        ("root", "lint", "both"),
+        "Review c root (root), folder lint (lint), or both> ",
+        default="both",
+        disallow_other=True,
+        allow_empty=False,
+    )
+    if queue is None:
+        return
+
+    print("Checking Article folders...")
+    folder_validator.clear_caches()
+    validator = folder_validator.get_validator()
+    candidates = []
+    articles = Article.select_valid().order_by(Article.name)
+    for art in getinput.print_every_n(articles, label="Articles", n=10_000):
+        if art.path == "NOFILE":
+            continue
+        path = tuple(art.path_list()) if art.path else ()
+        if queue not in ("both", "lint" if path else "root"):
+            continue
+        if path and article_lint.LINT.is_ignoring_lint(art, "folder"):
+            continue
+        findings = list(validator.validate(art, path=path))
+        if path and not findings:
+            continue
+        if art.kind is not ArticleKind.electronic and not art.has_pdf():
+            continue
+        candidates.append((art, findings, bool(path)))
+
+    print(f"Found {len(candidates)} Articles to review.")
+    for art, findings, from_lint in candidates:
+        destinations = folder_validator.suggested_folders(findings)
+        getinput.print_header(f"{art.name} ({art.path or 'c root'})")
+        for finding in findings:
+            print(finding)
+        options = {"n": "Skip", "c": "Change folder"}
+        if destinations:
+            accept = "Choose a suggested folder" if len(destinations) > 1 else "Accept"
+            options = {"y": accept, **options}
+        else:
+            print("No confident folder suggestion.")
+        if from_lint:
+            options["i"] = "Add IgnoreLint"
+        prompt = ", ".join(f"{label} ({key})" for key, label in options.items()) + "> "
+        reviewed = (art.name, art.title, art.path, art.kind)
+        choice = getinput.get_with_completion(
+            tuple(options),
+            prompt,
+            disallow_other=True,
+            allow_empty=False,
+            callbacks=art.get_wrapped_adt_callbacks(),
+        )
+        if choice in ("y", "i") and reviewed != (
+            art.name,
+            art.title,
+            art.path,
+            art.kind,
+        ):
+            print("Article changed during review. Skipping the earlier finding.")
+            continue
+        if choice == "c":
+            art.change_folder()
+        elif choice == "i" and from_lint:
+            if article_lint.LINT.is_ignoring_lint(art, "folder"):
+                continue
+            comment = (
+                getinput.get_line("IgnoreLint comment (blank to cancel)> ") or ""
+            ).strip()
+            if comment:
+                article_lint.add_ignore(art, "folder", comment)
+        elif choice == "y":
+            folder = (
+                destinations[0]
+                if len(destinations) == 1
+                else getinput.choose_one(
+                    destinations, message="Accept which folder? ", display_fn="/".join
+                )
+            )
+            if folder is not None:
+                art.change_folder(folder=folder)
 
 
 @command

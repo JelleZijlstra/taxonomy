@@ -14,7 +14,12 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from taxonomy import adt
-from taxonomy.applicator import article_placement, library_merge, taxon_synonymy
+from taxonomy.applicator import (
+    article_pdf_ranges,
+    article_placement,
+    library_merge,
+    taxon_synonymy,
+)
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db import constants, models
 from taxonomy.db.models import BaseModel
@@ -39,6 +44,7 @@ MERGE_REGION = "merge_region"
 SYNONYMIZE_TAXON = "synonymize_taxon"
 DELETE_REGION = "delete_region"
 RELOCATE_ARTICLE = "relocate_article"
+SET_ARTICLE_AUXILIARY_RANGES = "set_article_auxiliary_ranges"
 ALLOWED_ACTIONS = {
     CREATE_OBJECT,
     UPDATE_OBJECT,
@@ -55,6 +61,7 @@ ALLOWED_ACTIONS = {
     SYNONYMIZE_TAXON,
     DELETE_REGION,
     RELOCATE_ARTICLE,
+    SET_ARTICLE_AUXILIARY_RANGES,
 }
 ALLOWED_CONFIDENCES = {"high", "medium", "low"}
 
@@ -274,6 +281,28 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     reason = _required_str(data, "reason", line_number)
     evidence = _parse_evidence(data.get("evidence"), line_number)
     object_spec = _parse_object(data.get("object"), line_number)
+    if action == SET_ARTICLE_AUXILIARY_RANGES:
+        if (
+            version != SCHEMA_VERSION_2
+            or object_spec.model != "Article"
+            or object_spec.object_id is None
+        ):
+            raise RecommendationError(
+                f"line {line_number}: {action} requires schema_version 2 and an existing Article"
+            )
+        match, values = article_pdf_ranges.parse(data)
+        return Recommendation(
+            line_number,
+            action,
+            confidence,
+            reason,
+            evidence,
+            object_spec,
+            None,
+            match=match,
+            values=values,
+            schema_version=version,
+        )
     if action == RELOCATE_ARTICLE:
         if (
             version != SCHEMA_VERSION_2
@@ -434,24 +463,26 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             raise RecommendationError(
                 f"line {line_number}: create_object requires object.ref"
             )
-        values = data.get("values")
-        if not isinstance(values, dict) or not values:
+        maybe_values = data.get("values")
+        if not isinstance(maybe_values, dict) or not maybe_values:
             raise RecommendationError(
                 f"line {line_number}: create_object requires nonempty values"
             )
-        if not all(isinstance(key, str) and key for key in values):
+        if not all(isinstance(key, str) and key for key in maybe_values):
             raise RecommendationError(
                 f"line {line_number}: create_object field names must be strings"
             )
-        match = data.get("match")
-        if version == SCHEMA_VERSION_2 and (not isinstance(match, dict) or not match):
+        maybe_match = data.get("match")
+        if version == SCHEMA_VERSION_2 and (
+            not isinstance(maybe_match, dict) or not maybe_match
+        ):
             raise RecommendationError(
                 f"line {line_number}: schema-version 2 create_object requires "
                 "nonempty match"
             )
-        if match is not None and (
-            not isinstance(match, dict)
-            or not all(isinstance(key, str) and key for key in match)
+        if maybe_match is not None and (
+            not isinstance(maybe_match, dict)
+            or not all(isinstance(key, str) and key for key in maybe_match)
         ):
             raise RecommendationError(
                 f"line {line_number}: match must be an object with string field names"
@@ -464,8 +495,8 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             evidence,
             object_spec,
             None,
-            values=values,
-            match=match,
+            values=maybe_values,
+            match=maybe_match,
             schema_version=version,
         )
     if action == UPDATE_OBJECT:
@@ -1381,6 +1412,7 @@ def build_plan(
 ) -> RecommendationPlan:
     original_rows = list(recommendations)
     article_placement.validate_rows(original_rows)
+    article_pdf_ranges.validate_rows(original_rows)
     person_references_refreshed = False
     try:
         rows = _order_by_dependencies(
@@ -1669,6 +1701,10 @@ def build_plan(
                         lambda name: find_objects_by_label(models.Article, name),
                     )
                 )
+                continue
+            if row.action == SET_ARTICLE_AUXILIARY_RANGES:
+                assert isinstance(obj, models.Article)
+                actions.append(article_pdf_ranges.plan(row, obj))
                 continue
             if row.action in library_merge.ACTIONS:
                 assert isinstance(obj, (models.Article, models.ItemFile))
@@ -2733,6 +2769,9 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
         elif row.action == RELOCATE_ARTICLE:
             assert row.match is not None and row.values is not None
             change = f"{row.match['name']!r} ({row.match['path']!r}) -> {row.values['name']!r} ({row.values['path']!r}); preserve redirect and reconcile launcher"
+        elif row.action == SET_ARTICLE_AUXILIARY_RANGES:
+            assert row.match is not None and row.values is not None
+            change = f"auxiliary PDF ranges {row.match['auxiliary_ranges']} -> {row.values['auxiliary_ranges']}"
         elif row.action == DELETE_REGION:
             change = "mark deleted after verifying no valid references"
         elif row.action == MANUAL_REVIEW:
@@ -2828,6 +2867,9 @@ def add_virtual_models(plan: RecommendationPlan, builder: ProposalBuilder) -> No
         row = planned.recommendation
         if row.action == RELOCATE_ARTICLE:
             article_placement.add_virtual(planned, builder)
+            continue
+        if row.action == SET_ARTICLE_AUXILIARY_RANGES:
+            article_pdf_ranges.add_virtual(planned, builder)
             continue
         if row.action == CREATE_OBJECT:
             if planned.already_applied:
@@ -3188,6 +3230,13 @@ def execute_plan(
         row = planned.recommendation
         if row.action == RELOCATE_ARTICLE:
             article_placement.execute(planned, apply=apply)
+            if planned.already_applied:
+                already_applied += 1
+            else:
+                applied += 1
+            continue
+        if row.action == SET_ARTICLE_AUXILIARY_RANGES:
+            article_pdf_ranges.execute(planned, apply=apply)
             if planned.already_applied:
                 already_applied += 1
             else:

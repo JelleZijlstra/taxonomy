@@ -372,8 +372,9 @@ def test_simulation_launcher_keeps_parent_readonly_and_discards_snapshot(
 
 
 @pytest.mark.skipif(shutil.which("pdftotext") is None, reason="requires pdftotext")
+@pytest.mark.parametrize("source_kind", ["cache", "staging", "registered", "index"])
 def test_simulation_reads_shared_item_pdf_and_indexes_privately(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_kind: str
 ) -> None:
     with pymupdf.open() as document:
         document.new_page().insert_text((72, 72), "Shared cache test text")
@@ -398,8 +399,23 @@ def test_simulation_reads_shared_item_pdf_and_indexes_privately(
         catalog.promote("item_file", 1, registered, expected=None, reason="Test PDF")
     source_before = source.read_bytes()
     shared = Cache(tmp_path / "shared", min_free_bytes=0)
-    with shared.acquire(reference, lambda path: path.write_bytes(pdf), use=False):
-        pass
+    if source_kind == "cache":
+        with shared.acquire(
+            reference, lambda path: path.write_bytes(pdf), use=False
+        ) as path:
+            backing = path
+    elif source_kind == "staging":
+        with shared.locked():
+            backing = shared.staging_path(reference)
+            backing.parent.mkdir()
+            backing.write_bytes(pdf)
+    else:
+        backing = tmp_path / "original.pdf"
+        backing.write_bytes(pdf)
+        shared.register_source(reference, backing)
+        if source_kind == "index":
+            (shared.root / "intent.json").unlink()
+    backing_before = (backing.stat().st_mtime_ns, backing.read_bytes())
     shared_before = {
         path: (path.stat().st_mtime_ns, path.read_bytes())
         for path in shared.root.rglob("*")
@@ -477,6 +493,7 @@ def test_simulation_reads_shared_item_pdf_and_indexes_privately(
     simulation.run_simulation(manifest)
     assert roots and all(not root.exists() for root in roots)
     assert source.read_bytes() == source_before
+    assert (backing.stat().st_mtime_ns, backing.read_bytes()) == backing_before
     assert {
         path: (path.stat().st_mtime_ns, path.read_bytes())
         for path in shared.root.rglob("*")

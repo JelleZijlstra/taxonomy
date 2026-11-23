@@ -12,12 +12,14 @@ from __future__ import annotations
 import datetime
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import nullcontext
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, Protocol
+
+from botocore.exceptions import BotoCoreError, ClientError
 
 from taxonomy import config
 from taxonomy.applicator import citation_group as citation_group_recommendations
@@ -44,7 +46,8 @@ from taxonomy.db.models.article.name_parser import get_name_parser
 from taxonomy.db.models.article.pdf import PDFSource
 from taxonomy.db.models.person import AuthorTag, VirtualPerson
 from taxonomy.library.integration import local_path, primary, review_local_path
-from taxonomy.library.references import LibraryError
+from taxonomy.library.references import DownloadPolicy, FileRef, LibraryError
+from taxonomy.library.service import configured_library
 
 SCHEMA_VERSION = 1
 CREATE_ARTICLE = "create_article"
@@ -486,6 +489,97 @@ def _get_item_file_by_id(item_id: int) -> ItemFile:
         return ItemFile.get(ItemFile.id == item_id)
     except ItemFile.DoesNotExist as exc:
         raise RecommendationError(f"ItemFile {item_id} does not exist") from exc
+
+
+def _resolve_backing_item(
+    backing: ItemFileBacking,
+    line: int,
+    item_file_references: Mapping[str, BaseModel],
+    get_item_file_by_id: Callable[[int], ItemFile],
+) -> ItemFile:
+    target = backing.item_file
+    if "ref" in target:
+        item = item_file_references.get(target["ref"])
+        if not isinstance(item, ItemFile):
+            raise RecommendationError(
+                f"line {line}: unknown ItemFile ref {target['ref']!r}"
+            )
+        if target.get("label", item.filename) != item.filename:
+            raise RecommendationError(f"line {line}: ItemFile ref label mismatch")
+        return item
+    try:
+        item = get_item_file_by_id(target["id"])
+    except RecommendationError as exc:
+        raise RecommendationError(f"line {line}: {exc}") from exc
+    if (
+        item.id != target["id"]
+        or item.filename != target["filename"]
+        or item.is_invalid()
+    ):
+        raise RecommendationError(f"line {line}: ItemFile identity guard mismatch")
+    return item
+
+
+@contextmanager
+def prepare_item_file_backings(
+    recommendations: Iterable[Recommendation],
+    *,
+    item_file_references: Mapping[str, BaseModel],
+) -> Iterator[None]:
+    """Prefetch and lease archive-backed volumes through planning and application."""
+    by_item: dict[ItemFile, list[int]] = {}
+    for row in recommendations:
+        if row.backing is None:
+            continue
+        item = _resolve_backing_item(
+            row.backing, row.line_number, item_file_references, _get_item_file_by_id
+        )
+        if not item.is_virtual:
+            by_item.setdefault(item, []).append(row.line_number)
+
+    by_file: dict[FileRef, list[tuple[ItemFile, list[int]]]] = {}
+    for item, lines in by_item.items():
+        if (reference := primary(item)) is not None:
+            by_file.setdefault(reference, []).append((item, lines))
+    if not by_file:
+        yield
+        return
+
+    with ExitStack() as leases:
+        try:
+            library = leases.enter_context(configured_library())
+            leases.enter_context(library.cache.locked())
+        except (LibraryError, OSError, ValueError) as exc:
+            raise RecommendationError(
+                f"Cannot open the library for ItemFile preflight: {exc}"
+            ) from exc
+        errors: list[str] = []
+        # Lease existing volumes before admitting new ones so admission cannot evict
+        # another backing required by the same manifest.
+        for reference in sorted(
+            by_file, key=lambda ref: library.cache.peek(ref) is None
+        ):
+            try:
+                leases.enter_context(
+                    library.local_file(reference, policy=DownloadPolicy.ALLOW)
+                )
+            except (
+                BotoCoreError,
+                ClientError,
+                LibraryError,
+                OSError,
+                ValueError,
+            ) as exc:
+                for item, lines in by_file[reference]:
+                    errors.extend(
+                        f"line {line}: cannot prepare ItemFile {item.id} ({item.filename}): {exc}"
+                        for line in lines
+                    )
+        if errors:
+            raise RecommendationError(
+                "ItemFile backing preflight failed:\n" + "\n".join(errors)
+            )
+        yield
 
 
 def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendation:
@@ -1118,29 +1212,10 @@ def build_plan(
         backing_item: ItemFile | None = None
         backing_digest: tuple[int, str] | None = None
         if backing := recommendation.backing:
-            target = backing.item_file
-            if "ref" in target:
-                item = (item_file_references or {}).get(target["ref"])
-                if not isinstance(item, ItemFile):
-                    raise RecommendationError(
-                        f"line {line}: unknown ItemFile ref {target['ref']!r}"
-                    )
-                if target.get("label", item.filename) != item.filename:
-                    raise RecommendationError(
-                        f"line {line}: ItemFile ref label mismatch"
-                    )
-                path = (item_file_paths or {}).get(target["ref"])
-            else:
-                item = get_item_file_by_id(target["id"])
-                if (
-                    item.id != target["id"]
-                    or item.filename != target["filename"]
-                    or item.is_invalid()
-                ):
-                    raise RecommendationError(
-                        f"line {line}: ItemFile identity guard mismatch"
-                    )
-                path = None
+            item = _resolve_backing_item(
+                backing, line, item_file_references or {}, get_item_file_by_id
+            )
+            path = (item_file_paths or {}).get(backing.item_file.get("ref", ""))
             if any(
                 isinstance(tag, (ArticleTag.ItemFile, ArticleTag.AuxiliaryPageRange))
                 for tag in tags

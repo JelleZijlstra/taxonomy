@@ -7,13 +7,14 @@ import shutil
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
 from .catalog import Catalog
 from .launchers import Launcher, safe_path, write
-from .references import ConflictError, FileRef, digest, verify
-from .service import Library, make_archive, make_backup
+from .references import ConflictError, FileRef, IntegrityError, digest, verify
+from .service import Library
 from .transfers import transfer_many
 
 
@@ -483,11 +484,22 @@ def _apply_manifest(
     library.report(f"Migration complete: {len(plans)} files")
 
 
+class RetirementDeferred(ConflictError):
+    """The original must stay in place until the retirement checks pass."""
+
+
+class RetirementSourceChanged(IntegrityError):
+    """The original path no longer contains the recorded bytes."""
+
+
 def retirement_eligible(library: Library, reference: FileRef, original: Path) -> bool:
     """Read-only preliminary gate; retire_original rechecks before deletion."""
     if reference.version_id is None or library.catalog.backup(reference) is None:
         return False
-    verify(original, reference)
+    try:
+        verify(original, reference)
+    except (IntegrityError, FileNotFoundError, IsADirectoryError) as exc:
+        raise RetirementSourceChanged(str(exc)) from exc
     journal = library.cache.root / "jobs" / f"{reference.sha256}.json"
     if not journal.exists():
         return False
@@ -515,20 +527,9 @@ def retirement_eligible(library: Library, reference: FileRef, original: Path) ->
     )
 
 
-def retire_original(
+def _retirement_owner(
     library: Library, reference: FileRef, original: Path, launcher_root: Path
-) -> None:
-    """Explicit single-file retirement, retaining verified bytes in the cache.
-
-    This is never called by migration. The CLI requires a separate --apply.
-    Unknown files, changed bytes, absent receipts and pending edits all block it.
-    """
-    if original.is_symlink() or not retirement_eligible(library, reference, original):
-        raise ConflictError("Original is not eligible for retirement")
-    if original.resolve().is_relative_to((library.cache.root / "cache").resolve()):
-        raise ConflictError("Use cache pruning for disposable cache entries")
-    if reference.file_id is None:
-        raise ConflictError("Unregistered original")
+) -> tuple[str, int]:
     journal = json.loads(
         (library.cache.root / "jobs" / f"{reference.sha256}.json").read_text()
     )
@@ -547,30 +548,82 @@ def retire_original(
             != owner_id
         ):
             raise ConflictError("Launcher points to another Article")
-    receipt = library.catalog.backup(reference)
-    assert receipt is not None
-    archive = library.archive or make_archive()
-    backup = library.backup_backend or make_backup()
-    archive.stat(reference)
-    backup.stat(receipt)
-    if library.catalog.file(reference.file_id) != reference:
-        raise ConflictError("Catalog file receipts changed")
-    if not library.catalog.connection.execute(
-        "SELECT 1 FROM library_association WHERE owner_type=? AND owner_id=? AND file_id=?",
-        (owner_type, owner_id, reference.file_id),
-    ).fetchone():
-        raise ConflictError("File association is missing from the catalog")
-    # Copy/admit first. Capacity failure leaves the original intact.
-    with library.cache.acquire(
-        reference,
-        lambda target: shutil.copyfile(original, target),
-        use=True,
-        cache_only=True,
-        evictable=True,
-    ):
-        verify(original, reference)
-        if not retirement_eligible(library, reference, original):
-            raise ConflictError("Retirement state changed")
-        library.journal(reference, retirement_prepared=str(original))
-        original.unlink()
-        library.journal(reference, retired_original=str(original))
+    return owner_type, owner_id
+
+
+@contextmanager
+def retire_copies(
+    library: Library, reference: FileRef, launcher_root: Path
+) -> Iterator[Callable[[Path], None]]:
+    """Retire copies of one file with shared remote checks and one cache lease."""
+    verified_receipt: dict[str, str] | None = None
+    with ExitStack() as cache_lease:
+
+        def retire(original: Path) -> None:
+            nonlocal verified_receipt
+            if original.is_symlink() or not retirement_eligible(
+                library, reference, original
+            ):
+                raise RetirementDeferred("Original is not eligible for retirement")
+            if original.resolve().is_relative_to(
+                (library.cache.root / "cache").resolve()
+            ):
+                raise ConflictError("Use cache pruning for disposable cache entries")
+            if reference.file_id is None:
+                raise ConflictError("Unregistered original")
+            owner_type, owner_id = _retirement_owner(
+                library, reference, original, launcher_root
+            )
+            receipt = library.catalog.backup(reference)
+            if receipt is None or (
+                verified_receipt is not None and receipt != verified_receipt
+            ):
+                raise ConflictError("Catalog file receipts changed")
+            if verified_receipt is None:
+                library.reader().stat(reference)
+                library.backup().stat(receipt)
+            if library.catalog.file(reference.file_id) != reference:
+                raise ConflictError("Catalog file receipts changed")
+            if not library.catalog.connection.execute(
+                "SELECT 1 FROM library_association WHERE owner_type=? AND owner_id=? AND file_id=?",
+                (owner_type, owner_id, reference.file_id),
+            ).fetchone():
+                raise ConflictError("File association is missing from the catalog")
+            if verified_receipt is None:
+                # Admission failure leaves every original intact.
+                cache_lease.enter_context(
+                    library.cache.acquire(
+                        reference,
+                        lambda target: shutil.copyfile(original, target),
+                        use=True,
+                        cache_only=True,
+                        evictable=True,
+                    )
+                )
+                verified_receipt = receipt
+            if original.is_symlink() or not retirement_eligible(
+                library, reference, original
+            ):
+                raise RetirementDeferred("Retirement state changed")
+            if (
+                library.catalog.file(reference.file_id) != reference
+                or library.catalog.backup(reference) != verified_receipt
+            ):
+                raise ConflictError("Catalog file receipts changed")
+            library.journal(reference, retirement_prepared=str(original))
+            original.unlink(missing_ok=True)
+            library.journal(reference, retired_original=str(original))
+
+        yield retire
+
+
+def retire_original(
+    library: Library, reference: FileRef, original: Path, launcher_root: Path
+) -> None:
+    """Explicit single-file retirement, retaining verified bytes in the cache.
+
+    This is never called by migration. The CLI requires a separate --apply.
+    Unknown files, changed bytes, absent receipts and pending edits all block it.
+    """
+    with retire_copies(library, reference, launcher_root) as retire:
+        retire(original)

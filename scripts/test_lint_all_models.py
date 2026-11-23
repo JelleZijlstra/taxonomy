@@ -34,7 +34,7 @@ class _FakeObject:
         issue = field_issue("autofix label", cast(BaseModel, self), "label", "after")
         assert isinstance(issue, LintIssue)
         assert issue.fix is not None
-        yield from BaseModel._process_lint_results([issue], cfg)
+        yield from BaseModel._process_lint_results(cast(BaseModel, self), [issue], cfg)
         yield "needs review"
 
 

@@ -172,7 +172,7 @@ def test_linter_error_preserves_ignore() -> None:
     messages = list(lint.run(obj, LintConfig(autofix=True, interactive=False)))
 
     assert [str(message) for message in messages] == [
-        "FakeObject(1): error running problem linter: broken linter"
+        "error running problem linter: broken linter"
     ]
     assert obj.tags == [FakeIgnore("problem", "earlier review")]
 
@@ -251,9 +251,7 @@ def test_linter_can_skip_virtual_objects_and_preserve_ignore() -> None:
 
     messages = list(lint.run(obj, LintConfig(autofix=True, interactive=False)))
 
-    assert [str(message) for message in messages] == [
-        "FakeObject(1): has problem [problem]"
-    ]
+    assert [str(message) for message in messages] == ["has problem [problem]"]
     assert calls == []
     assert obj.tags == [FakeIgnore("persisted_only", "requires database state")]
 
@@ -354,9 +352,9 @@ def test_decorator_adds_code_to_plain_lint_issue() -> None:
 
     assert isinstance(message, LintIssue)
     assert not isinstance(message, str)
-    assert message.message == "FakeObject(1): has problem [problem]"
+    assert message.message == "has problem [problem]"
     assert message.code == "problem"
-    assert str(message) == "FakeObject(1): has problem [problem]"
+    assert str(message) == "has problem [problem]"
     assert count_lint_codes([message, "legacy issue"]) == {"problem": 1, "uncoded": 1}
 
 
@@ -592,10 +590,8 @@ def test_legacy_autofix_branches_are_explicitly_allowlisted() -> None:
             assert isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
             branch = (str(path.relative_to(models_dir)), parent.name)
             if branch in {
-                ("base.py", "_process_lint_results"),
                 ("lint.py", "apply_lint_fix"),
-                ("lint.py", "__call__"),
-                ("lint.py", "run"),
+                ("lint.py", "report_lint_fix"),
             }:
                 # This is the central structured-fix consumer, not a lint rule.
                 continue

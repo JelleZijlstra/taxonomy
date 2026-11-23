@@ -650,8 +650,7 @@ def test_collector_lifespan_flags_collection_after_death() -> None:
     messages = list(check_collector_lifespan(name, LintConfig()))
 
     assert len(messages) == 1
-    assert str(messages[0]).startswith("<virtual Name ")
-    assert "collector Collector" in str(messages[0])
+    assert str(messages[0]).startswith("collector Collector")
     assert "died in 1900, before collection date 2 January 1901" in str(messages[0])
 
 

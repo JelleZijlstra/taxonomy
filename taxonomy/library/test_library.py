@@ -154,6 +154,21 @@ def test_read_fallback_holds_shared_lease_without_initializing_cache(
         pytest.fail("A corrupt cache entry must not provide a PDF")
 
 
+def test_cache_budget_counts_unindexed_files(tmp_path: Path) -> None:
+    cache = Cache(tmp_path, max_bytes=8, min_free_bytes=0)
+    unindexed = cache.root / "cache" / "aa" / "unindexed"
+    unindexed.parent.mkdir(parents=True)
+    unindexed.write_bytes(b"data")
+    incoming = reference(b"12345")
+    with (
+        pytest.raises(CapacityError),
+        cache.acquire(incoming, lambda path: path.write_bytes(b"12345")),
+    ):
+        pass
+    assert unindexed.read_bytes() == b"data"
+    assert not cache.path(incoming).exists()
+
+
 def test_audit_is_cold_and_lru_is_clock_independent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

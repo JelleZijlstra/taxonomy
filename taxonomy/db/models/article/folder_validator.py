@@ -10,11 +10,11 @@ import functools
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import unidecode
 
-from taxonomy.db import models
+from taxonomy.db import helpers, models
 from taxonomy.db.constants import Group, Rank, TypeSpeciesDesignation
 
 from .article import Article
@@ -47,6 +47,8 @@ _ADDITIONAL_COVERAGE = {
     "Brunei": ("Borneo",),
     "Labuan": ("Borneo",),
     "Kalimantan": ("Borneo",),
+    "Java": ("Southeastern Asia",),
+    "Sumatra": ("Southeastern Asia",),
     "Western New Guinea": ("New Guinea",),
     "Irkutsk Oblast": ("Asia",),
     "Buryatia": ("Asia",),
@@ -86,6 +88,61 @@ _FOLDER_COVERAGE_CONVENTIONS = {
 # These subjects span chordate classes and belong in the top-level Inter-group
 # hierarchy, even when the database has a shared ancestor named Chordata.
 _MULTICLASS_SUBJECTS = {"Chordata", "Vertebrata", "Craniata", "Tetrapoda", "Amniota"}
+_ROOT_COLLECTIONS: dict[str, Folder] = {
+    "Foraminifera": ("Various", "Non-chordates"),
+    "Helminthes": ("Various", "Non-chordates", "Animalia", "Inter-group"),
+    "Herpetofauna": ("Inter-group",),
+    "Invertebrata": ("Various", "Non-chordates", "Animalia", "Inter-group"),
+    "Pisces": ("Chordata", "Inter-group"),
+    "Zoology review": ("Various", "Reviews"),
+}
+# These spellings are missing from the catalog. Use a known filing scope
+# only when the catalog has no match of its own.
+_ROOT_TAXON_FALLBACKS = {
+    "Cetoniidae": ("Scarabaeidae",),
+    "Chamaeleon": ("Chamaeleo",),
+    "Craspedosomatidae": ("Craspedosomatida", "Diplopoda"),
+    "Dynastinae": ("Scarabaeidae",),
+    "Empedocles": ("Diadectes",),
+    "Heterodon platirhinos": ("Heterodon",),
+    "Heteroptera": ("Hemiptera",),
+    # Smith (1916), https://www.biodiversitylibrary.org/part/27541
+    "Oxyglossis": ("Occidozyga", "Anura"),
+    "Sertularia cuscuta": ("Walkeria",),
+    "Sphaerodactylus pictus": ("Sphaerodactylus",),
+    # Turtle Taxonomy Working Group (2025), doi:10.3854/crm.10.checklist.atlas.v10.2025
+    "Trionyx spinifer asper": ("Apalone spinifera aspera",),
+    "Turbellaria": ("Platyhelminthes",),
+}
+_FOLDER_TAXON_SPELLINGS = {"Sphaerodacytlus": "Sphaerodactylus"}
+# Some launchers omit the hyphen before their topic. Recover these labels
+# during root filing after checking the complete spelling against the catalog.
+_ROOT_SPACE_TOPICS = (
+    "classification",
+    "dentition",
+    "fig insects",
+    "fossils",
+    "foot",
+    "geographic distribution",
+    "MNHN",
+    "new",
+    "nomenclature",
+    "notice",
+    "osteology",
+    "palatal folds",
+    "pectoral arch",
+    "record",
+    "replacement name",
+    "review",
+    "sessile",
+    "zoological observations",
+)
+_AMERICA_MODIFIERS = {
+    "N": "North America",
+    "C": "Central America",
+    "S": "South America",
+}
+_DIRECTIONAL_WORDS = {"eastern", "northern", "southern", "western"}
 _REQUIRED_FOLDER_RANKS = {
     Rank.class_,
     Rank.order,
@@ -110,6 +167,10 @@ class Finding:
         return message
 
 
+def suggested_folders(findings: Iterable[Finding]) -> list[Folder]:
+    return sorted({folder for finding in findings for folder in finding.suggestions})
+
+
 @dataclass(frozen=True)
 class Subject:
     text: str
@@ -126,6 +187,7 @@ class Scope:
     precise_regions: bool = True
     unresolved_taxa: bool = False
     ambiguous_regions: tuple[tuple[models.Region, ...], ...] = ()
+    root_collection: Folder | None = None
 
 
 @dataclass(frozen=True)
@@ -150,6 +212,28 @@ class FolderScope:
 def _unique[T](items: Iterable[T]) -> T | None:
     values = set(items)
     return next(iter(values)) if len(values) == 1 else None
+
+
+def _is_subordinate_rank_variant(taxon: models.Taxon, exact: models.Taxon) -> bool:
+    # Check the spelling as well as the placement. Historical Names can point
+    # elsewhere, even when their spellings match the current Taxon exactly.
+    if exact.rank is Rank.species and taxon.rank is Rank.subspecies:
+        epithet = exact.valid_name.rsplit(maxsplit=1)[-1]
+        matches = taxon.valid_name == f"{exact.valid_name} {epithet}"
+    elif exact.rank is Rank.genus and taxon.rank is Rank.subgenus:
+        matches = taxon.valid_name == f"{exact.valid_name} ({exact.valid_name})"
+    else:
+        suffix = helpers.SUFFIXES.get(exact.rank)
+        subordinate_suffix = helpers.SUFFIXES.get(taxon.rank)
+        matches = (
+            suffix is not None
+            and subordinate_suffix is not None
+            and exact.valid_name.endswith(suffix)
+            and taxon.valid_name == exact.valid_name.removesuffix(
+                suffix
+            ) + subordinate_suffix
+        )
+    return matches and taxon.is_child_of(exact)
 
 
 class GeographicCoverage:
@@ -254,7 +338,9 @@ class FolderValidator:
             regional_component = scope.region in self.region_candidates(path[-1])
             if (
                 scope.taxon is not None
-                and scope.taxon.valid_name == path[-1]
+                and scope.taxon.valid_name == _FOLDER_TAXON_SPELLINGS.get(
+                    path[-1], path[-1]
+                )
                 and not regional_component
             ):
                 self.taxon_folders[scope.taxon].append(path)
@@ -264,7 +350,7 @@ class FolderValidator:
     def folder_taxon(
         self, text: str, parent: models.Taxon | None = None
     ) -> models.Taxon | None:
-        matches = self.taxa.get(text, ())
+        matches = self.taxa.get(_FOLDER_TAXON_SPELLINGS.get(text, text), ())
         match = _unique(matches)
         if match is None and parent is not None:
             return _unique(taxon for taxon in matches if taxon.is_child_of(parent))
@@ -399,7 +485,13 @@ class FolderValidator:
         return scope
 
     def subject(
-        self, text: str, art: Article, *, new: bool, folder: FolderScope | None = None
+        self,
+        text: str,
+        art: Article,
+        *,
+        new: bool,
+        folder: FolderScope | None = None,
+        at_root: bool = False,
     ) -> Subject | None:
         matches = []
         for name in self.original_names.get(art.id, ()):
@@ -446,10 +538,33 @@ class FolderValidator:
             return Subject(text, taxon, f"original-description Name(s) {ids}")
         # A valid Taxon name can be the senior homonym of a historical Name
         # belonging elsewhere. Consider both before using the folder context.
-        candidates = set(self.taxa.get(text, ())) | {
+        matching_taxa = self.taxa.get(text, ())
+        candidates = set(matching_taxa) | {
             name.taxon for name in self.names.get(text, ())
         }
         ambiguous = len(candidates) > 1
+        if ambiguous and not new and (exact := _unique(matching_taxa)) is not None:
+            if at_root and all(
+                candidate.is_child_of(exact) for candidate in candidates
+            ):
+                return Subject(text, exact, "Taxon name covering all catalog matches")
+            distinct_candidates = {
+                candidate
+                for candidate in candidates
+                if candidate == exact
+                or not _is_subordinate_rank_variant(candidate, exact)
+            }
+            if len(distinct_candidates) == 1:
+                return Subject(text, exact, "Taxon name at the stated rank")
+            if at_root:
+                candidates = distinct_candidates
+        if at_root:
+            if len(candidates) > 1:
+                if subject := self._root_subject_from_context(text, art, candidates):
+                    return subject
+            elif not candidates:
+                if subject := self._root_subject_from_missing_name(text, art):
+                    return subject
         if ambiguous and folder is not None and not folder.ambiguous_taxon:
             descendants = set()
             ancestors = set()
@@ -469,11 +584,91 @@ class FolderValidator:
         if taxon is not None:
             if ambiguous:
                 evidence = "homonymous spelling disambiguated by folder"
-            elif taxon in self.taxa.get(text, ()):
+            elif taxon in matching_taxa:
                 evidence = "Taxon name"
             else:
                 evidence = "unambiguous Name spelling"
             return Subject(text, taxon, evidence)
+        return None
+
+    def _root_subject_from_missing_name(
+        self, text: str, art: Article
+    ) -> Subject | None:
+        if " " in text:
+            genus = text.split(maxsplit=1)[0]
+            # A linked original genus can support filing a species even if
+            # the latter has yet to be cataloged.
+            taxon = _unique(
+                name.taxon
+                for name in self.original_names.get(art.id, ())
+                if name.group is Group.genus
+                and genus in (name.original_name, name.corrected_original_name)
+            )
+            if taxon is not None:
+                return Subject(text, taxon, "Genus originally described in the Article")
+        for fallback in _ROOT_TAXON_FALLBACKS.get(text, ()):
+            if (taxon := _unique(self.taxa.get(fallback, ()))) is not None:
+                return Subject(
+                    text, taxon, "Known filing scope for an uncataloged spelling"
+                )
+        return None
+
+    def _root_subject_from_context(
+        self, text: str, art: Article, candidates: set[models.Taxon]
+    ) -> Subject | None:
+        originals = self.original_names.get(art.id, ())
+        original_matches = {
+            candidate
+            for candidate in candidates
+            if any(name.taxon.is_child_of(candidate) for name in originals)
+        }
+        if original_matches:
+            taxon = _unique(original_matches)
+            return (
+                Subject(text, taxon, "Original descriptions in the Article")
+                if taxon is not None
+                else None
+            )
+        if not art.is_virtual:
+            mapped_taxa = {
+                name.taxon
+                for entry in art.get_classification_entries()
+                if (name := entry.mapped_name) is not None
+            }
+            if (
+                taxon := _unique(
+                    candidate
+                    for candidate in candidates
+                    if any(mapped.is_child_of(candidate) for mapped in mapped_taxa)
+                )
+            ) is not None:
+                return Subject(text, taxon, "Mapped classification in the Article")
+        # A second scientific name in the title can identify the relevant
+        # lineage. The ambiguous spelling itself supplies no such evidence.
+        title = unidecode.unidecode(art.title or "").replace("_", " ")
+        terms = {word.capitalize() for word in re.findall(r"\b[A-Za-z]{5,}\b", title)}
+        terms.update(
+            word.removesuffix("s") for word in tuple(terms) if word.endswith("s")
+        )
+        terms.update(
+            f"{genus} {epithet.lower()}"
+            for genus, epithet in re.findall(
+                r"\b([A-Z][a-z]+) ([A-Za-z][a-z]+)\b", title
+            )
+        )
+        supported: set[models.Taxon] = set()
+        for term in terms - {text}:
+            taxa = set(self.taxa.get(term, ())) | {
+                name.taxon for name in self.names.get(term, ())
+            }
+            if taxa:
+                supported.update(
+                    candidate
+                    for candidate in candidates
+                    if all(taxon.is_child_of(candidate) for taxon in taxa)
+                )
+        if (taxon := _unique(supported)) is not None:
+            return Subject(text, taxon, "Related taxon named in the Article title")
         return None
 
     def scope(
@@ -536,18 +731,55 @@ class FolderValidator:
                 (text, False)
                 for text in data.get("mammalianspecies", normal.get("names", []))
             ]
+        at_root = path == ()
+        collections = []
+        precise_regions = True
+        if at_root:
+            normalized = []
+            for text, new in texts:
+                if (
+                    not new
+                    and text not in self.taxa
+                    and text not in self.names
+                    and text not in _ROOT_COLLECTIONS
+                ):
+                    prefix, _, word = text.rpartition(" ")
+                    if normal.get("geography") and word in _DIRECTIONAL_WORDS:
+                        text, precise_regions = prefix, False
+                    for topic in _ROOT_SPACE_TOPICS:
+                        if text.endswith(" " + topic):
+                            text = text.removesuffix(" " + topic)
+                            break
+                if (
+                    not new
+                    and text in _ROOT_COLLECTIONS
+                    and not any(
+                        self.taxon_folders.get(taxon)
+                        for taxon in self.taxa.get(text, ())
+                    )
+                ):
+                    collections.append(_ROOT_COLLECTIONS[text])
+                else:
+                    normalized.append((text, new))
+            texts = normalized
         subjects = tuple(
             subject
             for text, new in texts
-            if (subject := self.subject(text, art, new=new, folder=folder)) is not None
+            if (
+                subject := self.subject(
+                    text, art, new=new, folder=folder, at_root=at_root
+                )
+            )
+            is not None
         )
         regions = []
         ambiguous_regions = []
         complete_regions = bool(normal.get("geography"))
-        precise_regions = True
         title = unidecode.unidecode(art.title or "").casefold()
         previous: tuple[str, str] | None = None
         for (modifier, major), minor in normal.get("geography", ()):
+            if major == "America" and modifier.strip() in _AMERICA_MODIFIERS:
+                major, modifier = _AMERICA_MODIFIERS[modifier.strip()], ""
             candidates = self.region_candidates(major)
             # In a comma list a homonymous Region can actually be another
             # local feature. Require independent title evidence naming both
@@ -609,6 +841,19 @@ class FolderValidator:
             else:
                 ambiguous_regions.append(candidates)
                 complete_regions = False
+        collection = None
+        if collections and len(subjects) == len(texts):
+            collection = (
+                ("Inter-group",)
+                if texts or len(set(collections)) > 1
+                else collections[0]
+            )
+            if collection == ("Inter-group",) and complete_regions:
+                if (
+                    additional := _unique(self.region_candidates(parser.modifier))
+                ) is not None:
+                    # A survey can name a second region in its free qualifier.
+                    regions.append(additional)
         return (
             Scope(
                 subjects,
@@ -618,6 +863,7 @@ class FolderValidator:
                 precise_regions,
                 unresolved_taxa=len(subjects) != len(texts),
                 ambiguous_regions=tuple(ambiguous_regions),
+                root_collection=collection,
             ),
             (),
         )
@@ -799,9 +1045,23 @@ class FolderValidator:
         yield from findings
         if scope is None:
             return
+        if not path and (collection := scope.root_collection) is not None:
+            if collection in self.folders:
+                suggestions = (
+                    self.geographic_suggestions(replace(scope, subjects=()), collection)
+                    if collection == ("Inter-group",)
+                    else ()
+                )
+                yield Finding(
+                    "folder_too_broad",
+                    "the filename matches an existing subject collection",
+                    suggestions or (collection,),
+                )
+            return
         folder = self.folder_scope(path)
         if folder.ambiguous_taxon:
             return  # Do not mistake a homonymous folder for a broader scope.
+        location = repr("/".join(path)) if path else "the library root"
         mismatches = []
         for subject in scope.subjects:
             constraint = folder.taxon_for(subject.taxon)
@@ -826,14 +1086,17 @@ class FolderValidator:
                 if not suggestions:
                     detail += "; no confident existing-folder suggestion"
                 yield Finding(code, detail, suggestions)
+        # For the root, look for any compatible destination as for mismatches.
         taxonomic_paths = (
-            () if mismatches else self.taxonomic_suggestions(scope, folder)
+            ()
+            if mismatches
+            else self.taxonomic_suggestions(scope, folder, mismatch=not path)
         )
         if taxonomic_paths:
             yield Finding(
                 "folder_too_broad",
                 f"parsed subject(s) {', '.join(s.text for s in scope.subjects)}"
-                f" have a more specific existing taxonomic folder than {'/'.join(path)!r}",
+                f" have a more specific existing taxonomic folder than {location}",
                 taxonomic_paths,
             )
         region_mismatch = False
@@ -899,7 +1162,7 @@ class FolderValidator:
                 yield Finding(
                     "folder_geography_too_broad",
                     f"filename geography has a more specific existing folder than"
-                    f" {'/'.join(path)!r}",
+                    f" {location}",
                     suggestions,
                 )
 

@@ -865,7 +865,10 @@ class Name(BaseModel):
 
     def print_missing_requirements(self) -> None:
         missing = models.name.required_fields.describe_missing_requirements(self)
-        print(f"Missing: {missing}" if missing else "No missing desired data")
+        if missing:
+            print(getinput.format_indented_list("missing", missing), end="")
+        else:
+            print("No missing desired data")
 
     def edit(self) -> None:
         self.fill_field("type_tags")
@@ -1836,14 +1839,16 @@ class Name(BaseModel):
             intro_line = getinput.green(out)
         result = " " * ((depth + 1) * 4) + intro_line + "\n"
         if full:
-            data: dict[str, Any] = {}
+            width = (depth + 2) * 4
+            lines = [result]
             if not skip_lint:
-                lints = "; ".join(map(str, self.lint()))
-                if lints:
-                    data["lint"] = lints
+                lines.append(
+                    getinput.format_indented_list("lint", self.lint(), width=width)
+                )
             missing = models.name.required_fields.describe_missing_requirements(self)
-            if missing:
-                data["missing"] = missing
+            lines.append(getinput.format_indented_list("missing", missing, width=width))
+
+            data: dict[str, Any] = {}
             if self.type_locality is not None:
                 data["locality"] = repr(self.type_locality)
             type_info = []
@@ -1861,10 +1866,10 @@ class Name(BaseModel):
             if include_data:
                 data["data"] = self.data
 
-            spacing = " " * ((depth + 2) * 4)
-            lines = [result] + [
+            spacing = " " * width
+            lines.extend(
                 f"{spacing}{key}: {value}\n" for key, value in data.items() if value
-            ]
+            )
             if only_tags is not None:
                 lines.extend(
                     getinput.display_tags(
@@ -1993,11 +1998,11 @@ class Name(BaseModel):
         try:
             self.get_description(full=True, include_taxon=True, skip_lint=True)
         except Exception as e:
-            yield f"{self.id}: cannot display due to {e}"
+            yield f"cannot display due to {e}"
             return
         yield from models.name.LINT.run(self, cfg)
         if not self.check_authors():
-            yield f"{self}: discrepancy in authors"
+            yield "discrepancy in authors"
 
     @classmethod
     def clear_lint_caches(cls) -> None:

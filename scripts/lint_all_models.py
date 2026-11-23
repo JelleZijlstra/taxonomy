@@ -97,7 +97,9 @@ def lint_models(
         nonlocal structured_autofixes
         structured_autofixes += 1
 
-    cfg = LintConfig(autofix=True, interactive=False, fix_callback=record_fix)
+    cfg = LintConfig(
+        autofix=True, interactive=False, fix_callback=record_fix, include_object=True
+    )
 
     for model in model_classes:
         query = model.select()

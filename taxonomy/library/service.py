@@ -23,6 +23,7 @@ from .references import (
     ConflictError,
     DownloadPolicy,
     FileRef,
+    IntegrityError,
     PDFReference,
     digest,
     verify,
@@ -179,8 +180,16 @@ class Library:
         )
         self.progress = progress
         self.catalog.progress = self.report
+        self._read_archive: S3Archive | None = None
         self._write_archive: Archive | None = None
         self._migration_operations: list[tuple[Path, dict[str, Any]]] | None = None
+
+    def reader(self) -> Archive:
+        if self.archive is not None:
+            return self.archive
+        if self._read_archive is None:
+            self._read_archive = make_archive()
+        return self._read_archive
 
     def writer(self) -> Archive:
         if self.archive is not None:
@@ -239,8 +248,7 @@ class Library:
         legacy: Path | None = None,
     ) -> Iterator[Path]:
         def download(target: Path) -> None:
-            archive = self.archive or make_archive()
-            archive.download(
+            self.reader().download(
                 reference, target, min_free_bytes=self.cache.min_free_bytes
             )
 
@@ -337,7 +345,18 @@ class Library:
                 if display.is_symlink():
                     display.unlink()
                 elif display.exists() and not display.samefile(path):
-                    raise FileExistsError(display)
+                    if not display.is_file():
+                        raise FileExistsError(display)
+                    try:
+                        verify(display, reference)
+                    except IntegrityError as exc:
+                        raise FileExistsError(display) from exc
+                    # A stale view can still point to an older copy of the file.
+                    # Create the replacement before touching the existing view.
+                    with tempfile.TemporaryDirectory(dir=display.parent) as directory:
+                        replacement = Path(directory) / "view"
+                        replacement.hardlink_to(path)
+                        replacement.replace(display)
                 if not display.exists():
                     display.hardlink_to(path)
                 path = display
@@ -606,7 +625,13 @@ class Library:
         write_json(target, old)
         return old
 
-    def archive_file(self, reference: FileRef, path: Path) -> FileRef:
+    def archive_file(
+        self,
+        reference: FileRef,
+        path: Path,
+        *,
+        batch_position: tuple[int, int] | None = None,
+    ) -> FileRef:
         """Explicit write operation; remote success is journaled before catalog commit."""
         if not self.catalog.writable:
             raise PermissionError("Archiving requires explicit catalog write access")
@@ -614,7 +639,10 @@ class Library:
         self.journal(reference, state="pending")
         archive = self.writer()
         reference = self.catalog.register(reference)
-        self.report(f"S3 upload: {path.name} ({reference.size_bytes / 1e6:.1f} MB)")
+        prefix = f"({batch_position[0]}/{batch_position[1]}) " if batch_position else ""
+        self.report(
+            f"{prefix}S3 upload: {path.name} ({reference.size_bytes / 1e6:.1f} MB)"
+        )
         if reference.version_id:
             archive.stat(reference)
             version = reference.version_id
@@ -622,7 +650,7 @@ class Library:
             version = archive.upload(reference, path)
         archived = self.record_archive(reference, version)
         backup = self.backup()
-        self.report(f"S3 verified; Dropbox backup: {path.name}")
+        self.report(f"{prefix}S3 verified; Dropbox backup: {path.name}")
         receipt = self.catalog.backup(archived)
         if receipt is None:
             receipt = backup.upload(archived, path)
@@ -630,7 +658,7 @@ class Library:
             backup.stat(receipt)
         # upload() checks provider-reported size and Dropbox content_hash.
         self.record_backup(archived, receipt)
-        self.report(f"Dropbox verified: {path.name}")
+        self.report(f"{prefix}Dropbox verified: {path.name}")
         return archived
 
     def record_archive(self, reference: FileRef, version: str) -> FileRef:
@@ -685,12 +713,21 @@ class Library:
                 break
             selected.append(reference)
             total += reference.size_bytes
+        file_count = len(selected)
+        noun = "file" if file_count == 1 else "files"
+        self.report(
+            f"Archiving {file_count} pending library {noun} to S3 and Dropbox..."
+        )
         completed = []
-        for reference in selected:
+        for index, reference in enumerate(selected, 1):
             with self.local_file(
                 reference, policy=DownloadPolicy.ALLOW, use=False
             ) as path:
-                completed.append(self.archive_file(reference, path))
+                completed.append(
+                    self.archive_file(
+                        reference, path, batch_position=(index, file_count)
+                    )
+                )
         return completed
 
     def record_staging_owner(
@@ -838,7 +875,7 @@ def configured_library(*, writable: bool = False) -> Iterator[Library]:
             options.library_region,
         ):
             raise ValueError("Configured archive differs from the catalog")
-        yield Library(
+        library = Library(
             catalog,
             Cache(
                 options.library_state_path,
@@ -847,5 +884,10 @@ def configured_library(*, writable: bool = False) -> Iterator[Library]:
                 read_fallback=shared_pdf_cache.get(),
             ),
         )
+        try:
+            yield library
+        finally:
+            if library._read_archive is not None:
+                library._read_archive.close()
     finally:
         catalog.close()

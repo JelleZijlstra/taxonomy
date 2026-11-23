@@ -212,8 +212,14 @@ def display_names(
                 nam.display(full=True)
             else:
                 desc = nam.get_description(include_taxon=True, full=False).rstrip()
-                status = f"Missing: {missing}" if missing else "No missing desired data"
-                print(f"{desc} ({status})")
+                if missing:
+                    print(desc)
+                    print(
+                        getinput.format_indented_list("missing", missing, width=8),
+                        end="",
+                    )
+                else:
+                    print(f"{desc} (No missing desired data)")
         print(f"{incomplete}/{len(new_names)} names have missing desired data")
 
 

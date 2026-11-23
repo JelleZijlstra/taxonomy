@@ -1,16 +1,23 @@
 """ItemFile creation, dependent Articles and Name updates without live writes."""
 
 import copy
+import fcntl
 import hashlib
+import json
+import sys
 from collections.abc import Mapping
+from contextlib import nullcontext
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 from scripts import apply_recommendations as cli
+from taxonomy import config
 from taxonomy.applicator import article, generic, item_file
 from taxonomy.db.constants import ArticleKind, ArticleType
 from taxonomy.db.models import Article, CitationGroup, ItemFile, Name, Person
@@ -18,6 +25,11 @@ from taxonomy.db.models.article import ArticleTag
 from taxonomy.db.models.article.lint import check_item_file_pdf
 from taxonomy.db.models.article.test_item_file import make_pdf
 from taxonomy.db.models.base import LintConfig
+from taxonomy.library import integration
+from taxonomy.library.cache import Cache
+from taxonomy.library.catalog import Catalog
+from taxonomy.library.references import FileRef, digest
+from taxonomy.library.service import Library
 
 
 def paper_row(cg: CitationGroup) -> dict[str, Any]:
@@ -105,8 +117,6 @@ def bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         item._virtual_source_path = path
 
     monkeypatch.setattr(ItemFile, "promote_file", promote)
-    from taxonomy.library.references import FileRef, digest
-
     monkeypatch.setattr(
         item_file,
         "primary",
@@ -258,6 +268,131 @@ def test_invalid_backing_bundle_is_read_only(
     assert bundle.source.exists()
     assert not list(bundle.options.item_file_path.iterdir())
     assert not bundle.articles and not bundle.items
+
+
+@pytest.mark.parametrize("online", [True, False])
+def test_apply_prepares_existing_item_files_before_any_executor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    online: bool,
+) -> None:
+    cg_id = 1
+    db = ItemFile.clirm.conn
+    db.execute("PRAGMA query_only = OFF")
+    with db:
+        db.execute(
+            "INSERT INTO citation_group (id, name, type, deleted, tags) VALUES (?, 'Journal', ?, 0, '[]')",
+            (cg_id, ArticleType.JOURNAL),
+        )
+        db.executemany(
+            "INSERT INTO item_file (id, filename, volume, citation_group_id, tags) VALUES (?, ?, '1', ?, '[]')",
+            [(1, "cold.pdf", cg_id), (2, "warm.pdf", cg_id)],
+        )
+    db.execute("PRAGMA query_only = ON")
+
+    contents = {}
+    refs = {}
+    for item_id in (1, 2):
+        source = tmp_path / f"source-{item_id}.pdf"
+        make_pdf(source, [f"Content {item_id}"] * 5)
+        refs[item_id] = FileRef(*digest(source), version_id=f"version-{item_id}")
+        contents[refs[item_id].sha256] = source.read_bytes()
+    cold, warm = refs[1], refs[2]
+    cache = Cache(
+        tmp_path / "library",
+        max_bytes=cold.size_bytes + warm.size_bytes,
+        min_free_bytes=0,
+    )
+
+    def fetch(reference: FileRef, target: Path, *, min_free_bytes: int) -> None:
+        target.write_bytes(contents[reference.sha256])
+
+    archive = Mock()
+    archive.download.side_effect = fetch
+    catalog = Mock(spec=Catalog)
+    catalog.backup.return_value = None
+    library = Library(catalog, cache, archive=archive)
+    if online:
+        filler = replace(
+            cold, sha256=hashlib.sha256(b"filler").hexdigest(), size_bytes=6
+        )
+        with cache.acquire(
+            warm, lambda target: target.write_bytes(contents[warm.sha256])
+        ):
+            pass
+        with cache.acquire(filler, lambda target: target.write_bytes(b"filler")):
+            pass
+    monkeypatch.setattr(config, "is_network_available", lambda: online)
+    for module in (article, integration):
+        monkeypatch.setattr(module, "configured_library", lambda: nullcontext(library))
+        monkeypatch.setattr(
+            module,
+            "primary",
+            lambda obj: refs.get(obj.id) if isinstance(obj, ItemFile) else None,
+        )
+
+    manifest = tmp_path / "recommendations.jsonl"
+    records = []
+    for n, item_id in enumerate((1, 1, 2)):
+        row = paper_row(CitationGroup(cg_id))
+        row["article"].update(name=f"Paper {n}", ref=f"paper-{n}")
+        row["article"]["backing"]["item_file"] = {
+            "id": item_id,
+            "filename": ItemFile(item_id).filename,
+        }
+        records.append(row)
+    manifest.write_text("".join(json.dumps(row) + "\n" for row in records))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(cli.__file__),
+            str(manifest),
+            "--apply",
+            "--no-edit-applied",
+            "--no-edit-manual",
+        ],
+    )
+    calls = []
+
+    def execute(
+        plans: cli.AnyRecommendationPlans, *, apply: bool
+    ) -> cli.ExecutionResult:
+        assert apply
+        assert isinstance(plans, cli.UnifiedRecommendationPlan)
+        assert len(plans.article.actions) == 3
+        for ref in refs.values():
+            with cache.review(ref) as path:
+                assert path == cache.path(ref)
+        with (
+            (cache.root / "cache.lock").open("rb") as lock,
+            pytest.raises(BlockingIOError),
+        ):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        calls.append(plans)
+        return cli.ExecutionResult(())
+
+    monkeypatch.setattr(cli, "execute_plans", execute)
+    if online:
+        cli.main()
+        assert len(calls) == 1
+        assert archive.download.call_count == 1
+        assert archive.download.call_args.args[0] == cold
+        assert not cache.path(filler).exists()
+    else:
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main()
+        assert exc_info.value.code == 2
+        error = capsys.readouterr().err
+        assert "line 1: cannot prepare ItemFile 1 (cold.pdf)" in error
+        assert "line 2: cannot prepare ItemFile 1 (cold.pdf)" in error
+        assert "line 3: cannot prepare ItemFile 2 (warm.pdf)" in error
+        assert not calls
+        archive.download.assert_not_called()
+    with (cache.root / "cache.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_backing_parser_rejects_overlapping_ranges(bundle: SimpleNamespace) -> None:

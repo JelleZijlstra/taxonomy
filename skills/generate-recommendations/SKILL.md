@@ -133,3 +133,8 @@ evidence. Do not invent identifiers, locations, coordinates, or source relations
 increase completeness. `manual_review` is a valid outcome; an unreviewed record is not
 evidence that a case is difficult. Continue through the authorized scope rather than
 stopping after one batch or one difficult source.
+
+## Avoiding common mistakes
+
+- Use `DefinitionDetail` only for modern phylogenetic definitions.
+- Do not add the `Interpreted*` tags unless explicitly asked to do so.
