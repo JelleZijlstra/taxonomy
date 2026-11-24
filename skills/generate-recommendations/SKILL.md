@@ -64,14 +64,19 @@ references; avoid duplicating them in model files.
    questions. Report retain-uncertainty dispositions separately from corrections that
    actually resolve the missing information.
 4. Put one-off, database-dependent generators in `recs/scripts/` and new JSONL manifests
-   in `recs/manifests/`. Both are intentionally untracked. Never rewrite an applied
-   manifest. For partial application, build a new retry-safe follow-up from current
-   database and filesystem state; retain the old manifest. If the user interrupted
-   manual review, account for every remaining review item in the follow-up: resolve it
-   with guarded changes, record that current data already settles it, document a
-   supported retain-uncertainty conclusion, or repeat a concrete unresolved review row.
-   Carry forward the exact Article names/IDs and pages. Do not assume that applying the
-   actionable rows also resolved their manual-review notes.
+   for the user in `recs/manifests/`. Both are intentionally untracked. Move temporary
+   and superseded manifests into `recs/manifests/archive/` when finished with them.
+   Before archiving a superseded manifest, verify that its outstanding work is covered
+   by the replacement and validate that replacement. Preserve archived files and report
+   the final active paths. The applicator archives a manifest after a complete `--apply`
+   run. Open manual-review notes may stay in the archived manifest. Never rewrite an
+   applied manifest. For partial application, build a new retry-safe follow-up from
+   current database and filesystem state. If the user interrupted manual review, account
+   for every remaining review item in the follow-up: resolve it with guarded changes,
+   record that current data already settles it, document a supported retain-uncertainty
+   conclusion, or repeat a concrete unresolved review row. Carry forward the exact
+   Article names/IDs and pages. Do not assume that applying the actionable rows also
+   resolved their manual-review notes.
 5. Give every row its schema version, action, confidence, reason, evidence, and IDs,
    labels, old values, or match guards sufficient to reject stale or ambiguous state.
    Reuse records only after checking relevant context, not just their labels. Preserve
@@ -104,7 +109,7 @@ references; avoid duplicating them in model files.
 For a campaign delivered in batches, provide a unified final manifest of outstanding
 recommendations and validate the combined proposal, including cross-batch dependencies
 and duplicate actions. Refresh it against live state if earlier batches were applied;
-preserve those applied manifests unchanged and identify them in the coverage ledger.
+archive the superseded batches and give their archive paths in the coverage ledger.
 
 ## Evidence rules
 

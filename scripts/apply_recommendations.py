@@ -45,10 +45,13 @@ normal library cache when network access is available.
 Use ``--skip-invalid`` to omit whole manifest rows whose validation errors identify
 their line numbers, then rebuild and validate the remaining rows together before any
 write. Validation failures that cannot be attributed to specific lines still abort.
+A complete --apply run moves a manifest from recs/manifests/ into its archive/
+subdirectory after cleanup and manual editing. Use --keep-manifest to retain it.
 """
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -58,6 +61,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
+from itertools import count
 from pathlib import Path
 from typing import Any, Literal, Self, cast
 
@@ -85,6 +89,7 @@ from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name.page import Page, parse_page_text
 
 MAX_POST_APPLY_LINT_PASSES = 10
+MANIFEST_DIRECTORY = Path(__file__).resolve().parents[1] / "recs" / "manifests"
 
 
 class RecommendationError(Exception):
@@ -2414,6 +2419,48 @@ def execute_plans(plans: AnyRecommendationPlans, *, apply: bool) -> ExecutionRes
     )
 
 
+def _manifest_archive_target(path: Path) -> Path | None:
+    root = MANIFEST_DIRECTORY.resolve()
+    source = path.parent.resolve() / path.name
+    archive = root / "archive"
+    if not source.is_relative_to(root) or source.is_relative_to(archive):
+        return None
+    if source.is_symlink():
+        return None
+    return archive / source.relative_to(root)
+
+
+def _archive_manifest(
+    source: Path, target: Path, original_stat: os.stat_result
+) -> None:
+    try:
+        current_stat = source.lstat()
+        if not os.path.samestat(original_stat, current_stat) or (
+            original_stat.st_mtime_ns,
+            original_stat.st_size,
+        ) != (current_stat.st_mtime_ns, current_stat.st_size):
+            raise OSError("the source changed during application")
+        if target.parent.resolve() != target.parent:
+            raise OSError("the archive path traverses a symbolic link")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        for version in count(1):
+            destination = (
+                target if version == 1 else target.with_stem(f"{target.stem}.{version}")
+            )
+            try:
+                destination.hardlink_to(source)
+            except FileExistsError:
+                # An earlier run may have linked the file before failing to unlink it.
+                if destination.is_symlink() or not destination.samefile(source):
+                    continue
+            source.unlink()
+            break
+    except OSError as exc:
+        print(getinput.yellow(f"Warning: could not archive {source}: {exc}"))
+    else:
+        print(f"Archived manifest: {destination}")
+
+
 def _run(
     args: argparse.Namespace, parser: argparse.ArgumentParser, backing_leases: ExitStack
 ) -> None:
@@ -2424,6 +2471,12 @@ def _run(
     run_virtual_lint_requested = args.virtual_lint or args.virtual_lint_issues_only
     execution_result: ExecutionResult | None = None
     individual_review_aborted = False
+    archive_target = (
+        _manifest_archive_target(args.recommendations)
+        if args.apply and not args.keep_manifest
+        else None
+    )
+    archive_blocked = False
 
     def begin_output() -> None:
         nonlocal printed_output
@@ -2432,8 +2485,9 @@ def _run(
         printed_output = True
 
     try:
+        original_stat = args.recommendations.stat() if archive_target else None
         recommendations = read_recommendations(args.recommendations)
-    except RecommendationError as exc:
+    except (OSError, RecommendationError) as exc:
         parser.error(str(exc))
 
     if args.review:
@@ -2483,6 +2537,7 @@ def _run(
                 )
                 recommendations, plans, skipped = build(recommendations)
                 if skipped:
+                    archive_blocked = True
                     begin_output()
                     print_skipped_invalid(
                         skipped, remaining_count=recommendations.count
@@ -2646,6 +2701,7 @@ def _run(
                 if item.line_number not in cleanup_result.reviewed_manual_lines
             )
         if cleanup_result.failures:
+            archive_blocked = True
             print(
                 getinput.yellow(
                     "Warning: post-apply cleanup was incomplete; recommendations were already applied. Continuing."
@@ -2658,6 +2714,10 @@ def _run(
     if manual_items is not None:
         begin_output()
         _edit_manual_review_objects(manual_items)
+
+    if archive_target is not None and not archive_blocked:
+        assert original_stat is not None
+        _archive_manifest(args.recommendations, archive_target, original_stat)
 
 
 def main() -> None:
@@ -2674,8 +2734,14 @@ def main() -> None:
         "--apply",
         action="store_true",
         help=(
-            "write all validated recommendations, then edit affected and manual-review objects by default"
+            "write all validated recommendations, edit affected and manual-review "
+            "objects by default, then archive a completed manifest from recs/manifests"
         ),
+    )
+    parser.add_argument(
+        "--keep-manifest",
+        action="store_true",
+        help="with --apply, leave the completed manifest at its original path",
     )
     parser.add_argument(
         "--review",

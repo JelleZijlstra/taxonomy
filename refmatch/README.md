@@ -34,8 +34,10 @@ Outputs:
 - `refmatch/output/msw3-refs-parsed.csv`
 - `refmatch/output/msw3-refs-taxonomy-matches.csv`
 
-`msw3_refs.py` reads the local MSW3 Word document from its default path and uses macOS
-`textutil` to extract text. `msw3_match_refs.py` reads the parsed CSV from
+`msw3_refs.py` uses macOS `textutil` to extract text from the cached Article
+`Mammalia-MSW3 references.doc`. If the document is absent from the cache, open its
+`.taxonomy` launcher or prefetch it first. You can also pass the path to a local Word
+document as the first argument. `msw3_match_refs.py` reads the parsed CSV from
 `refmatch/output/` and writes the matched CSV there too.
 
 ## HMW Chiroptera

@@ -119,6 +119,15 @@ reviews every row interactively, applies the accepted subset, and then opens all
 manual-review objects. Only `--apply` and `--review-each` are incompatible because they
 respectively mean applying every row and selecting individual rows.
 
+A complete `--apply` run moves the manifest into `recs/manifests/archive/` after any
+requested cleanup and manual editing, preserving its relative path under
+`recs/manifests/`. The applicator prints the new path and uses a numbered filename if
+needed to preserve an existing archive entry. The manifest stays in the active queue
+after a failed or interrupted run or if any invalid rows were skipped.
+`--no-edit-manual` leaves open decisions in the archived file after successful
+application. Use `--keep-manifest` to leave a completed file in the active queue.
+Dry-run-only, review, simulation, and edit-only commands leave the manifest in place.
+
 To work through unresolved rows interactively after validating the complete manifest,
 print each full manual-review note and open its database object editor:
 

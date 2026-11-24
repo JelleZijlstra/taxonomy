@@ -56,8 +56,9 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
 - `hsweb/`: Minimal web UI (run with `python -m hsweb`).
 - `data_import/`: Durable import infrastructure and maintained importers.
 - `recs/`: Local Codex-generated recommendation artifacts. One-off extractors and
-  generators go in `recs/scripts/`; JSONL manifests go in `recs/manifests/`. Both
-  subdirectories are intentionally untracked.
+  generators go in `recs/scripts/`; active JSONL manifests go in `recs/manifests/`. Keep
+  completed, superseded, and finished temporary manifests in `recs/manifests/archive/`.
+  These directories are intentionally untracked.
 - `scripts/`: Durable reports, maintenance tools, and recommendation applicators
   (`python scripts/<name>.py`).
 - `docs/`: User/developer docs.

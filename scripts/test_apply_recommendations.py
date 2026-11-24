@@ -1646,7 +1646,10 @@ def test_skip_invalid_cli_applies_only_revalidated_rows(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "recommendations.jsonl"
-    _write(path, [_generic_manual_row(), _generic_manual_row()])
+    second = _location_row()
+    cast(dict[str, object], second["location"])["location_id"] = 2
+    _write(path, [_location_row(), second])
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
     fake_plans = object()
     build_calls: list[list[int]] = []
     applied: list[object] = []
@@ -1687,8 +1690,9 @@ def test_skip_invalid_cli_applies_only_revalidated_rows(
 
     assert build_calls == [[1, 2], [1]]
     assert applied == [fake_plans]
+    assert path.exists()
     output = capsys.readouterr().out
-    assert "SKIP_INVALID line=2 family=generic action=manual_review" in output
+    assert "SKIP_INVALID line=2 family=location action=edit_location" in output
     assert "1 recommendation(s) remain eligible" in output
 
 
@@ -1950,6 +1954,8 @@ def test_apply_runs_cleanup_and_manual_edit_by_default(
 ) -> None:
     path = tmp_path / "recommendations.jsonl"
     _write(path, [_generic_manual_row()])
+    original = path.read_bytes()
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
     fake_plans = (object(), object(), object(), object())
     result = apply_recommendations.ExecutionResult(())
     events: list[str] = []
@@ -1972,10 +1978,13 @@ def test_apply_runs_cleanup_and_manual_edit_by_default(
         lambda execution_result, *, edit_each, manual_items: events.append(f"cleanup:{edit_each}")  # type: ignore[func-returns-value]
         or apply_recommendations.CleanupResult((), (), (), 0, limit_reached=False),
     )
+
+    def edit_manual(items: object) -> None:
+        assert path.exists()
+        events.append("manual")
+
     monkeypatch.setattr(
-        apply_recommendations,
-        "_edit_manual_review_objects",
-        lambda items: events.append("manual"),
+        apply_recommendations, "_edit_manual_review_objects", edit_manual
     )
     monkeypatch.setattr(
         sys, "argv", ["apply_recommendations.py", str(path), "--apply", *extra_args]
@@ -1984,6 +1993,8 @@ def test_apply_runs_cleanup_and_manual_edit_by_default(
     apply_recommendations.main()
 
     assert events == ["apply", f"cleanup:{expected_edit_each}", "manual"]
+    assert not path.exists()
+    assert (tmp_path / "archive" / path.name).read_bytes() == original
 
 
 def test_incomplete_cleanup_warns_and_continues_to_manual_edit(
@@ -1991,6 +2002,7 @@ def test_incomplete_cleanup_warns_and_continues_to_manual_edit(
 ) -> None:
     path = tmp_path / "recommendations.jsonl"
     _write(path, [_generic_manual_row()])
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
     fake_plans = (object(), object(), object(), object())
     result = apply_recommendations.ExecutionResult(())
     events: list[str] = []
@@ -2026,6 +2038,7 @@ def test_incomplete_cleanup_warns_and_continues_to_manual_edit(
 
     captured = capsys.readouterr()
     assert events == ["apply", "cleanup:False", "manual"]
+    assert path.exists()
     assert "Warning: post-apply cleanup was incomplete" in captured.out
     assert "Continuing." in captured.out
     assert "usage:" not in captured.out
@@ -2037,6 +2050,8 @@ def test_apply_cleanup_and_manual_edit_can_be_disabled(
 ) -> None:
     path = tmp_path / "recommendations.jsonl"
     _write(path, [_generic_manual_row()])
+    original = path.read_bytes()
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
     fake_plans = (object(), object(), object(), object())
     result = apply_recommendations.ExecutionResult(())
     events: list[str] = []
@@ -2073,6 +2088,72 @@ def test_apply_cleanup_and_manual_edit_can_be_disabled(
     apply_recommendations.main()
 
     assert events == ["apply"]
+    assert not path.exists()
+    assert (tmp_path / "archive" / path.name).read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--dry-run"],
+        ["--apply", "--keep-manifest", "--no-edit-manual", "--no-edit-applied"],
+    ],
+)
+def test_cli_keeps_manifest_when_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    path = tmp_path / "recommendations.jsonl"
+    _write(path, [_location_row()])
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
+    monkeypatch.setattr(apply_recommendations, "build_plans", lambda _: ())
+    monkeypatch.setattr(
+        apply_recommendations,
+        "execute_plans",
+        lambda *_args, **_kwargs: apply_recommendations.ExecutionResult(()),
+    )
+    monkeypatch.setattr(sys, "argv", ["apply_recommendations.py", str(path), *args])
+
+    apply_recommendations.main()
+
+    assert path.exists()
+    assert not (tmp_path / "archive").exists()
+
+
+def test_archive_preserves_nested_path_and_existing_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "batch" / "recommendations.jsonl"
+    source.parent.mkdir()
+    _write(source, [_location_row()])
+    original = source.read_bytes()
+    previous = tmp_path / "archive" / source.relative_to(tmp_path)
+    previous.parent.mkdir(parents=True)
+    previous.write_text("Previously archived manifest")
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
+    monkeypatch.setattr(apply_recommendations, "build_plans", lambda _: ())
+    monkeypatch.setattr(
+        apply_recommendations,
+        "execute_plans",
+        lambda *_args, **_kwargs: apply_recommendations.ExecutionResult(()),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "apply_recommendations.py",
+            str(source),
+            "--apply",
+            "--no-edit-manual",
+            "--no-edit-applied",
+        ],
+    )
+
+    apply_recommendations.main()
+
+    assert not source.exists()
+    assert previous.read_text() == "Previously archived manifest"
+    assert previous.with_stem("recommendations.2").read_bytes() == original
+    assert apply_recommendations._manifest_archive_target(previous) is None
 
 
 def test_cleanup_page_order_preserves_other_objects_and_same_page_order() -> None:

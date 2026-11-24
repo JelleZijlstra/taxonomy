@@ -17,10 +17,7 @@ hmw_refs = importlib.import_module("refmatch.chiroptera_hmw_refs")
 refparse = importlib.import_module("taxonomy.refmatch.parse")
 
 SECTION = "MSW3 publications"
-DEFAULT_DOC = Path(
-    "/Users/jelle/Dropbox/c/Mammalia/Inter-group/High taxonomy/MSW3/"
-    "Mammalia-MSW3 references.doc"
-)
+DEFAULT_ARTICLE = "Mammalia-MSW3 references.doc"
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 DEFAULT_OUTPUT = OUTPUT_DIR / "msw3-refs.csv"
 DEFAULT_PARSED_OUTPUT = OUTPUT_DIR / "msw3-refs-parsed.csv"
@@ -447,8 +444,7 @@ def parse_args() -> argparse.Namespace:
         "doc",
         nargs="?",
         type=Path,
-        default=DEFAULT_DOC,
-        help=f"Word .doc to extract from (default: {DEFAULT_DOC})",
+        help=f"Local Word .doc to extract from (default: cached {DEFAULT_ARTICLE})",
     )
     parser.add_argument(
         "-o",
@@ -468,7 +464,16 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    references = extract_references(run_textutil(args.doc))
+    if args.doc is None:
+        from taxonomy.db.models import Article
+        from taxonomy.library.integration import local_path
+
+        article = Article.get(name=DEFAULT_ARTICLE).resolve_redirect()
+        with local_path(article) as doc:
+            source_text = run_textutil(doc)
+    else:
+        source_text = run_textutil(args.doc)
+    references = extract_references(source_text)
     write_csv(references, args.output)
     write_parsed_csv(references, args.parsed_output)
     print(f"Wrote {len(references)} references to {args.output}")

@@ -188,9 +188,9 @@ PY
 
 An ItemFile-backed Article has no destination folder or separate library file. For each
 ordinary staged Article file, select an existing folder relative to
-`config.get_options().library_path`. Follow nearby Articles rather than inventing a
-parallel hierarchy. Taxonomic placement is normally primary; use geography where that is
-how comparable regional works are organized. For broad works, identify the narrowest
+`config.get_options().launcher_path`. Follow nearby Articles and their `.taxonomy`
+launchers. Taxonomic placement is normally primary; use geography where that is how
+comparable regional works are organized. For broad works, identify the narrowest
 existing folder that accurately represents the main coverage without hiding important
 scope.
 
@@ -463,9 +463,9 @@ plus a separate file move: the dedicated action guards the file size and SHA-256
   issue, and filename. A matching title or volume number alone does not establish the
   same source, particularly across series. Reuse an appropriate existing ItemFile; do
   not overwrite a different file or create a duplicate under another name.
-- Stage the whole PDF under `config.get_options().new_path`. The destination is
-  `config.get_options().item_file_path`, which must already exist. Choose a plain PDF
-  filename with no directory components; Article filename grammar does not apply.
+- Stage the whole PDF under `config.get_options().new_path`. The managed library stores
+  ItemFiles by checksum. Choose a plain PDF filename with no directory components.
+  ItemFiles use their own filename convention.
 - Snapshot an existing CitationGroup's ID and exact name, or use the same inline
   `{name, type, region, tags}` definition supported by `create_article`. When a source
   volume and its extracts share a new journal, repeat its complete definition on each
@@ -558,11 +558,10 @@ exact remaining intake duplicate; conflicting destination bytes stop validation.
 
 ## Application semantics
 
-On explicit human application, `create_item_file` installs a checksum-verified copy in
-`item_file_path`, creates the ItemFile, and only then removes the intake source. It
-retains the complete PDF when Articles are later extracted with `ItemFile.burst()`.
-Interrupted exact partial states can be retried; conflicting metadata or bytes are
-rejected.
+On explicit human application, `create_item_file` creates the ItemFile and registers the
+checksum-verified PDF with the managed library. The input remains in intake until
+verified library cleanup. The complete PDF remains available when Articles are later
+extracted with `ItemFile.burst()`. Exact partial states can be retried.
 
 An ItemFile-backed Article is created as an extensionless `reference` Article. The
 applicator validates its ranges against the staged or installed volume, installs the
