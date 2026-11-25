@@ -74,13 +74,16 @@ publisher, institutional repository, Biodiversity Heritage Library, or another s
 primary host. Record both the landing-page URL and the actual acquisition URL in
 evidence.
 
-Download into `config.get_options().new_path` or leave a file already present directly
-under `config.get_options().downloads_path`; never download directly into the catalog
-library. Use a temporary descriptive intake name; it does not have to equal the final
-Article name. If the file is already present, inspect that exact file rather than
-substituting a similarly titled source. Do not copy a Downloads file into `new_path`:
-set `file.source_root` to `"downloads"` so successful application can remove the one
-intake copy that `check_new()` sees.
+Download all files, including supplements, to `~/Desktop/PDFs/rec-staging/` by default.
+This is the `rec-staging/` subdirectory of the configured `new_path`, outside the
+top-level scan by `check_new()`. Create it if needed. In manifest rows for these files,
+use `file.source_root: "new_path"` and a relative `file.source_path` such as
+`"rec-staging/downloaded-source.pdf"` or `"rec-staging/supplement.xlsx"`. Use a
+temporary descriptive intake name and keep downloads out of the catalog library.
+
+If the file is already present, inspect that exact file. For a file already under
+`config.get_options().downloads_path`, use `file.source_root: "downloads"` and its path
+relative to that root so successful application can remove the original intake copy.
 
 For PDFs, open or render the first page and inspect extracted text. For ItemFile-backed
 Articles, inspect the first and last selected pages and any auxiliary plates; record
@@ -263,7 +266,9 @@ against live records and planned changes.
   requested. For competing original citations, record focused CEs for the inspected
   early usages under the
   [campaign's publication-comparison rule](../itemfile-campaign/SKILL.md#4-extract-source-backed-data).
-  Report any partial classification coverage separately from Article extraction.
+  For partial CE work, follow the
+  [Article coverage tagging rule](../ingest-classification/SKILL.md#mark-partial-article-coverage)
+  and report classification coverage separately from Article extraction.
 
 Defer an individual field only for a specific evidentiary obstacle, such as an
 unreadable passage, ambiguous identity, or competing original citation. Follow concrete
@@ -343,7 +348,7 @@ Existing CitationGroup example:
   },
   "file": {
     "source_root": "new_path",
-    "source_path": "downloaded-source.pdf",
+    "source_path": "rec-staging/downloaded-source.pdf",
     "destination_folder": "Mollusca/Gastropoda",
     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "size": 123456
@@ -358,20 +363,21 @@ guards and removes a still-present source from either root. Dry run and review n
 remove it.
 
 Before handoff, inventory every file downloaded, generated, or copied during the
-campaign in both configured intake roots. Each campaign file must be accounted for
-exactly once by one of these outcomes:
+campaign, including under `rec-staging/` and in any other intake location used. Each
+campaign file must be accounted for exactly once by one of these outcomes:
 
 - a `create_article` file object;
 - a `create_item_file` file object;
 - a checksum-guarded `move_to_not_cataloged` row; or
 - an explicitly reported unresolved file that the user has asked to retain in intake.
 
-Do not leave unreferenced whole-volume sources, alternate downloads, failed extracts, or
-rejected reprints for a later `check_new()` run. When useful content has already been
-retained elsewhere, use `move_to_not_cataloged`; when a whole volume is itself worth
-retaining, use `create_item_file`. After application, re-inventory both roots and verify
-that no campaign-created file remains. If application is partial, generate a new
-retry-safe cleanup manifest from the live database and filesystem state.
+Account for whole-volume sources, alternate downloads, failed extracts, and rejected
+reprints during the campaign. When useful content has already been retained elsewhere,
+use `move_to_not_cataloged`. When a whole volume is itself worth retaining, use
+`create_item_file`. After application, re-inventory the staging and other intake
+locations used by the campaign and verify each file's disposition. If application is
+partial, generate a new retry-safe cleanup manifest from the live database and
+filesystem state.
 
 Inline CitationGroup creation replaces `article.citation_group` with:
 
@@ -388,7 +394,7 @@ Edited-volume pair example (each object is one JSONL line):
 
 ```json
 {"schema_version":1,"action":"create_article","confidence":"high","reason":"The title page identifies the edited volume.","evidence":[{"kind":"title_page","text":"Editors, title, city, publisher, year, and extent verified."}],"article":{"name":"Pacific islands-biodiversity (Editor et al. 2017) (3)","type":"BOOK","fields":{"year":"2017","title":"Biodiversity. Volume III","publisher":"Example Press","pages":"658"},"authors":[{"family_name":"Editor","given_names":"Ada"}],"citation_group":{"id":123,"name":"Riga"}}}
-{"schema_version":1,"action":"create_article","confidence":"high","reason":"The PDF is a chapter of the preceding volume.","evidence":[{"kind":"pdf_first_page","text":"Chapter title, authors, and page 525 verified."}],"article":{"name":"Endodontidae 3nov.pdf","type":"CHAPTER","fields":{"year":"2017","title":"Chapter title","start_page":"525","end_page":"580"},"authors":[{"family_name":"Author","given_names":"A."}],"parent":{"name":"Pacific islands-biodiversity (Editor et al. 2017) (3)"}},"file":{"source_path":"chapter.pdf","destination_folder":"Mollusca/Gastropoda","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":123456}}
+{"schema_version":1,"action":"create_article","confidence":"high","reason":"The PDF is a chapter of the preceding volume.","evidence":[{"kind":"pdf_first_page","text":"Chapter title, authors, and page 525 verified."}],"article":{"name":"Endodontidae 3nov.pdf","type":"CHAPTER","fields":{"year":"2017","title":"Chapter title","start_page":"525","end_page":"580"},"authors":[{"family_name":"Author","given_names":"A."}],"parent":{"name":"Pacific islands-biodiversity (Editor et al. 2017) (3)"}},"file":{"source_path":"rec-staging/chapter.pdf","destination_folder":"Mollusca/Gastropoda","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":123456}}
 ```
 
 Optional Article keys are:
@@ -463,9 +469,9 @@ plus a separate file move: the dedicated action guards the file size and SHA-256
   issue, and filename. A matching title or volume number alone does not establish the
   same source, particularly across series. Reuse an appropriate existing ItemFile; do
   not overwrite a different file or create a duplicate under another name.
-- Stage the whole PDF under `config.get_options().new_path`. The managed library stores
-  ItemFiles by checksum. Choose a plain PDF filename with no directory components.
-  ItemFiles use their own filename convention.
+- Stage the whole PDF using the shared `rec-staging/` default. The managed library
+  stores ItemFiles by checksum. Choose a plain ItemFile catalog filename with no
+  directory components, following the ItemFile filename convention.
 - Snapshot an existing CitationGroup's ID and exact name, or use the same inline
   `{name, type, region, tags}` definition supported by `create_article`. When a source
   volume and its extracts share a new journal, repeat its complete definition on each
@@ -512,7 +518,7 @@ Write a new JSONL row with this shape (replace example values with verified data
   },
   "file": {
     "source_root": "new_path",
-    "source_path": "downloaded-whole-volume.pdf",
+    "source_path": "rec-staging/downloaded-whole-volume.pdf",
     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "size": 123456
   }

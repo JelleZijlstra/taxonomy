@@ -17,10 +17,12 @@ The action owns a checksum- and size-guarded file move, so do not combine generi
 same inline `{name, type, region, tags}` definition used by `create_article`, optional
 scalar `fields`, and serialized `tags`. Article and ItemFile rows may share identical
 inline definitions; planning rejects conflicts and application creates each new group
-once. Its `file` object contains a normalized `source_path` relative to `new_path`,
-`sha256`, and `size`. Planning validates both source and destination and is restart-safe
-if the file installation or database creation completed first. The user must authorize
-`--apply`; generators and skills must not apply the row themselves.
+once. Its `file` object contains a normalized `source_path` relative to `source_root`
+(`new_path` by default), `sha256`, and `size`. For a PDF in the default staging
+directory, use a path such as `rec-staging/volume.pdf`. Planning validates both source
+and destination and is restart-safe if the file installation or database creation
+completed first. The user must authorize `--apply`; generators and skills must not apply
+the row themselves.
 
 Use the ItemFile `ref` in an Article's `backing.item_file` typed reference. The combined
 planner resolves this dependency before Articles, and passes actual ItemFile identities

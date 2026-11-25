@@ -93,8 +93,11 @@ file-action schemas and intake audit.
 
 `replace_article_file` (schema version 1) replaces the bytes of an existing electronic
 PDF Article without creating a duplicate Article or changing its bibliographic fields.
-Stage and visually verify the complete replacement in `new_path` or `downloads`; include
-the original file's SHA-256 and byte size as stale-state guards:
+Stage a newly downloaded replacement in `~/Desktop/PDFs/rec-staging/` by default,
+following the
+[add-article intake guidance](../../../add-article/SKILL.md#2-establish-source-identity).
+Visually verify the complete replacement and include the original file's SHA-256 and
+byte size as stale-state guards:
 
 ```json
 {
@@ -112,7 +115,7 @@ the original file's SHA-256 and byte size as stale-state guards:
   "old_file": { "sha256": "<old sha256>", "size": 12345 },
   "file": {
     "source_root": "new_path",
-    "source_path": "Example-complete.pdf",
+    "source_path": "rec-staging/Example-complete.pdf",
     "sha256": "<replacement sha256>",
     "size": 23456
   }

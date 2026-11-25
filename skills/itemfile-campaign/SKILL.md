@@ -120,12 +120,14 @@ matching year is insufficient. Record the landing/acquisition URLs and BHL item/
 where available. Prioritize volumes containing several useful original descriptions.
 
 Check existing ItemFiles and Articles read-only before downloading or proposing records.
-Reuse verified existing backing files and catalog records. Download each needed whole
-volume once into the intake location prescribed by `add-article`; preserve wrappers,
-blanks, indexes, plates, and other pages. Follow its file identity, checksum, duplicate,
-and intake-closure rules. Do not split out separate Article PDFs. If the source is
-incomplete or inaccessible, record the specific gap and continue with other candidates;
-do not substitute a different work or claim the requested count was reached.
+Reuse verified existing backing files and catalog records. Stage all downloaded files in
+`~/Desktop/PDFs/rec-staging/` by default, following the
+[add-article intake guidance](../add-article/SKILL.md#2-establish-source-identity).
+Download each needed whole volume once and preserve wrappers, blanks, indexes, plates,
+and other pages. Follow the skill's file identity, checksum, duplicate, and
+intake-closure rules. Do not split out separate Article PDFs. If the source is
+incomplete or inaccessible, record the specific gap and continue with other candidates.
+Do not substitute a different work or claim the requested count was reached.
 
 ## 3. Survey each volume and catalog Articles within the selected mode
 
@@ -202,10 +204,12 @@ each CE set; include only necessary source-supported parents. Reuse existing CEs
 present. Preserve each source's spelling and availability, and distinguish an
 unavailable act from the later available Name. This focused CE work is required even
 when full classification ingestion is not requested: retaining the competing usages lets
-lint reconsider priority after publication dates are corrected. Choose the original
-citation and spelling from the earliest available act supported by the evidence; an
-earlier nomen nudum does not establish priority. Leave unresolved publication order
-explicit rather than suppressing a valid date-comparison lint.
+lint reconsider priority after publication dates are corrected. Follow the
+[Article coverage tagging rule](../ingest-classification/SKILL.md#mark-partial-article-coverage)
+for affected Articles. Choose the original citation and spelling from the earliest
+available act supported by the evidence. An earlier nomen nudum does not establish
+priority. Keep unresolved publication order explicit and retain the date-comparison
+lint.
 
 For genuine uncertainty, supply the supported fields and defer only the unresolved part.
 Use manual-review rows for a concrete unresolved decision or source comparison. When

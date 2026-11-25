@@ -142,6 +142,27 @@ explicitly when the CE mapping supports one; do not make the applicator infer a 
 from source layout. Use ObservationKind only with an observation basis and
 SpecimenDetail only with voucher evidence.
 
+## Mark partial Article coverage
+
+When a CE ingestion leaves an Article's main classification incomplete, include
+`ArticleTag.PartialClassification` in the same manifest. Assess the combined coverage of
+existing and proposed CEs across the Article, including when the request covers only a
+clade, page range, or set of original names. Lint treats an Article with any CEs as
+fully covered unless the Article has this tag.
+
+- For an existing Article, use a guarded schema-version 2 `update_object` with an `add`
+  change on `tags` and the serialized tag as its `value`. Use the exact Article ID and
+  label. Reuse an existing `PartialClassification` tag if present.
+- For a new Article, include the serialized tag in `create_article`'s `article.tags`
+  alongside any other reviewed tags. For either action, generate the payload with
+  `ArticleTag.PartialClassification(comment="…").serialize()`, briefly describing the
+  scope covered.
+- If the combined CEs now cover the full main classification, remove any existing
+  `PartialClassification` tag with a guarded update using its exact stored value.
+
+Keep the `check_coverage` row for reporting the selected scope. It does not set the
+Article tag.
+
 ## Native row model
 
 - Use `create_object` with an explicit persisted-field `match` for each new CE,
@@ -215,10 +236,11 @@ their returned provenance and never turn a fuzzy lookup into an unsupported mapp
 Verify every name, Rank, page, source parent, locality, basis, tag, and quote against
 the rendered PDF, not OCR alone, including specimen numbers, sex symbols, and dates. In
 particular, search every emitted `*Detail`, CE type locality, and `TypeSpecimenData`
-back to the source page before handoff. Review ambiguous and unrecognized reconciliation
-candidates explicitly. Autofixable lint findings may remain for the optional post-apply
-cleanup; unresolved non-autofixable findings need correction or review. Account for
-every remaining finding as expected automatic cleanup, a demonstrated virtual-state
+back to the source page before handoff. Verify the projected Article tag against the
+combined CE coverage. Review ambiguous and unrecognized reconciliation candidates
+explicitly. Autofixable lint findings may remain for the optional post-apply cleanup;
+unresolved non-autofixable findings need correction or review. Account for every
+remaining finding as expected automatic cleanup, a demonstrated virtual-state
 limitation, a justified exemption, or an explicit unresolved decision with evidence and
 a next step. Verify the projected final objects before calling a finding a simulation
 artifact. A successful dry run does not by itself establish clean lint; report
