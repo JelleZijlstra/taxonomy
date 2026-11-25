@@ -1935,7 +1935,7 @@ def fix_justified_emendations() -> None:
 
 
 @command
-def fix_folders() -> None:
+def fix_folders(prefix: str | None = None) -> None:
     """Review root launchers and unresolved Article folder lint findings."""
     queue = getinput.get_with_completion(
         ("root", "lint", "both"),
@@ -1951,8 +1951,15 @@ def fix_folders() -> None:
     folder_validator.clear_caches()
     validator = folder_validator.get_validator()
     candidates = []
-    articles = Article.select_valid().order_by(Article.name)
-    for art in getinput.print_every_n(articles, label="Articles", n=10_000):
+    if queue == "root":
+        articles = Article.select_valid().filter(Article.path == None)
+    else:
+        articles = Article.select_valid()
+    if prefix is not None:
+        articles = articles.filter(Article.path.startswith(prefix))
+    for art in getinput.print_every_n(
+        articles.order_by(Article.name), label="Articles", n=10_000
+    ):
         if art.path == "NOFILE":
             continue
         path = tuple(art.path_list()) if art.path else ()

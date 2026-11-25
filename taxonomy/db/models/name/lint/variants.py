@@ -4,10 +4,12 @@ from datetime import date
 
 import Levenshtein
 
-from taxonomy.db.constants import Group, NomenclatureStatus, Rank, Status
+from taxonomy.db.constants import CommentKind, Group, NomenclatureStatus, Rank, Status
+from taxonomy.db.models import detail as detail_lint
 from taxonomy.db.models.article import Article
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.classification_entry.ce import (
+    DETAIL_METADATA_FIELDS,
     ClassificationEntry,
     ClassificationEntryTag,
 )
@@ -22,8 +24,16 @@ from taxonomy.db.models.lint import (
     remove_tag_fix,
 )
 from taxonomy.db.models.lint_types import LintIssue, LintResult
+from taxonomy.db.models.name.name import (
+    DETAIL_TAG_TO_CE_TAG,
+    SOURCE_ABSENCE_TAG_TO_CE_TAG,
+    SOURCE_TAGS,
+    Name,
+    NameComment,
+    NameTag,
+    TypeTag,
+)
 from taxonomy.db.models.name.name import ExperimentalLintCondition as Exp
-from taxonomy.db.models.name.name import Name, NameComment, NameTag, TypeTag
 from taxonomy.db.models.taxon import Taxon
 
 from .base import LINT
@@ -256,16 +266,21 @@ def _infer_name_variants_of_status(
                     yield from maybe_take_over_name(existing_name, ce, cfg)
             case _:
                 # multiple; remove the newest
-                existing.sort(key=name_combination_name_sort_key)
-                for duplicate in existing[1:]:
-                    can_replace = can_replace_name(duplicate)
+                existing.sort(
+                    key=lambda name: (
+                        name_combination_name_sort_key(name),
+                        _name_record_order(name),
+                    )
+                )
+                for index, duplicate in enumerate(existing[1:], start=1):
+                    target, blocked = _find_redirect_target(duplicate, existing[:index])
                     message = (
                         f"removing duplicate {nomenclature_status.name} {duplicate}"
                     )
-                    if can_replace is None:
-                        yield _redirect_name_issue(message, duplicate, existing[0])
+                    if blocked is None:
+                        yield _redirect_name_issue(message, duplicate, target)
                     elif should_report_unreplaceable_name(duplicate, cfg):
-                        yield f"{message} (cannot replace because of: {can_replace})"
+                        yield f"{message} (cannot replace because of: {blocked})"
 
 
 @LINT.add("duplicate_variants")
@@ -297,28 +312,40 @@ def check_duplicate_variants(nam: Name, cfg: LintConfig) -> Iterable[LintResult]
             dupe if dupe.is_virtual else Name.resolve_reference(dupe.id)
             for dupe in dupes
         ]
+    name_date = nam.get_date_object()
+    name_order = _name_record_order(nam)
     earlier = sorted(
         [
             dupe
             for dupe in dupes
             if dupe != nam
             and not dupe.is_invalid()
-            and dupe.get_date_object() < nam.get_date_object()
+            and (
+                dupe.get_date_object() < name_date
+                or (
+                    dupe.get_date_object() == name_date
+                    and dupe.nomenclature_status is nomenclature_status
+                    and _name_record_order(dupe) < name_order
+                    and _same_cited_usage(nam, dupe)
+                )
+            )
             and dupe.resolve_variant() == base
         ],
-        key=lambda dupe: (dupe.get_date_object(), dupe.id),
+        key=lambda dupe: (dupe.get_date_object(), _name_record_order(dupe)),
     )
     if earlier:
-        message = f"remove because of earlier names with status {nomenclature_status.name}: {', '.join(str(dupe) for dupe in earlier)}"
-        can_replace = can_replace_name(nam)
-        if can_replace is None:
-            yield _redirect_name_issue(message, nam, earlier[0])
+        target, blocked = _find_redirect_target(nam, earlier)
+        if blocked is None:
+            message = f"remove duplicate {nomenclature_status.name} {nam} by redirecting to {target}"
+            yield _redirect_name_issue(message, nam, target)
         elif (
             nomenclature_status is NomenclatureStatus.name_combination
+            and target.get_date_object() < name_date
+            and not _same_cited_usage(nam, target)
             and nam.year
-            and earlier[0].year
+            and target.year
             and nam.corrected_original_name
-            and nam.corrected_original_name == earlier[0].corrected_original_name
+            and nam.corrected_original_name == target.corrected_original_name
             and (
                 combination := next(
                     iter(nam.get_tags(nam.tags, NameTag.NameCombinationOf)), None
@@ -329,45 +356,140 @@ def check_duplicate_variants(nam: Name, cfg: LintConfig) -> Iterable[LintResult]
             # Retain source information that prevents removal, but do not treat
             # a repeated combination as independently established again.
             yield fixes_issue(
-                f"marking as subsequent usage of earlier combination {earlier[0]}",
+                f"marking as subsequent usage of earlier combination {target}",
                 remove_tag_fix(nam, combination),
                 add_tag_fix(
-                    nam,
-                    NameTag.SubsequentUsageOf(earlier[0], comment=combination.comment),
+                    nam, NameTag.SubsequentUsageOf(target, comment=combination.comment)
                 ),
                 field_fix(
                     nam, "nomenclature_status", NomenclatureStatus.subsequent_usage
                 ),
             )
         elif should_report_unreplaceable_name(nam, cfg):
-            yield f"{message} (cannot replace because of: {can_replace})"
+            yield f"cannot redirect duplicate {nam} to {target} because {blocked}"
 
 
-def can_replace_name(nam: Name) -> str | None:
-    """Require the CE and nominal base to preserve all non-structural data.
+def _find_redirect_target(nam: Name, candidates: list[Name]) -> tuple[Name, str | None]:
+    target, *alternatives = candidates
+    blocked = can_replace_name(nam, target)
+    if blocked is not None:
+        for candidate in alternatives:
+            if can_replace_name(nam, candidate) is None:
+                return candidate, None
+    return target, blocked
+
+
+def _name_record_order(nam: Name) -> tuple[bool, int]:
+    identifier = (nam.virtual_origin or nam).id
+    # New virtual records have descending negative IDs.
+    return (identifier < 0, abs(identifier))
+
+
+def _same_cited_usage(nam: Name, target: Name) -> bool:
+    return (
+        nam.original_citation is not None
+        and nam.original_citation == target.original_citation
+        and bool(nam.page_described)
+        and nam.page_described == target.page_described
+    )
+
+
+def _type_tag_has_independent_source(tag: TypeTag, nam: Name) -> bool:
+    if isinstance(tag, SOURCE_TAGS):
+        # A detail on a Name may rely on the Name's citation for its page.
+        return (
+            tag.page is not None
+            or tag.classification_entry is not None
+            or tag.source != nam.original_citation
+            or not nam.page_described
+        )
+    return getattr(tag, "source", None) is not None
+
+
+def _type_tag_preserved_by_ce(tag: TypeTag, ce: ClassificationEntry) -> bool:
+    if isinstance(tag, TypeTag.AuthorityPageLink):
+        return ClassificationEntryTag.PageLink(tag.url, tag.page) in ce.tags
+    if (absence := SOURCE_ABSENCE_TAG_TO_CE_TAG.get(type(tag))) is not None:
+        return tag.source == ce.article and absence in ce.tags
+    if not isinstance(tag, SOURCE_TAGS):
+        return False
+    if tag.source != ce.article or tag.classification_entry not in (None, ce):
+        return False
+    if isinstance(tag, TypeTag.LocationDetail):
+        return tag.text == ce.type_locality and all(
+            getattr(tag, field) is None for field in DETAIL_METADATA_FIELDS
+        )
+    ce_tag_type = DETAIL_TAG_TO_CE_TAG[type(tag)]
+    text = detail_lint.normalized_text(tag)
+    return any(
+        detail_lint.normalized_text(ce_tag) == text
+        and all(
+            getattr(tag, field) in (None, getattr(ce_tag, field))
+            for field in DETAIL_METADATA_FIELDS
+        )
+        for ce_tag in ce.get_tags(ce.tags, ce_tag_type)
+    )
+
+
+_NAME_LEVEL_FIELDS = {
+    "name_complex",
+    "species_name_complex",
+    "type",
+    "type_locality",
+    "type_specimen",
+    "collection",
+    "genus_type_kind",
+    "species_type_kind",
+}
+
+
+def can_replace_name(nam: Name, target: Name) -> str | None:
+    """Require non-structural data to survive the redirect.
 
     Redirecting does not transfer fields or comments. Explicitly account for
-    reconstructible fields below; any other populated field requires review.
+    fields preserved by the CE, nominal base, or redirect target.
     """
     if nam.status not in (Status.synonym, Status.dubious):
         return f"status {nam.status.name}"
+    if target == nam or target.is_invalid():
+        return "invalid redirect target"
+    if nam.group != target.group or nam.taxon != target.taxon:
+        return "redirect target belongs to a different group or taxon"
     identity = nam.virtual_origin or nam
-    # Comments deliberately permit invalid Names, so ordinary foreign-key lint
-    # does not move them off a redirect. Check the persisted origin in previews.
-    if any(NameComment.select().filter(NameComment.name == identity)):
+    # Comments stay attached to redirects. Preserve substantive notes on a live
+    # Name, and leave audit history attached to its original record.
+    if any(
+        NameComment.select().filter(
+            NameComment.name == identity,
+            NameComment.kind != CommentKind.removed,
+            NameComment.kind != CommentKind.automatic_change,
+        )
+    ):
         return "has comments"
     if any(Taxon.select_valid().filter(Taxon.base_name == identity)):
         return "is a taxon's base name"
     ce = nam.get_mapped_classification_entry()
-    if ce is None:
+    same_usage = _same_cited_usage(nam, target)
+    if ce is None and not same_usage:
         return "has no classification entries"
     for tag in nam.type_tags:
-        if isinstance(tag, TypeTag.AuthorityPageLink) and (
-            ClassificationEntryTag.PageLink(tag.url, tag.page) in ce.tags
+        if tag in target.type_tags and (
+            same_usage or _type_tag_has_independent_source(tag, nam)
         ):
+            continue
+        if ce is not None and _type_tag_preserved_by_ce(tag, ce):
             continue
         return f"type tag {tag}"
     for tag in nam.tags:
+        if tag in target.tags and (same_usage or isinstance(tag, NameTag.ValidUse)):
+            continue
+        if (
+            ce is not None
+            and isinstance(tag, NameTag.Condition)
+            and ClassificationEntryTag.CECondition(tag.status, comment=tag.comment)
+            in ce.tags
+        ):
+            continue
         if isinstance(
             tag,
             (
@@ -383,29 +505,32 @@ def can_replace_name(nam: Name) -> str | None:
             continue
         return f"tag {tag}"
 
-    article = ce.article
-    author_source = (
-        article.parent
-        if article.issupplement() and article.parent is not None
-        else article
-    )
     base = nam.resolve_variant()
     if base == nam:
         return "has no resolved nominal base"
-    parent_ce = ce.get_original_parent_ce()
-    expected = {
-        "original_citation": article,
-        "original_name": ce.name,
-        "corrected_original_name": ce.get_name_to_use_as_normalized_original_name(),
-        "original_rank": ce.rank,
-        "page_described": ce.page,
-        "author_tags": author_source.author_tags,
-        "year": article.year,
-        "citation_group": article.citation_group,
-        "original_parent": parent_ce.mapped_name if parent_ce is not None else None,
+    expected: dict[str, object] = {
         "name_complex": base.name_complex,
         "species_name_complex": base.species_name_complex,
     }
+    if ce is not None:
+        article = ce.article
+        author_source = (
+            article.parent
+            if article.issupplement() and article.parent is not None
+            else article
+        )
+        parent_ce = ce.get_original_parent_ce()
+        expected.update(
+            original_citation=article,
+            original_name=ce.name,
+            corrected_original_name=ce.get_name_to_use_as_normalized_original_name(),
+            original_rank=ce.rank,
+            page_described=ce.page,
+            author_tags=author_source.author_tags,
+            year=article.year,
+            citation_group=article.citation_group,
+            original_parent=parent_ce.mapped_name if parent_ce is not None else None,
+        )
     # Callers establish nominal identity; these fields describe the record's
     # placement and variant relationship rather than additional source evidence.
     structural = {
@@ -423,6 +548,13 @@ def can_replace_name(nam: Name) -> str | None:
             continue
         value = getattr(nam, field)
         if value in (None, (), ""):
+            continue
+        # For a different publication, the CE preserves usage-specific fields.
+        if (
+            field != "target"
+            and (same_usage or field in _NAME_LEVEL_FIELDS)
+            and value == getattr(target, field)
+        ):
             continue
         if field not in expected:
             return f"extra field {field}"
@@ -633,7 +765,7 @@ def remove_redundant_name(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
     if target is None:
         return  # other linters will complain
     has_ces = nam.get_mapped_classification_entry() is not None
-    cannot_replace_reason = can_replace_name(nam)
+    cannot_replace_reason = can_replace_name(nam, target)
     if cannot_replace_reason is None:
         message = f"remove redundant name {nam} by redirecting to {target}"
         yield _redirect_name_issue(message, nam, target)
@@ -650,7 +782,7 @@ def remove_redundant_name(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
         for tag in nam.tags
     ):
         return  # ignore for now
-    elif has_ces:
+    elif has_ces or _same_cited_usage(nam, target):
         yield f"cannot remove redundant name {nam} because {cannot_replace_reason}"
     elif nam.original_citation is not None:
         # Various groups of subsequent usages that should be eradicated. Let's

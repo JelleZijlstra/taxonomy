@@ -383,6 +383,7 @@ def _check_all_tags(
             if nam.nomenclature_status not in (
                 NomenclatureStatus.available,
                 NomenclatureStatus.as_emended,
+                NomenclatureStatus.justified_emendation,
                 NomenclatureStatus.nomen_novum,
                 NomenclatureStatus.preoccupied,
                 NomenclatureStatus.reranking,

@@ -68,7 +68,7 @@ from taxonomy.db.models.person import (
     get_new_authors_list,
 )
 from taxonomy.library import integration as library_integration
-from taxonomy.library.references import PDFReference
+from taxonomy.library.references import NotAvailableOffline, PDFReference
 
 from . import jstor_db
 from .folder_tree import FolderTree
@@ -1129,8 +1129,11 @@ class Article(BaseModel):
             raise ValueError(f"invalid place {place}")
         if self.id in _seen:
             raise ValueError("Cycle in Article open target")
-        if library_integration.open_document(self):
-            return
+        try:
+            if library_integration.open_document(self):
+                return
+        except NotAvailableOffline as e:
+            print(f"Cannot open {self} offline: {e}")
         if self.is_virtual:
             source = self.get_pdf_source()
             if source is not None:

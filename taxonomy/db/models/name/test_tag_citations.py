@@ -2,11 +2,11 @@ from collections.abc import Callable
 
 import pytest
 
-from taxonomy.db.constants import EmendationJustification
+from taxonomy.db.constants import EmendationJustification, NomenclatureStatus
 from taxonomy.db.models.article import Article
 from taxonomy.db.models.base import LintConfig
 
-from .lint.tags import _check_same_citation_tag, check_tags_for_name
+from .lint.tags import _check_all_tags, _check_same_citation_tag, check_tags_for_name
 from .name import Name, NameTag
 
 
@@ -101,3 +101,9 @@ def test_same_citation_reported_by_tags_lint_without_fix(
         "MandatoryChangeOf target target name has the same original citation"
     ]
     assert name.tags == (tag,)
+
+
+def test_conserved_justified_emendation_is_available() -> None:
+    opinion = Article.virtual(name="ICZN Opinion")
+    name = Name.virtual(nomenclature_status=NomenclatureStatus.justified_emendation)
+    assert list(_check_all_tags(NameTag.Conserved(opinion), name, LintConfig())) == []
