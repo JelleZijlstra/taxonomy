@@ -56,6 +56,7 @@ from .lint.variants import (
     take_over_name_issue,
 )
 from .name import Name, NameTag, TypeTag
+from .required_fields import Requiredness, get_type_tag_requiredness
 
 
 @pytest.mark.parametrize(
@@ -722,6 +723,31 @@ def test_collection_date_lint_accepts_canonical_syntax(date: str) -> None:
     detail = TypeTag.SpecimenDetail("Type specimen.", source)
     nam = Name.virtual(type_tags=(TypeTag.Date(date), detail))
     assert list(check_type_tags_for_name(nam, LintConfig())) == []
+
+
+@pytest.mark.parametrize(
+    ("date", "comment", "expected"),
+    [
+        ("2024-02-29", "Checked the BHL volume and its index.", []),
+        ("2025-02-29", "Checked the BHL volume.", ["valid YYYY-MM-DD date"]),
+        ("2025-02", "Checked the BHL volume.", ["valid YYYY-MM-DD date"]),
+        ("2025-02-14", " ", ["comment must describe the search"]),
+    ],
+)
+def test_original_citation_search_tag(
+    date: str, comment: str, expected: list[str]
+) -> None:
+    tag = TypeTag.OriginalCitationSearch(date=date, comment=comment)
+    assert TypeTag.unserialize(tag.serialize()) == tag
+    nam = Name.virtual(type_tags=(tag,))
+    assert (
+        get_type_tag_requiredness(nam, TypeTag.OriginalCitationSearch).requiredness
+        is Requiredness.optional
+    )
+    issues = list(check_type_tags_for_name(nam, LintConfig()))
+    assert len(issues) == len(expected)
+    for issue, message in zip(issues, expected, strict=True):
+        assert message in str(issue)
 
 
 def test_collector_lifespan_requires_known_death() -> None:

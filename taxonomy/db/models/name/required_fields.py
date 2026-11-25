@@ -744,6 +744,7 @@ def get_type_tag_requiredness(
             | TypeTag.PartialTypeLocality
             | TypeTag.TypeLocalityValidity
             | TypeTag.ConflictingTypeData
+            | TypeTag.OriginalCitationSearch
         ):
             # Alternatives have no independent requirement; other tags retain
             # their specialized validation in the lint package.

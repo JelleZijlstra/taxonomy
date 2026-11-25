@@ -3129,6 +3129,9 @@ class TypeTag(adt.ADT):
     # Reviewed disagreement between sources; leave the corresponding derived tag unset.
     ConflictingTypeData(field=Managed, comment=Markdown, tag=78)  # type: ignore[name-defined]
 
+    # Records an unsuccessful search for the original source as of this date.
+    OriginalCitationSearch(date=Managed, comment=Markdown, tag=79)  # type: ignore[name-defined]
+
 
 CONFLICTING_TYPE_DATA_FIELDS = frozenset(
     {"Age", "Altitude", "CollectedBy", "Coordinates", "Date", "Gender", "Organ"}

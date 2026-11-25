@@ -970,6 +970,14 @@ def _check_all_type_tags(
                 )
                 return []
 
+        case TypeTag.OriginalCitationSearch():
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", tag.date) or (
+                not helpers.is_valid_date(tag.date)
+            ):
+                yield "OriginalCitationSearch date must be a valid YYYY-MM-DD date"
+            if not tag.comment.strip():
+                yield "OriginalCitationSearch comment must describe the search"
+
     return [*tags, tag]
 
 

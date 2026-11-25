@@ -701,6 +701,10 @@ names should have at least one. They fall into several groups:
   - _StructuredVerbatimCitation_: Structured data about the unverified ("verbatim")
     original citation for the name. For example, this may include the volume number of
     the journal article where the name was published.
+  - _OriginalCitationSearch_: A dated record of an unsuccessful search for the original
+    source. Use the search date in YYYY-MM-DD format and describe the repositories,
+    editions, or other leads checked. Keep past searches as history when a new lead or
+    the original source turns up.
 
 ## Miscellaneous data
 
