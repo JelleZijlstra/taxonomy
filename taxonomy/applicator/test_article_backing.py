@@ -25,6 +25,7 @@ from taxonomy.db.models.article import ArticleTag
 from taxonomy.db.models.article.lint import check_item_file_pdf
 from taxonomy.db.models.article.test_item_file import make_pdf
 from taxonomy.db.models.base import LintConfig
+from taxonomy.db.models.item_file import ItemFileTag
 from taxonomy.library import integration
 from taxonomy.library.cache import Cache
 from taxonomy.library.catalog import Catalog
@@ -244,6 +245,50 @@ def test_existing_backing_and_stale_bytes(bundle: SimpleNamespace) -> None:
     item.get_path().write_bytes(b"changed after review")
     with pytest.raises(article.RecommendationError, match="backing changed"):
         article.execute_plan(plan, apply=True)
+
+
+def test_backing_uses_volume_added_in_same_manifest(
+    bundle: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item_plans = cli.build_plans(replace(recommendations(bundle), article_rows=()))
+    cli.execute_plans(item_plans, apply=True)
+    (item,) = bundle.items
+    bundle.paper["article"]["fields"]["volume"] = "2"
+    bundle.paper["article"]["backing"]["item_file"] = {
+        "id": item.id,
+        "filename": item.filename,
+    }
+    get_object = Mock(return_value=item)
+    monkeypatch.setattr(
+        generic, "build_plan", partial(generic.build_plan, get_object=get_object)
+    )
+    monkeypatch.setattr(
+        article,
+        "build_plan",
+        partial(article.build_plan, get_item_file_by_id=lambda _: item),
+    )
+    paper = article.parse_recommendation(bundle.paper, 1)
+    rows = cli.Recommendations((paper,), (), (), ())
+    with pytest.raises(cli.RecommendationError, match="volume mismatch with ItemFile"):
+        cli.build_plans(rows)
+
+    volume_tag = generic.parse_recommendation(
+        {
+            "schema_version": 1,
+            "action": "add_tag",
+            "confidence": "high",
+            "reason": "The same scan also contains volume 2.",
+            "evidence": [{"kind": "source", "text": "Verified volume heading."}],
+            "object": {"model": "ItemFile", "id": item.id, "label": item.filename},
+            "field": "tags",
+            "tag": ItemFileTag.IFAdditionalVolume("2").serialize(),
+        },
+        2,
+    )
+    plans = cli.build_plans(replace(rows, generic_rows=(volume_tag,)))
+    assert isinstance(plans, cli.UnifiedRecommendationPlan)
+    assert plans.article.actions[0].fields["volume"] == "2"
+    assert list(item.get_allowed_volumes()) == ["1"]
 
 
 @pytest.mark.parametrize(

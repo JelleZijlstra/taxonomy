@@ -69,6 +69,7 @@ from clirm import readonly
 
 from taxonomy import getinput
 from taxonomy.applicator import article as article_recommendations
+from taxonomy.applicator import article_pdf_backing
 from taxonomy.applicator import coverage as coverage_recommendations
 from taxonomy.applicator import generic as generic_recommendations
 from taxonomy.applicator import item_file as item_file_recommendations
@@ -85,6 +86,7 @@ from taxonomy.db.models import (
     Name,
 )
 from taxonomy.db.models.base import BaseModel, LintConfig
+from taxonomy.db.models.item_file import ItemFileTag
 from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name.page import Page, parse_page_text
 
@@ -270,6 +272,13 @@ def _declared_affected_objects(
         generic_plan = plans.generic
         location_plan = plans.location
         type_plan = plans.type_locality
+        for staged in plans.staged_file.actions:
+            if (
+                staged.recommendation.action
+                == staged_file_recommendations.ATTACH_ARTICLE_FILE
+                and staged.article is not None
+            ):
+                yield staged.article
     else:
         article_plan, generic_plan, location_plan, type_plan = plans
         item_file_plan = item_file_recommendations.RecommendationPlan((), Counter())
@@ -1944,6 +1953,52 @@ def _validate_unique_intake_sources(
         )
 
 
+def _planned_item_file_volume_additions(
+    rows: Iterable[generic_recommendations.Recommendation],
+) -> dict[int, set[str]]:
+    item_rows = [
+        row
+        for row in rows
+        if row.object.model == "ItemFile"
+        and row.object.object_id is not None
+        and row.action != generic_recommendations.MANUAL_REVIEW
+    ]
+    additions: dict[int, set[str]] = {}
+    for row in item_rows:
+        if row.action != generic_recommendations.ADD_TAG or row.field != "tags":
+            continue
+        (action,) = generic_recommendations.build_plan([row]).actions
+        volumes = {
+            tag.text
+            for tag in action.new_value
+            if isinstance(tag, ItemFileTag.IFAdditionalVolume)
+            and tag not in action.old_value
+        }
+        if not volumes:
+            continue
+        item_id = action.object.id
+        if any(
+            (
+                other.object.object_id == item_id
+                and (
+                    other.action != generic_recommendations.ADD_TAG
+                    or other.field != "tags"
+                )
+            )
+            or (
+                other.target is not None
+                and other.target.model == "ItemFile"
+                and other.target.object_id == item_id
+            )
+            for other in item_rows
+        ):
+            raise RecommendationError(
+                f"line {row.line_number}: additional ItemFile volume overlaps another metadata edit"
+            )
+        additions.setdefault(item_id, set()).update(volumes)
+    return additions
+
+
 def build_plans(
     recommendations: Recommendations,
     *,
@@ -1968,6 +2023,26 @@ def build_plans(
             for row in recommendations.generic_rows
             if row.action == generic_recommendations.SET_ARTICLE_AUXILIARY_RANGES
         }
+        pdf_backing_ids = {
+            identity
+            for row in recommendations.generic_rows
+            if row.action == generic_recommendations.ATTACH_ARTICLE_PDF_BACKING
+            for model, identity in article_pdf_backing.source_objects(row) | {
+                ("Article", row.object.object_id)
+            }
+            if model == "Article"
+        }
+        if any(
+            old.article_id in pdf_backing_ids
+            for row in recommendations.article_rows
+            for old in row.supersedes
+        ) or any(
+            row.article is not None and row.article.article_id in pdf_backing_ids
+            for row in recommendations.staged_file_rows
+        ):
+            raise RecommendationError(
+                "Article PDF backing conflicts with Article supersession or file replacement"
+            )
         if any(
             old.article_id in range_edit_ids
             for row in recommendations.article_rows
@@ -2014,6 +2089,11 @@ def build_plans(
             recommendations.article_rows,
             item_file_references=references,
             item_file_paths=item_paths,
+            item_file_volume_additions=(
+                _planned_item_file_volume_additions(recommendations.generic_rows)
+                if recommendations.article_rows
+                else None
+            ),
             initial_citation_groups=(
                 action.citation_group for action in item_file_plan.actions
             ),
@@ -2021,19 +2101,37 @@ def build_plans(
         staged_file_plan = staged_file_recommendations.build_plan(
             recommendations.staged_file_rows
         )
-        replacement_ids = {
+        file_article_ids = {
             row.article.article_id
             for row in recommendations.staged_file_rows
             if row.article is not None
         }
+        attachment_names = {
+            name
+            for row in recommendations.staged_file_rows
+            if row.action == staged_file_recommendations.ATTACH_ARTICLE_FILE
+            and row.article is not None
+            for name in (row.article.name, row.article.pdf_name)
+        }
+        if any(
+            row.name in attachment_names
+            or any(old.article_id in file_article_ids for old in row.supersedes)
+            for row in recommendations.article_rows
+        ):
+            raise RecommendationError(
+                "Article intake or supersession overlaps a staged PDF attachment or replacement"
+            )
         for generic_row in recommendations.generic_rows:
-            if (
-                generic_row.object.model == "Article"
-                and generic_row.object.object_id in replacement_ids
-                and generic_row.action != "manual_review"
+            if generic_row.action != generic_recommendations.MANUAL_REVIEW and any(
+                spec is not None
+                and spec.model == "Article"
+                and (
+                    spec.object_id in file_article_ids or spec.label in attachment_names
+                )
+                for spec in (generic_row.object, generic_row.target)
             ):
                 raise RecommendationError(
-                    f"line {generic_row.line_number}: Article mutation overlaps PDF replacement"
+                    f"line {generic_row.line_number}: Article mutation overlaps staged PDF attachment or replacement"
                 )
         if (
             recommendations.article_rows

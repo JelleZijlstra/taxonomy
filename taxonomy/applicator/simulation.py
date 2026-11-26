@@ -292,7 +292,15 @@ def isolated_intake(
         assert source is not None
         item_actions.append(replace(action, source_path=source))
     item_plan = replace(plans.item_file, actions=tuple(item_actions))
-    yield replace(plans, article=article_plan, item_file=item_plan)
+    staged_actions = []
+    for staged_action in plans.staged_file.actions:
+        source = copy_path(staged_action.source_path)
+        assert source is not None
+        staged_actions.append(replace(staged_action, source_path=source))
+    staged_plan = replace(plans.staged_file, actions=tuple(staged_actions))
+    yield replace(
+        plans, article=article_plan, item_file=item_plan, staged_file=staged_plan
+    )
 
 
 def worker(root: Path, shared_cache_root: Path | None = None) -> int:
@@ -308,6 +316,7 @@ def worker(root: Path, shared_cache_root: Path | None = None) -> int:
         raise ValueError("worker requires its isolated snapshot and configuration")
     blocked = install_worker_guards(root)
     from scripts import apply_recommendations as app
+    from taxonomy.applicator.staged_file import ATTACH_ARTICLE_FILE
     from taxonomy.config import get_options
     from taxonomy.library.cache import Cache
     from taxonomy.library.service import shared_pdf_cache
@@ -317,7 +326,10 @@ def worker(root: Path, shared_cache_root: Path | None = None) -> int:
     fallback = Cache(shared_cache_root) if shared_cache_root is not None else None
     with shared_pdf_cache.set(fallback):
         recommendations = app.read_recommendations(root / "recommendations.jsonl")
-        if recommendations.staged_file_rows:
+        if any(
+            row.action != ATTACH_ARTICLE_FILE
+            for row in recommendations.staged_file_rows
+        ):
             raise ValueError("simulation does not support file replacement or discard")
         plans = app.build_plans(recommendations)
         with isolated_intake(plans, root) as private_plans:

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .catalog import SCHEMA, Catalog, migrate
-from .references import ConflictError, PDFReference
+from .references import ConflictError, decode_pdf_backing
 
 FORMAT = "taxonomy-library-metadata"
 VERSION = 1
@@ -173,7 +173,8 @@ def validate_checkpoint(catalog: Catalog) -> str:
             raise ConflictError("Checkpoint association differs from primary")
     for identity, raw in db.execute("SELECT article_id,reference FROM library_backing"):
         catalog.owner_state("article", identity)
-        catalog.refresh(PDFReference.from_json(raw).file)
+        for file in decode_pdf_backing(raw).files():
+            catalog.refresh(file)
     for (file_id,) in db.execute("SELECT file_id FROM library_backup"):
         if file_id not in files:
             raise ConflictError("Checkpoint backup receipt has no file")

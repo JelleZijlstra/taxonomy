@@ -68,7 +68,12 @@ from taxonomy.db.models.person import (
     get_new_authors_list,
 )
 from taxonomy.library import integration as library_integration
-from taxonomy.library.references import NotAvailableOffline, PDFReference
+from taxonomy.library.references import (
+    MultiPDFReference,
+    NotAvailableOffline,
+    PDFBacking,
+    PDFReference,
+)
 
 from . import jstor_db
 from .folder_tree import FolderTree
@@ -430,8 +435,10 @@ class Article(BaseModel):
             if art.id in seen:
                 raise ValueError("Cycle in Article parent chain")
             seen.add(art.id)
-            if art.kind in (ArticleKind.reference, ArticleKind.part) and art.has_tag(
-                ArticleTag.ItemFile
+            if art.kind in (ArticleKind.reference, ArticleKind.part) and (
+                art.has_tag(ArticleTag.ItemFile)
+                or art._virtual_pdf_backing is not None
+                or isinstance(library_integration.backing(art), MultiPDFReference)
             ):
                 return ArticleKind.electronic
             if art.kind is ArticleKind.part and art.parent is not None:
@@ -1039,6 +1046,7 @@ class Article(BaseModel):
         return bhl.get_bhl_item_from_url(self.url)
 
     _virtual_source_path: Path | None = None
+    _virtual_pdf_backing: MultiPDFReference | None = None
 
     def get_path(self) -> Path:
         """Only virtual proposals have a directly addressable source file."""
@@ -1057,7 +1065,7 @@ class Article(BaseModel):
             else None
         )
 
-    def get_pdf_reference(self) -> PDFReference | None:
+    def get_pdf_reference(self) -> PDFBacking | None:
         return library_integration.pdf_reference(self)
 
     def share_link(self, *, expires_in: int = 604800, whole_file: bool = False) -> str:
@@ -1067,6 +1075,10 @@ class Article(BaseModel):
         reference = self.get_pdf_reference()
         if reference is None:
             raise ValueError("Article has no managed PDF to share")
+        if isinstance(reference, MultiPDFReference):
+            raise TypeError(
+                "The Article is assembled from source PDF ranges with no archived copy of its own"
+            )
         selected = (
             reference.start_page != 1
             or reference.end_page is not None
@@ -1252,6 +1264,8 @@ class Article(BaseModel):
             return library_integration.source(reference)
         if not self.is_virtual:
             return None
+        if self._virtual_pdf_backing is not None:
+            return library_integration.source(self._virtual_pdf_backing)
         identity = self.id
         if identity in _seen:
             raise ValueError("Cycle in Article PDF parent chain")
@@ -1297,6 +1311,8 @@ class Article(BaseModel):
         try:
             source = self.get_pdf_source()
             if source is not None and not self.kind.is_electronic():
+                if isinstance(source.reference, MultiPDFReference):
+                    return f"Page {page} ({_source_page_label(source.reference, page)})"
                 return f"Page {page} (source PDF page {source.page_number(page)})"
         except ValueError:
             # Search results may outlive an edited range until the next reindex.
@@ -1304,18 +1320,15 @@ class Article(BaseModel):
         return f"Page {page}"
 
     def get_indexed_page_label(
-        self, page: int, *, reference: PDFReference | None = None
+        self, page: int, *, reference: PDFBacking | None = None
     ) -> str:
         reference = reference or _search.get_indexed_source(self.id)
         if reference is None:
             return self.get_pdf_page_label(page)
-        source_page = PDFSource(
-            Path(), reference.start_page, reference.end_page, reference.auxiliary_ranges
-        ).page_number(page)
         current = self.get_pdf_reference()
         changed = current is not None and reference.cache_key() != current.cache_key()
         suffix = "; earlier scan" if changed else ""
-        return f"Page {page} (source PDF page {source_page}{suffix})"
+        return f"Page {page} ({_source_page_label(reference, page)}{suffix})"
 
     def open_indexed_source(self, *, expected_source: str) -> None:
         from taxonomy.library.references import ConflictError, verify
@@ -1323,12 +1336,22 @@ class Article(BaseModel):
         reference = _search.get_indexed_source(self.id)
         if reference is None or reference.cache_key() != expected_source:
             raise ConflictError("Search result is stale; search again before opening")
+        if isinstance(reference, MultiPDFReference):
+            from taxonomy.library.service import configured_library
+
+            with configured_library() as library:
+                library.open_assembled_pdf(
+                    reference.map_files(library.catalog.refresh), name=self.name
+                )
+            return
         if reference.file.file_id is None:
             # Legacy indexes also bind bytes and ranges, without requiring the
             # remote-library schema or trusting a path supplied by the client.
             source = self.get_pdf_source()
             if source is None:
                 raise ConflictError("Indexed PDF is no longer available")
+            if isinstance(source.reference, MultiPDFReference):
+                raise ConflictError("Indexed PDF changed; reindex before opening")
             if source.reference is not None:
                 if (
                     source.reference.file.identity() != reference.file.identity()
@@ -1401,7 +1424,7 @@ class Article(BaseModel):
             )
         )
         if source is not None and source.reference is None:
-            assert reference is not None
+            assert isinstance(reference, PDFReference)
             verify(source.path, reference.file)
         _search.replace_article_pages(
             self.id, pages=pages, year=self.valid_numeric_year(), source=reference
@@ -2280,6 +2303,20 @@ class ArticleTag(adt.ADT):
     AuxiliaryPageRange(start_page=int, end_page=int, tag=37)  # type: ignore[name-defined]
 
     SecondaryFile(file=LibraryFile, role=str, source_url=str, comment=str, tag=38)  # type: ignore[name-defined]
+
+
+def _source_page_label(reference: PDFBacking, page: int) -> str:
+    if isinstance(reference, MultiPDFReference):
+        segment, source_page = reference.page_location(page)
+        locator = f"{segment.locator}, " if segment.locator else ""
+        return (
+            f"{locator}source file {segment.reference.file.file_id}, "
+            f"PDF page {source_page}"
+        )
+    source_page = PDFSource(
+        Path(), reference.start_page, reference.end_page, reference.auxiliary_ranges
+    ).page_number(page)
+    return f"source PDF page {source_page}"
 
 
 def citation_order_sort_key(art: Article) -> tuple[object, ...]:

@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from taxonomy import adt
 from taxonomy.applicator import (
+    article_pdf_backing,
     article_pdf_ranges,
     article_placement,
     library_merge,
@@ -45,6 +46,7 @@ SYNONYMIZE_TAXON = "synonymize_taxon"
 DELETE_REGION = "delete_region"
 RELOCATE_ARTICLE = "relocate_article"
 SET_ARTICLE_AUXILIARY_RANGES = "set_article_auxiliary_ranges"
+ATTACH_ARTICLE_PDF_BACKING = "attach_article_pdf_backing"
 ALLOWED_ACTIONS = {
     CREATE_OBJECT,
     UPDATE_OBJECT,
@@ -62,6 +64,7 @@ ALLOWED_ACTIONS = {
     DELETE_REGION,
     RELOCATE_ARTICLE,
     SET_ARTICLE_AUXILIARY_RANGES,
+    ATTACH_ARTICLE_PDF_BACKING,
 }
 ALLOWED_CONFIDENCES = {"high", "medium", "low"}
 
@@ -281,7 +284,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     reason = _required_str(data, "reason", line_number)
     evidence = _parse_evidence(data.get("evidence"), line_number)
     object_spec = _parse_object(data.get("object"), line_number)
-    if action == SET_ARTICLE_AUXILIARY_RANGES:
+    if action in {SET_ARTICLE_AUXILIARY_RANGES, ATTACH_ARTICLE_PDF_BACKING}:
         if (
             version != SCHEMA_VERSION_2
             or object_spec.model != "Article"
@@ -290,7 +293,12 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             raise RecommendationError(
                 f"line {line_number}: {action} requires schema_version 2 and an existing Article"
             )
-        match, values = article_pdf_ranges.parse(data)
+        parser = (
+            article_pdf_backing
+            if action == ATTACH_ARTICLE_PDF_BACKING
+            else article_pdf_ranges
+        )
+        match, values = parser.parse(data)
         return Recommendation(
             line_number,
             action,
@@ -1413,6 +1421,7 @@ def build_plan(
     original_rows = list(recommendations)
     article_placement.validate_rows(original_rows)
     article_pdf_ranges.validate_rows(original_rows)
+    article_pdf_backing.validate_rows(original_rows)
     person_references_refreshed = False
     try:
         rows = _order_by_dependencies(
@@ -1705,6 +1714,10 @@ def build_plan(
             if row.action == SET_ARTICLE_AUXILIARY_RANGES:
                 assert isinstance(obj, models.Article)
                 actions.append(article_pdf_ranges.plan(row, obj))
+                continue
+            if row.action == ATTACH_ARTICLE_PDF_BACKING:
+                assert isinstance(obj, models.Article)
+                actions.append(article_pdf_backing.plan(row, obj))
                 continue
             if row.action in library_merge.ACTIONS:
                 assert isinstance(obj, (models.Article, models.ItemFile))
@@ -2772,6 +2785,12 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
         elif row.action == SET_ARTICLE_AUXILIARY_RANGES:
             assert row.match is not None and row.values is not None
             change = f"auxiliary PDF ranges {row.match['auxiliary_ranges']} -> {row.values['auxiliary_ranges']}"
+        elif row.action == ATTACH_ARTICLE_PDF_BACKING:
+            assert row.values is not None
+            change = (
+                f"attach {len(row.values['segments'])} ordered ranges "
+                f"from {len(row.values['sources'])} PDF sources"
+            )
         elif row.action == DELETE_REGION:
             change = "mark deleted after verifying no valid references"
         elif row.action == MANUAL_REVIEW:
@@ -2812,6 +2831,16 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
             for guarded_change in visible_changes:
                 _print_review_detail(
                     "change", _format_update_change(row, guarded_change, registry)
+                )
+        elif row.action == ATTACH_ARTICLE_PDF_BACKING:
+            assert row.values is not None
+            for segment in row.values["segments"]:
+                source = row.values["sources"][segment["source"]]
+                _print_review_detail(
+                    "segment",
+                    f"{source['model']} {source['id']} {source['label']!r} "
+                    f"PDF {segment['start_page']}–{segment['end_page']} "
+                    f"{segment['locator']}",
                 )
         elif row.action == DELETE_REGION:
             for field_name, value in (row.match or {}).items():
@@ -2870,6 +2899,9 @@ def add_virtual_models(plan: RecommendationPlan, builder: ProposalBuilder) -> No
             continue
         if row.action == SET_ARTICLE_AUXILIARY_RANGES:
             article_pdf_ranges.add_virtual(planned, builder)
+            continue
+        if row.action == ATTACH_ARTICLE_PDF_BACKING:
+            article_pdf_backing.add_virtual(planned, builder)
             continue
         if row.action == CREATE_OBJECT:
             if planned.already_applied:
@@ -3237,6 +3269,13 @@ def execute_plan(
             continue
         if row.action == SET_ARTICLE_AUXILIARY_RANGES:
             article_pdf_ranges.execute(planned, apply=apply)
+            if planned.already_applied:
+                already_applied += 1
+            else:
+                applied += 1
+            continue
+        if row.action == ATTACH_ARTICLE_PDF_BACKING:
+            article_pdf_backing.execute(planned, apply=apply)
             if planned.already_applied:
                 already_applied += 1
             else:

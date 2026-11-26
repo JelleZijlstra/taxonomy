@@ -49,7 +49,7 @@ def test_range_launcher_root_and_folder_move(catalog: Catalog, tmp_path: Path) -
         (1, "paper.pdf", None, "Primates")
     ]
     backing = catalog.backing(1)
-    assert backing is not None
+    assert isinstance(backing, PDFReference)
     assert backing.start_page == 2
     assert backing.auxiliary_ranges == ((6, 6),)
 

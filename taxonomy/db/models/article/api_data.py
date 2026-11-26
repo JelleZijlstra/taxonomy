@@ -60,6 +60,7 @@ def clear_crossref_memory_caches() -> None:
             CacheDomain.doi,
             CacheDomain.crossref_openurl,
             CacheDomain.crossref_search_by_journal,
+            CacheDomain.crossref_member,
             CacheDomain.doi_resolution,
             CacheDomain.is_doi_valid,
         }
@@ -74,6 +75,15 @@ def get_doi_json_cached(doi: str) -> str:
     if response.status_code == 404:
         # Cache "null" for missing data
         return json.dumps(None)
+    response.raise_for_status()
+    return response.text
+
+
+@cached(CacheDomain.crossref_member)
+def get_crossref_member_json_cached(member_id: str) -> str:
+    response = httpx.get(f"https://api.crossref.org/members/{member_id}")
+    if response.status_code == 404:
+        return "null"
     response.raise_for_status()
     return response.text
 

@@ -7,7 +7,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .catalog import Catalog
-from .references import ConflictError, DownloadPolicy, FileRef, PDFReference, verify
+from .references import (
+    ConflictError,
+    DownloadPolicy,
+    FileRef,
+    MultiPDFReference,
+    PDFBacking,
+    PDFReference,
+    verify,
+)
 from .service import configured_catalog, configured_library
 
 
@@ -50,16 +58,23 @@ def review_local_path(obj: Any) -> Iterator[Path]:
         yield path
 
 
-def backing(article: Any) -> PDFReference | None:
+def backing(article: Any) -> PDFBacking | None:
     if article.is_virtual:
         return None
     with configured_catalog() as catalog:
         return catalog.backing(article.id)
 
 
-def source(reference: PDFReference) -> Any:
+def source(reference: PDFBacking) -> Any:
     from taxonomy.db.models.article.pdf import PDFSource
 
+    if isinstance(reference, MultiPDFReference):
+        return PDFSource(
+            Path(),
+            end_page=reference.page_count,
+            immutable_key=reference.cache_key(),
+            reference=reference,
+        )
     return PDFSource(
         Path(),
         reference.start_page,
@@ -72,7 +87,7 @@ def source(reference: PDFReference) -> Any:
 
 def pdf_reference(
     article: Any, *, seen: frozenset[int] = frozenset()
-) -> PDFReference | None:
+) -> PDFBacking | None:
     if article.is_virtual:
         return None
     from taxonomy.db.constants import ArticleKind
@@ -123,19 +138,25 @@ def open_document(obj: Any) -> bool:
     if obj.clirm_table_name == "article" and obj.kind is ArticleKind.redirect:
         return False
     file = primary(obj)
+    selection = None
     if obj.clirm_table_name == "article":
         if obj.kind is ArticleKind.removed:
             raise ValueError("Article has been removed")
         reference = pdf_reference(obj)
-        if reference:
+        if isinstance(reference, MultiPDFReference):
+            with configured_library() as library:
+                library.open_assembled_pdf(reference, name=obj.name)
+            return True
+        if reference is not None:
             file = reference.file
+            selection = reference
     if file is None:
         return False
     with configured_library() as library:
         library.open(
             file,
             name=obj.name if obj.clirm_table_name == "article" else obj.filename,
-            selection=reference if obj.clirm_table_name == "article" else None,
+            selection=selection,
         )
     return True
 
@@ -255,7 +276,7 @@ def freeze_dependents(catalog: Catalog, obj: Any) -> None:
 
 
 def rebind(
-    article: Any, reference: PDFReference, *, expected: PDFReference | None, reason: str
+    article: Any, reference: PDFBacking, *, expected: PDFBacking | None, reason: str
 ) -> None:
     article.clirm.check_writable()
     with configured_library(writable=True) as library, library.catalog.transaction():
@@ -314,17 +335,18 @@ def preserve_merge(source_obj: Any, target: Any) -> None:
         if frozen is not None:
             freeze_dependents(catalog, source_obj)
             # Keep ranges even when the target already has another preferred scan.
-            db.execute(
-                "INSERT OR IGNORE INTO library_association VALUES ('article',?,?,'secondary',?)",
-                (target.id, frozen.file.file_id, frozen.to_json()),
-            )
+            for file in frozen.files():
+                db.execute(
+                    "INSERT OR IGNORE INTO library_association VALUES ('article',?,?,'secondary',?)",
+                    (target.id, file.file_id, frozen.to_json()),
+                )
             if primary(target) is None and pdf_reference(target) is None:
                 catalog.bind(target.id, frozen, f"Merged from Article {source_obj.id}")
             db.execute(
                 "INSERT INTO library_history(owner_type,owner_id,old_file,new_file,reason,created_at) VALUES ('article',?,NULL,?,?,datetime('now'))",
                 (
                     target.id,
-                    frozen.file.file_id,
+                    frozen.file.file_id if isinstance(frozen, PDFReference) else None,
                     json.dumps(
                         {"merged_article": source_obj.id, "backing": frozen.to_json()}
                     ),

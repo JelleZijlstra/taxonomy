@@ -5,7 +5,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from typing import Any
 
-from .references import ConflictError
+from .references import ConflictError, decode_pdf_backing
 
 
 def contributions(
@@ -65,8 +65,10 @@ def contributions(
         for article, raw in db.execute(
             "SELECT article_id,reference FROM library_backing"
         ):
-            for item in item_files[json.loads(raw)["file"]["file_id"]]:
-                contained[item].add(article)
+            for file in decode_pdf_backing(raw).files():
+                if file.file_id is not None:
+                    for item in item_files[file.file_id]:
+                        contained[item].add(article)
     members: dict[int, dict[int, int]] = {}
     visiting: set[int] = set()
 

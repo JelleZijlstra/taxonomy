@@ -100,7 +100,7 @@ def _snapshot(
     current = integration.backing(article)
     item_tags = list(article.get_tags(article.tags, ArticleTag.ItemFile))
     if (
-        current is None
+        not isinstance(current, PDFReference)
         or integration.primary(article) is not None
         or len(item_tags) != 1
     ):

@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .config import get_options
-from .library.references import PDFReference
+from .library.references import PDFBacking, decode_pdf_backing
 
 
 @functools.cache
@@ -96,7 +96,7 @@ def replace_article_pages(
     *,
     pages: Sequence[str],
     year: int | None,
-    source: PDFReference | None = None,
+    source: PDFBacking | None = None,
 ) -> None:
     """Replace all indexed pages for an article.
 
@@ -127,7 +127,7 @@ def replace_article_pages(
             )
 
 
-def get_indexed_source(article_id: int) -> PDFReference | None:
+def get_indexed_source(article_id: int) -> PDFBacking | None:
     db = get_database()
     if not db.execute(
         "SELECT 1 FROM sqlite_master WHERE name='article_sources' AND type='table'"
@@ -136,7 +136,7 @@ def get_indexed_source(article_id: int) -> PDFReference | None:
     row = db.execute(
         "SELECT reference FROM article_sources WHERE article_id=?", (article_id,)
     ).fetchone()
-    return PDFReference.from_json(row[0]) if row else None
+    return decode_pdf_backing(row[0]) if row else None
 
 
 def remove_article_pages(article_id: int) -> None:
@@ -156,7 +156,7 @@ class SearchHit:
     page_num: int
     year: int | None
     snippet: str
-    source: PDFReference | None = None
+    source: PDFBacking | None = None
 
 
 def search(
@@ -217,7 +217,7 @@ def search(
             int(p),
             int(y) if y is not None else None,
             str(s),
-            PDFReference.from_json(source) if source else None,
+            decode_pdf_backing(source) if source else None,
         )
         for a, p, y, s, source in rows
     ]

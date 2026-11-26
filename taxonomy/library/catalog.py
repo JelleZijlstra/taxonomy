@@ -10,7 +10,13 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .references import ConflictError, FileRef, PDFReference
+from .references import (
+    ConflictError,
+    FileRef,
+    PDFBacking,
+    PDFReference,
+    decode_pdf_backing,
+)
 
 LOCK_WAIT_SECONDS = 120
 LOCK_RETRY_SECONDS = 5
@@ -329,7 +335,60 @@ class Catalog:
                 (owner, owner_id, expected, reference.file_id, reason, now()),
             )
 
-    def bind(self, article_id: int, reference: PDFReference, provenance: str) -> None:
+    def attach_article_pdf(
+        self,
+        article_id: int,
+        reference: FileRef,
+        *,
+        name: str,
+        folder: str,
+        reason: str,
+    ) -> None:
+        """Install the first PDF and convert its reference Article in one transaction."""
+        from taxonomy.db.constants import ArticleKind
+        from taxonomy.db.models.article import ArticleTag
+
+        with self.transaction():
+            state = self.owner_state("article", article_id)
+            current = self.primary("article", article_id)
+            if reference.media_type != "application/pdf":
+                raise ConflictError("Article file must be a PDF")
+            if (
+                state == {
+                    "name": name + ".pdf",
+                    "path": folder,
+                    "kind": ArticleKind.electronic,
+                }
+                and current is not None
+                and current.identity() == reference.identity()
+            ):
+                return
+            if (
+                state != {"name": name, "path": None, "kind": ArticleKind.reference}
+                or current
+            ):
+                raise ConflictError("Reference Article or primary file changed")
+            (tags,) = self.connection.execute(
+                "SELECT tags FROM article WHERE id=?", (article_id,)
+            ).fetchone()
+            if self.backing(article_id) is not None or any(
+                tag[0] == ArticleTag.ItemFile._tag for tag in json.loads(tags or "[]")
+            ):
+                raise ConflictError("Reference Article already has PDF backing")
+            if self.connection.execute(
+                "SELECT id FROM article WHERE name IN (?, ?) AND id <> ?",
+                (name, name + ".pdf", article_id),
+            ).fetchone():
+                raise ConflictError(
+                    "Article filename or original name is already in use"
+                )
+            self.promote("article", article_id, reference, expected=None, reason=reason)
+            self.connection.execute(
+                "UPDATE article SET name=?, path=?, kind=? WHERE id=?",
+                (name + ".pdf", folder, ArticleKind.electronic, article_id),
+            )
+
+    def bind(self, article_id: int, reference: PDFBacking, provenance: str) -> None:
         with self.transaction():
             row = self.connection.execute(
                 "SELECT reference FROM library_backing WHERE article_id=?",
@@ -337,7 +396,7 @@ class Catalog:
             ).fetchone()
             if (
                 row is not None
-                and PDFReference.from_json(row[0]).cache_key() != reference.cache_key()
+                and decode_pdf_backing(row[0]).cache_key() != reference.cache_key()
             ):
                 raise ConflictError(
                     "Existing immutable backing differs; retain it and review a new primary"
@@ -347,31 +406,31 @@ class Catalog:
                 (article_id, reference.to_json(), provenance),
             )
 
-    def backing(self, article_id: int) -> PDFReference | None:
+    def backing(self, article_id: int) -> PDFBacking | None:
         row = self.connection.execute(
             "SELECT reference FROM library_backing WHERE article_id=?", (article_id,)
         ).fetchone()
         if row is None:
             return None
-        old = PDFReference.from_json(row[0])
-        file = self.file(old.file.file_id) if old.file.file_id is not None else old.file
-        return PDFReference(file, old.start_page, old.end_page, old.auxiliary_ranges)
+        return decode_pdf_backing(row[0]).map_files(
+            lambda file: self.refresh(file) if file.file_id is not None else file
+        )
 
     def rebind(
         self,
         article_id: int,
-        reference: PDFReference,
+        reference: PDFBacking,
         *,
-        expected: PDFReference | None,
+        expected: PDFBacking | None,
         reason: str,
     ) -> None:
         """Deliberate range/scan correction with a complete previous-source receipt."""
-        if (
-            reference.file.file_id is None
-            or self.file(reference.file.file_id) != reference.file
-        ):
-            raise ConflictError("Use the current registered file reference")
         with self.transaction():
+            if any(
+                file.file_id is None or self.file(file.file_id) != file
+                for file in reference.files()
+            ):
+                raise ConflictError("Use the current registered file reference")
             if self.primary("article", article_id) is not None:
                 raise ConflictError(
                     "Article has its own primary file; rebind only reference Articles"
@@ -385,8 +444,12 @@ class Catalog:
                 "INSERT INTO library_history(owner_type,owner_id,old_file,new_file,reason,created_at) VALUES ('article',?,?,?,?,?)",
                 (
                     article_id,
-                    old.file.file_id if old else None,
-                    reference.file.file_id,
+                    old.file.file_id if isinstance(old, PDFReference) else None,
+                    (
+                        reference.file.file_id
+                        if isinstance(reference, PDFReference)
+                        else None
+                    ),
                     json.dumps(
                         {
                             "reason": reason,

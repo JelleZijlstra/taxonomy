@@ -29,6 +29,7 @@ from .references import (
     DownloadPolicy,
     FileRef,
     IntegrityError,
+    PDFBacking,
     PDFReference,
 )
 from .service import Library
@@ -1069,7 +1070,7 @@ def test_migration_resolves_only_manifest_dependents(
     original_resolver = integration.pdf_reference
     resolved = []
 
-    def resolve(obj: Any, **kwargs: Any) -> PDFReference | None:
+    def resolve(obj: Any, **kwargs: Any) -> PDFBacking | None:
         assert obj.id != 5
         resolved.append(obj.id)
         return original_resolver(obj, **kwargs)

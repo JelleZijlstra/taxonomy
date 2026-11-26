@@ -51,6 +51,60 @@ manifest before separately choosing to apply it. Prefer this action over generic
 `set_field` changes to Article names or paths, which do not maintain launchers or
 old-name redirects.
 
+## Attaching a multi-PDF reading copy
+
+Use the schema-version 2 `attach_article_pdf_backing` action when a reference Article is
+dispersed across one or more managed scans. The Article must have no primary PDF,
+ItemFile tag, or existing explicit backing. Guard each source by its Article or ItemFile
+ID, exact label, and managed SHA-256:
+
+```json
+{
+  "schema_version": 2,
+  "action": "attach_article_pdf_backing",
+  "confidence": "high",
+  "reason": "Reconstruct the installment from the bound scans.",
+  "evidence": [
+    { "kind": "source", "text": "Record the collation and scanned page evidence." }
+  ],
+  "object": { "model": "Article", "id": 123, "label": "Example (part i)" },
+  "match": { "backing": null },
+  "values": {
+    "sources": {
+      "I": {
+        "model": "Article",
+        "id": 124,
+        "label": "Example (1).pdf",
+        "sha256": "<64 lowercase hex digits>"
+      },
+      "II": {
+        "model": "ItemFile",
+        "id": 125,
+        "label": "Example (2).pdf",
+        "sha256": "<64 lowercase hex digits>"
+      }
+    },
+    "segments": [
+      {
+        "source": "I",
+        "start_page": 23,
+        "end_page": 24,
+        "locator": "Pl. I-4 and letterpress"
+      },
+      { "source": "II", "start_page": 53, "end_page": 53, "locator": "Pl. II-11" }
+    ]
+  }
+}
+```
+
+Order the segments for reading. Page boundaries are physical, inclusive, and one-based.
+Each source must be used, and the same physical page cannot occur twice. Planning
+verifies the file identities and page counts. It may need temporary copies of archived
+PDFs when locally verified page counts are unavailable. An identical binding can be
+retried. Application installs the backing and updates the launcher and search index.
+Record gaps in a separate manual-review row when a scan lacks material that can be
+independently documented.
+
 ## Creation
 
 `create_article` (schema version 1) creates an Article, optionally creates its ordinary
@@ -64,6 +118,44 @@ generic `create_object`. Static review does not access the database or network; 
 expands DOI metadata and validates the database, CitationGroup, existing library folder,
 staged PDF, and final destination. Explicit Article metadata overrides CrossRef. The
 user must authorize `--apply`; generators and skills must not apply the row themselves.
+
+## Attaching the first PDF to a reference Article
+
+Use schema-version 1 `attach_article_file` for an existing, unfiled reference Article
+with a verified standalone PDF. It checks the Article ID and its exact extensionless
+name, the absence of PDF backing, and the staged file's checksum, size and readability.
+
+```json
+{
+  "schema_version": 1,
+  "action": "attach_article_file",
+  "confidence": "high",
+  "reason": "Give the existing citation a verified electronic copy.",
+  "evidence": [
+    { "kind": "source", "text": "Verified printed pages and PDF sequence." }
+  ],
+  "article": {
+    "id": 63176,
+    "name": "Kansas Saw Rock Blancan (Hibbard 1953)",
+    "path": null
+  },
+  "destination_folder": "Inter-group/North America/USA/Kansas/Neogene",
+  "file": {
+    "source_root": "new_path",
+    "source_path": "rec-staging/Kansas Saw Rock Blancan (Hibbard 1953).pdf",
+    "sha256": "<64 lowercase hex digits>",
+    "size": 12345
+  }
+}
+```
+
+Application installs the managed file and changes the same Article to `electronic` with
+a `.pdf` filename and the chosen existing catalog folder. The Article ID and
+bibliographic data are preserved. A redirect keeps the old name resolvable. Application
+writes the launcher and refreshes full-text indexing. Retries reconcile the launcher,
+redirect, and search index against the installed bytes. The intake copy stays available
+for the library's verified archive cleanup. Use `--review --dry-run --simulate-apply`
+before application.
 
 ## Author references
 

@@ -23,7 +23,7 @@ from taxonomy.db.models.article.pdf_matching import matching_ranges
 from taxonomy.db.models.article.test_pdf_matching import FIRST, LAST
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.lint_types import LintIssue
-from taxonomy.library.references import ConflictError, IntegrityError
+from taxonomy.library.references import ConflictError, IntegrityError, PDFReference
 
 
 @pytest.fixture
@@ -319,7 +319,7 @@ def test_legacy_search_opens_only_indexed_bytes_and_ranges(
     art = make_article(library)
     assert art.index_pdf_for_search() == 2
     hit = search.search("first")[0]
-    assert hit.source is not None and hit.source.file.file_id is None
+    assert isinstance(hit.source, PDFReference) and hit.source.file.file_id is None
     assert (
         art.get_indexed_page_label(1, reference=hit.source)
         == "Page 1 (source PDF page 2)"

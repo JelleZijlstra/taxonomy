@@ -3,6 +3,7 @@ import fcntl
 import hashlib
 import json
 import sqlite3
+import subprocess
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -11,9 +12,11 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
+import pymupdf
 import pytest
 from botocore.exceptions import ClientError
 
+from taxonomy import search
 from taxonomy.apis.library_dropbox import content_hash
 from taxonomy.apis.library_s3 import S3Archive
 from taxonomy.db.models.article.pdf import PDFSource
@@ -27,8 +30,11 @@ from .references import (
     ConflictError,
     FileRef,
     IntegrityError,
+    MultiPDFReference,
     NotAvailableOffline,
     PDFReference,
+    PDFSegment,
+    decode_pdf_backing,
     digest,
 )
 from .service import Library
@@ -96,6 +102,85 @@ def test_catalog_readonly(catalog: Catalog) -> None:
     readonly = Catalog(catalog.connection)
     with pytest.raises(PermissionError):
         readonly.register(reference(b"x"))
+
+
+def test_multi_pdf_backing(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(catalog, Cache(tmp_path / "state", min_free_bytes=0))
+
+    def source(label: str) -> FileRef:
+        path = tmp_path / f"{label}.pdf"
+        with pymupdf.open() as pdf:
+            for n in range(1, 4):
+                pdf.new_page().insert_text((50, 50), f"{label} page {n}")
+            pdf.save(path)
+        file = catalog.register(FileRef(*digest(path)))
+        library.cache.register_source(file, path)
+        return file
+
+    first, second = source("first"), source("second")
+    backing = MultiPDFReference(
+        (
+            PDFSegment(PDFReference(first, 2, 3), "Pl. I-2"),
+            PDFSegment(PDFReference(second, 3, 3), "Pl. II-3"),
+            PDFSegment(PDFReference(first, 1, 1), "Letterpress"),
+        )
+    )
+    catalog.rebind(1, backing, expected=None, reason="Bound-volume reading order")
+    assert catalog.backing(1) == decode_pdf_backing(backing.to_json()) == backing
+    assert decode_pdf_backing(PDFReference(first).to_json()) == PDFReference(first)
+    assert backing.page_count == 4
+    assert backing.page_location(3) == (backing.segments[1], 3)
+    assert backing.select(2, 3).segments == (
+        PDFSegment(PDFReference(first, 3, 3), "Pl. I-2"),
+        backing.segments[1],
+    )
+    with pytest.raises(ValueError, match="Overlapping"):
+        MultiPDFReference((*backing.segments, PDFSegment(PDFReference(first, 1, 2))))
+    unregistered = MultiPDFReference(
+        (PDFSegment(PDFReference(reference(b"unregistered"), 1, 1)),)
+    )
+    with pytest.raises(ConflictError, match="registered"):
+        catalog.rebind(1, unregistered, expected=backing, reason="Invalid replacement")
+
+    def check_reading_copy(path: Path) -> None:
+        with pymupdf.open(path) as pdf:
+            assert [page.get_text().strip() for page in pdf] == [
+                "first page 2",
+                "first page 3",
+                "second page 3",
+                "first page 1",
+            ]
+            assert pdf.get_toc() == [
+                [1, "Pl. I-2", 1],
+                [1, "Pl. II-3", 3],
+                [1, "Letterpress", 4],
+            ]
+
+    with library.local_assembled_pdf(backing, use=False) as local:
+        path = local.path
+        check_reading_copy(path)
+    assert not path.exists()
+
+    opener = Mock()
+    monkeypatch.setattr(subprocess, "run", opener)
+    library.open_assembled_pdf(backing, name="Reading copy")
+    args, kwargs = opener.call_args
+    assert args[0][0] == "open" and kwargs == {"check": True}
+    view = Path(args[0][1])
+    assert view.name == "Reading copy.pdf"
+    check_reading_copy(view)
+
+    with sqlite3.connect(":memory:") as search_db:
+        assert search.__doc__ is not None
+        search_db.executescript(search.__doc__.split("Schema for the database:", 1)[1])
+        monkeypatch.setattr(search, "get_database", lambda: search_db)
+        with pymupdf.open(view) as pdf:
+            pages = [page.get_text() for page in pdf]
+        search.replace_article_pages(1, pages=pages, year=1900, source=backing)
+        (hit,) = search.search("second")
+        assert hit.source == backing and hit.page_num == 3
 
 
 def test_snapshot(catalog: Catalog, tmp_path: Path) -> None:
@@ -919,7 +1004,7 @@ def test_model_bridge_preserves_item_ranges_and_nested_parts(
     assert catalog.primary("item_file", 1) == new
     bound = integration.pdf_reference(article)
     nested = integration.pdf_reference(part)
-    assert bound is not None and nested is not None
+    assert isinstance(bound, PDFReference) and isinstance(nested, PDFReference)
     assert bound.file.sha256 == digest(original)[0] != new.sha256
     assert (bound.start_page, bound.end_page, bound.auxiliary_ranges) == (
         2,

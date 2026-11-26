@@ -63,6 +63,7 @@ class CacheDomain(enum.Enum):
     issn_registry = 29  # Public primary title and medium record
     pubmed_nlmcatalog_search = 30  # Validated NLM Catalog search pages
     pubmed_nlmcatalog_fetch = 31  # Validated NLM Catalog record batches
+    crossref_member = 32  # Crossref /members/{id}
 
 
 KeyT = TypeVar("KeyT")

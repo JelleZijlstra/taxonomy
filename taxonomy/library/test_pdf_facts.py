@@ -124,7 +124,7 @@ def test_lint_downloads_once_then_reuses_facts_and_text(
 
     assert run_lint(inspect) == []
     assert download.call_count == 1
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     sha = pdf.reference.file.sha256
     assert library.catalog.pdf_facts(sha) == json.dumps(
         {
@@ -185,7 +185,7 @@ def test_readonly_lint_computes_without_catalog_writes(
     monkeypatch.setenv("CLIRM_READONLY", "1")
     assert run_lint(pdf.validate) == []
     assert library.catalog.connection.total_changes == before
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     assert library.catalog.pdf_facts(pdf.reference.file.sha256) is None
     assert download.call_count == 1
 
@@ -203,7 +203,7 @@ def test_stale_or_incomplete_facts_recomputed(
     remote: tuple[Library, PDFSource, Mock], raw: str
 ) -> None:
     library, pdf, download = remote
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     library.catalog.save_pdf_facts(pdf.reference.file.sha256, raw)
     assert run_lint(pdf.validate) == []
     assert PDFFacts.load(pdf.reference.file.sha256) == PDFFacts(
@@ -245,7 +245,7 @@ def test_old_schema_remains_readable_until_explicit_migration(
     migrate(db, bucket="test-bucket", region="test-region")
     assert library.catalog.settings["catalog_uuid"] == identity
     assert run_lint(pdf.validate) == []
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     assert PDFFacts.load(pdf.reference.file.sha256) == PDFFacts(
         readable=True, page_count=2, first_page_link=None
     )
@@ -257,7 +257,7 @@ def test_failed_download_does_not_cache_a_negative_fact(
     library, pdf, download = remote
     download.side_effect = OSError("temporary failure")
     assert "temporary failure" in run_lint(pdf.validate)[0]
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     assert library.catalog.pdf_facts(pdf.reference.file.sha256) is None
     download.side_effect = None
     assert run_lint(pdf.validate) == []
@@ -356,7 +356,7 @@ def test_article_lsid_and_item_file_linters_reuse_evicted_pdf(
     )
     assert list(lint.infer_lsid_from_names(art, cfg)) == []
     assert download.call_count == 1
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     assert library.cache.prune(target=0) == [pdf.reference.file.sha256]
     monkeypatch.setenv("CLIRM_READONLY", "1")
     assert list(lint.infer_lsid_from_names(art, cfg)) == []
@@ -369,7 +369,7 @@ def test_matching_index_populates_shared_facts(
 ) -> None:
     library, pdf, download = remote
     assert run_lint(lambda: get_pdf_text_index(pdf, tmp_path / "index")) == []
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     assert library.cache.prune(target=0) == [pdf.reference.file.sha256]
     pdf.select(2, 2).validate()
     assert pdf.facts().first_page_link is None
@@ -389,7 +389,7 @@ def test_virtual_article_validates_cached_item_ranges_offline(
 
     library, pdf, download = remote
     assert run_lint(pdf.validate) == []
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     assert library.cache.prune(target=0) == [pdf.reference.file.sha256]
     monkeypatch.setattr(ItemFile, "get_pdf_source", lambda self: pdf)
     item = ItemFile.virtual(filename="volume.pdf", tags=())
@@ -425,7 +425,7 @@ def test_extraction_keeps_one_lease_and_one_hash_check(
     from .references import verify as verify_file
 
     library, pdf, download = remote
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     ref = pdf.reference.file
     if warm:
         with library.local_file(ref, policy=DownloadPolicy.ALLOW):
@@ -467,7 +467,7 @@ def test_item_url_lint_reuses_facts_offline_without_bhl(
     from taxonomy.db.models import item_file
 
     _, pdf, download = remote
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     PDFFacts(readable=True, page_count=2, first_page_link=cached_link).save(
         pdf.reference.file.sha256
     )
@@ -505,7 +505,7 @@ def test_item_url_lint_keeps_online_bhl_fallback(
     from taxonomy.db.models import item_file
 
     _, pdf, download = remote
-    assert pdf.reference is not None
+    assert isinstance(pdf.reference, PDFReference)
     PDFFacts(readable=True, page_count=2, first_page_link=None).save(
         pdf.reference.file.sha256
     )

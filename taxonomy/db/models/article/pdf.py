@@ -16,6 +16,8 @@ from taxonomy.library.pdf_facts import PDFFacts, inspect_pdf
 from taxonomy.library.references import (
     DownloadPolicy,
     FileRef,
+    MultiPDFReference,
+    PDFBacking,
     PDFReference,
     digest,
     document_download_policy,
@@ -29,7 +31,7 @@ class PDFSource:
     end_page: int | None = None
     auxiliary_ranges: tuple[tuple[int, int], ...] = ()
     immutable_key: str | None = None
-    reference: PDFReference | None = None
+    reference: PDFBacking | None = None
     # Keep facts keyed by file identity while a managed PDF is leased locally.
     _file_sha256: str | None = None
 
@@ -42,26 +44,28 @@ class PDFSource:
         else:
             from taxonomy.library.service import configured_library
 
-            with (
-                configured_library() as library,
-                library.local_file(
-                    self.reference.file,
-                    policy=(
-                        policy if policy is not None else document_download_policy.get()
-                    ),
-                    use=use,
-                ) as path,
-            ):
-                yield PDFSource(
-                    path,
-                    self.start_page,
-                    self.end_page,
-                    self.auxiliary_ranges,
-                    self.immutable_key,
-                    _file_sha256=self.reference.file.sha256,
-                )
+            if policy is None:
+                policy = document_download_policy.get()
+            with configured_library() as library:
+                if isinstance(self.reference, MultiPDFReference):
+                    with library.local_assembled_pdf(
+                        self.reference, policy=policy, use=use
+                    ) as source:
+                        yield source
+                else:
+                    with library.local_file(
+                        self.reference.file, policy=policy, use=use
+                    ) as path:
+                        yield PDFSource(
+                            path,
+                            self.start_page,
+                            self.end_page,
+                            self.auxiliary_ranges,
+                            self.immutable_key,
+                            _file_sha256=self.reference.file.sha256,
+                        )
 
-    def indexed_reference(self) -> PDFReference:
+    def indexed_reference(self) -> PDFBacking:
         if self.reference is not None:
             return self.reference
         sha, size = digest(self.path)
@@ -73,7 +77,11 @@ class PDFSource:
         return ((self.start_page, self.end_page), *self.auxiliary_ranges)
 
     def facts(self) -> PDFFacts:
-        sha = self.reference.file.sha256 if self.reference else self._file_sha256
+        sha = (
+            self.reference.file.sha256
+            if isinstance(self.reference, PDFReference)
+            else self._file_sha256
+        )
         if sha is not None:
             if (facts := PDFFacts.load(sha)) is not None:
                 return facts
@@ -104,6 +112,8 @@ class PDFSource:
             raise ValueError(f"PDF page range exceeds {facts.page_count} pages")
 
     def page_number(self, relative_page: int) -> int:
+        if isinstance(self.reference, MultiPDFReference):
+            return self.reference.page_location(relative_page)[1]
         if relative_page < 1:
             raise ValueError("PDF page number must be positive")
         offset = relative_page - 1
@@ -115,6 +125,10 @@ class PDFSource:
 
     def select(self, start_page: int, end_page: int) -> PDFSource:
         """Select relative pages, preserving gaps in the underlying source."""
+        if isinstance(self.reference, MultiPDFReference):
+            from taxonomy.library.integration import source
+
+            return source(self.reference.select(start_page, end_page))
         if end_page < start_page:
             raise ValueError("PDF page range must be ordered")
         ranges: list[tuple[int, int]] = []

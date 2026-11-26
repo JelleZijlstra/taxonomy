@@ -1,3 +1,4 @@
+import hashlib
 import json
 import mimetypes
 import os
@@ -8,6 +9,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -24,7 +26,9 @@ from .references import (
     DownloadPolicy,
     FileRef,
     IntegrityError,
+    MultiPDFReference,
     PDFReference,
+    decode_pdf_backing,
     digest,
     verify,
 )
@@ -288,6 +292,71 @@ class Library:
                 reference.cache_key(),
             )
 
+    @contextmanager
+    def local_assembled_pdf(
+        self,
+        reference: MultiPDFReference,
+        *,
+        policy: DownloadPolicy = DownloadPolicy.LOCAL_ONLY,
+        use: bool = True,
+    ) -> Iterator[PDFSource]:
+        from taxonomy.db.models.article.pdf import PDFSource
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "article.pdf"
+            self._compose_pdf(reference, path, policy=policy, use=use)
+            yield PDFSource(path, immutable_key=reference.cache_key())
+
+    def _compose_pdf(
+        self,
+        reference: MultiPDFReference,
+        target: Path,
+        *,
+        policy: DownloadPolicy,
+        use: bool,
+    ) -> None:
+        import pymupdf
+
+        with pymupdf.open() as combined:
+            bookmarks = []
+            for file, segments in groupby(
+                reference.segments, key=lambda s: s.reference.file
+            ):
+                with (
+                    self.local_file(file, policy=policy, use=use) as path,
+                    pymupdf.open(path) as pdf,
+                ):
+                    for segment in segments:
+                        ref = segment.reference
+                        assert ref.end_page is not None
+                        if not pdf.is_pdf or pdf.needs_pass or ref.end_page > len(pdf):
+                            raise ValueError(
+                                f"Invalid source PDF range: {segment.locator or ref}"
+                            )
+                        if segment.locator:
+                            bookmarks.append([1, segment.locator, len(combined) + 1])
+                        combined.insert_pdf(
+                            pdf, from_page=ref.start_page - 1, to_page=ref.end_page - 1
+                        )
+            if bookmarks:
+                combined.set_toc(bookmarks)
+            combined.save(target)
+
+    def open_assembled_pdf(self, reference: MultiPDFReference, *, name: str) -> None:
+        if Path(name).name != name or name in ("", ".", ".."):
+            raise ValueError("Display name must be a filename")
+        digest = hashlib.sha256(reference.cache_key().encode()).hexdigest()
+        directory = self.cache.root / "views" / "assembled" / digest
+        display_name = name.removesuffix(".pdf").encode()[:230].decode(errors="ignore")
+        target = directory / f"{display_name}.pdf"
+        self.cache.check_path(target)
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+            path = Path(temporary) / "article.pdf"
+            self._compose_pdf(reference, path, policy=DownloadPolicy.ALLOW, use=True)
+            path.replace(target)
+        subprocess.run(["open", str(target)], check=True)
+
     def open(
         self,
         reference: FileRef,
@@ -457,7 +526,7 @@ class Library:
                 self.check_operation(edit)
                 backing = self.catalog.backing(owner_id) if owner == "article" else None
                 old_backing = (
-                    PDFReference.from_json(edit["expected_backing"])
+                    decode_pdf_backing(edit["expected_backing"])
                     if edit.get("expected_backing")
                     else None
                 )

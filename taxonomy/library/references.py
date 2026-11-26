@@ -2,11 +2,13 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 
 class LibraryError(Exception):
@@ -171,12 +173,139 @@ class PDFReference:
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)
 
+    def files(self) -> tuple[FileRef, ...]:
+        return (self.file,)
+
+    def map_files(self, fn: Callable[[FileRef], FileRef]) -> PDFReference:
+        return replace(self, file=fn(self.file))
+
     @classmethod
     def from_json(cls, value: str) -> PDFReference:
-        data = json.loads(value)
+        return cls._from_dict(json.loads(value))
+
+    @classmethod
+    def _from_dict(cls, data: dict[str, Any]) -> PDFReference:
         return cls(
             FileRef(**data["file"]),
             data["start_page"],
             data["end_page"],
             tuple(tuple(pair) for pair in data["auxiliary_ranges"]),
         )
+
+
+@dataclass(frozen=True)
+class PDFSegment:
+    reference: PDFReference
+    locator: str = ""
+
+    def __post_init__(self) -> None:
+        if self.reference.end_page is None or self.reference.auxiliary_ranges:
+            raise ValueError("Each PDF segment must be one bounded range")
+
+    @property
+    def page_count(self) -> int:
+        assert self.reference.end_page is not None
+        return self.reference.end_page - self.reference.start_page + 1
+
+
+@dataclass(frozen=True)
+class MultiPDFReference:
+    """An ordered reading sequence with immutable file and page provenance."""
+
+    segments: tuple[PDFSegment, ...]
+
+    def __post_init__(self) -> None:
+        if not self.segments:
+            raise ValueError("A PDF backing requires at least one segment")
+        by_file: dict[str, list[tuple[int, int]]] = {}
+        for segment in self.segments:
+            ref = segment.reference
+            assert ref.end_page is not None
+            by_file.setdefault(ref.file.sha256, []).append(
+                (ref.start_page, ref.end_page)
+            )
+        if any(
+            left[1] >= right[0]
+            for ranges in by_file.values()
+            for left, right in pairwise(sorted(ranges))
+        ):
+            raise ValueError("Overlapping ranges from the same PDF")
+
+    @property
+    def page_count(self) -> int:
+        return sum(segment.page_count for segment in self.segments)
+
+    def files(self) -> tuple[FileRef, ...]:
+        return tuple(dict.fromkeys(segment.reference.file for segment in self.segments))
+
+    def map_files(self, fn: Callable[[FileRef], FileRef]) -> MultiPDFReference:
+        files = {file: fn(file) for file in self.files()}
+        return MultiPDFReference(
+            tuple(
+                replace(
+                    segment, reference=segment.reference.map_files(files.__getitem__)
+                )
+                for segment in self.segments
+            )
+        )
+
+    def cache_key(self) -> str:
+        selection = json.dumps(
+            [
+                (segment.reference.cache_key(), segment.locator)
+                for segment in self.segments
+            ]
+        )
+        return f"library-multi-pdf-v1:{hashlib.sha256(selection.encode()).hexdigest()}"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), sort_keys=True)
+
+    def page_location(self, page: int) -> tuple[PDFSegment, int]:
+        if page < 1:
+            raise ValueError("PDF page number must be positive")
+        for segment in self.segments:
+            if page <= segment.page_count:
+                return segment, segment.reference.start_page + page - 1
+            page -= segment.page_count
+        raise ValueError("PDF page number exceeds selected range")
+
+    def select(self, start: int, end: int) -> MultiPDFReference:
+        if not 1 <= start <= end <= self.page_count:
+            raise ValueError("Invalid selection within combined PDF")
+        segments = []
+        for segment in self.segments:
+            if start <= segment.page_count:
+                ref = segment.reference
+                segments.append(
+                    replace(
+                        segment,
+                        reference=replace(
+                            ref,
+                            start_page=ref.start_page + max(1, start) - 1,
+                            end_page=ref.start_page + min(end, segment.page_count) - 1,
+                        ),
+                    )
+                )
+            start -= segment.page_count
+            end -= segment.page_count
+            if end <= 0:
+                break
+        return MultiPDFReference(tuple(segments))
+
+
+type PDFBacking = PDFReference | MultiPDFReference
+
+
+def decode_pdf_backing(value: str) -> PDFBacking:
+    data = json.loads(value)
+    if "segments" not in data:
+        return PDFReference._from_dict(data)
+    return MultiPDFReference(
+        tuple(
+            PDFSegment(
+                PDFReference._from_dict(segment["reference"]), segment["locator"]
+            )
+            for segment in data["segments"]
+        )
+    )

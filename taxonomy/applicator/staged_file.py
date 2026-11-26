@@ -1,4 +1,4 @@
-"""Guarded intake disposition and replacement of damaged Article PDFs."""
+"""Guarded intake disposition and installation of Article PDFs."""
 
 from __future__ import annotations
 
@@ -11,13 +11,28 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from taxonomy import config
+from taxonomy.applicator.article import _is_catalog_folder
+from taxonomy.db.constants import ArticleKind
 from taxonomy.db.models import Article
+from taxonomy.db.models.article import ArticleTag
+from taxonomy.db.models.article.name_parser import get_name_parser
 from taxonomy.library.integration import primary
+from taxonomy.library.launchers import Launcher, safe_path
+from taxonomy.library.pdf_facts import inspect_pdf
+from taxonomy.library.references import (
+    DownloadPolicy,
+    FileRef,
+    LibraryError,
+    document_download_policy,
+)
+from taxonomy.library.service import configured_library
 
 SCHEMA_VERSION = 1
 MOVE_TO_NOT_CATALOGED = "move_to_not_cataloged"
 REPLACE_ARTICLE_FILE = "replace_article_file"
-ALLOWED_ACTIONS = {MOVE_TO_NOT_CATALOGED, REPLACE_ARTICLE_FILE}
+ATTACH_ARTICLE_FILE = "attach_article_file"
+ARTICLE_FILE_ACTIONS = {ATTACH_ARTICLE_FILE, REPLACE_ARTICLE_FILE}
+ALLOWED_ACTIONS = {MOVE_TO_NOT_CATALOGED, *ARTICLE_FILE_ACTIONS}
 ALLOWED_CONFIDENCES = {"high", "medium", "low"}
 
 
@@ -53,7 +68,12 @@ class ArticleFileSpec:
     article_id: int
     name: str
     path: str | None
-    old_file: FileSpec
+    old_file: FileSpec | None = None
+    destination_folder: str | None = None
+
+    @property
+    def pdf_name(self) -> str:
+        return self.name + ".pdf"
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +189,8 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     }
     if action == REPLACE_ARTICLE_FILE:
         allowed_fields.update({"article", "old_file"})
+    elif action == ATTACH_ARTICLE_FILE:
+        allowed_fields.update({"article", "destination_folder"})
     if set(data) != allowed_fields:
         unknown = set(data) - allowed_fields
         raise RecommendationError(
@@ -206,6 +228,10 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             raise RecommendationError(
                 f"line {line_number}: replacement destination comes from the Article"
             )
+        if action == ATTACH_ARTICLE_FILE:
+            raise RecommendationError(
+                f"line {line_number}: PDF filename comes from the Article"
+            )
         if not isinstance(destination_name, str) or not destination_name:
             raise RecommendationError(
                 f"line {line_number}: file.destination_name must be a nonempty string"
@@ -214,24 +240,31 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             destination_name, label="file.destination_name", line=line_number
         )
     article_spec = None
-    if action == REPLACE_ARTICLE_FILE:
+    if action in ARTICLE_FILE_ACTIONS:
         article_data = _object(
             _required(data, "article", line_number), "article", line_number
         )
+        article_id = _required_int(article_data, "id", line_number)
+        path = article_data.get("path")
+        name = _required_str(article_data, "name", line_number)
+        if (
+            set(article_data) != {"id", "name", "path"}
+            or article_id <= 0
+            or (path is not None and not isinstance(path, str))
+        ):
+            raise RecommendationError(
+                f"line {line_number}: invalid Article id, name or path guard"
+            )
+        article_spec = ArticleFileSpec(article_id, name, path)
+    if action == REPLACE_ARTICLE_FILE:
+        assert article_spec is not None
         old_data = _object(
             _required(data, "old_file", line_number), "old_file", line_number
         )
-        if set(article_data) != {"id", "name", "path"} or set(old_data) != {
-            "sha256",
-            "size",
-        }:
+        if set(old_data) != {"sha256", "size"}:
             raise RecommendationError(
-                f"line {line_number}: replacement requires article id/name/path and old_file sha256/size"
+                f"line {line_number}: replacement requires old_file sha256/size"
             )
-        article_id = _required_int(article_data, "id", line_number)
-        path = article_data["path"]
-        if article_id <= 0 or (path is not None and not isinstance(path, str)):
-            raise RecommendationError(f"line {line_number}: invalid Article id or path")
         old_sha = _required_str(old_data, "sha256", line_number).lower()
         old_size = _required_int(old_data, "size", line_number)
         if (
@@ -246,12 +279,25 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             raise RecommendationError(
                 f"line {line_number}: replacement must differ from old file"
             )
-        article_spec = ArticleFileSpec(
-            article_id,
-            _required_str(article_data, "name", line_number),
-            path,
-            FileSpec("", old_sha, old_size),
-        )
+        article_spec = replace(article_spec, old_file=FileSpec("", old_sha, old_size))
+    elif action == ATTACH_ARTICLE_FILE:
+        assert article_spec is not None
+        folder = _required_str(data, "destination_folder", line_number)
+        _plain_filename(article_spec.name, label="article.name", line=line_number)
+        if (
+            article_spec.path is not None
+            or not article_spec.name.isascii()
+            or "\\" in article_spec.name
+            or get_name_parser(article_spec.name).extension
+            or get_name_parser(article_spec.pdf_name).get_errors()
+            or any(part in {"", ".", ".."} for part in folder.split("/"))
+            or "\\" in folder
+            or "\x00" in folder
+        ):
+            raise RecommendationError(
+                f"line {line_number}: expected an unfiled reference and a valid catalog folder"
+            )
+        article_spec = replace(article_spec, destination_folder=folder)
     return Recommendation(
         line_number,
         action,
@@ -308,7 +354,7 @@ def build_plan(
     actions: list[PlannedAction] = []
     seen_sources: set[Path] = set()
     seen_destinations: set[Path] = set()
-    replaced_articles: set[int] = set()
+    changed_articles: set[int] = set()
     for recommendation in recommendations:
         line = recommendation.line_number
         source_rel = _safe_relative_path(recommendation.file.source_path, line=line)
@@ -324,16 +370,25 @@ def build_plan(
                 f"line {line}: staged file resolves outside "
                 f"{recommendation.file.source_root}: {source}"
             )
-        if recommendation.action == REPLACE_ARTICLE_FILE:
-            action = _plan_replacement(recommendation, source, get_article)
+        if recommendation.action in ARTICLE_FILE_ACTIONS:
             assert recommendation.article is not None
             identity = recommendation.article.article_id
-            if resolved_source in seen_sources or identity in replaced_articles:
+            if resolved_source in seen_sources or identity in changed_articles:
+                kind = (
+                    "replacement"
+                    if recommendation.action == REPLACE_ARTICLE_FILE
+                    else "attachment"
+                )
                 raise RecommendationError(
-                    f"line {line}: duplicate replacement source or destination"
+                    f"line {line}: duplicate {kind} source or destination"
                 )
             seen_sources.add(resolved_source)
-            replaced_articles.add(identity)
+            changed_articles.add(identity)
+            action = (
+                _plan_attachment(recommendation, source, get_article)
+                if recommendation.action == ATTACH_ARTICLE_FILE
+                else _plan_replacement(recommendation, source, get_article)
+            )
             actions.append(action)
             continue
         destination_name = recommendation.file.destination_name or source.name
@@ -388,11 +443,76 @@ def build_plan(
     )
 
 
+def _installed_pdf(file: FileRef | None, spec: FileSpec) -> bool:
+    return file is not None and (file.sha256, file.size_bytes, file.media_type) == (
+        spec.sha256,
+        spec.size,
+        "application/pdf",
+    )
+
+
+def _plan_attachment(
+    row: Recommendation, source: Path, get_article: Callable[[int], Article]
+) -> PlannedAction:
+    spec = row.article
+    assert spec is not None and spec.destination_folder is not None
+    article = get_article(spec.article_id)
+    state = (article.name, article.path, article.kind)
+    file = primary(article)
+    installed = state == (
+        spec.pdf_name,
+        spec.destination_folder,
+        ArticleKind.electronic,
+    )
+    valid = (
+        _installed_pdf(file, row.file)
+        if installed
+        else state == (spec.name, spec.path, ArticleKind.reference)
+        and file is None
+        and not article.has_pdf()
+        and not article.has_tag(ArticleTag.ItemFile)
+    )
+    if not valid:
+        raise RecommendationError(
+            f"line {row.line_number}: Article placement or PDF backing changed"
+        )
+    if not installed and not _is_catalog_folder(spec.destination_folder):
+        raise RecommendationError(f"line {row.line_number}: unknown catalog folder")
+    for candidate in Article.select().filter(
+        Article.name.is_in((spec.name, spec.pdf_name))
+    ):
+        if candidate.id != article.id and not (
+            candidate.name == spec.name
+            and installed
+            and candidate.kind is ArticleKind.redirect
+            and candidate.parent == article
+        ):
+            raise RecommendationError(
+                f"line {row.line_number}: Article name already in use: {candidate.name!r}"
+            )
+    if source.is_symlink():
+        raise RecommendationError(
+            f"line {row.line_number}: symlinked files are not supported"
+        )
+    if not installed or source.exists():
+        _check_file(source, row.file, line=row.line_number, label="intake PDF")
+        facts = inspect_pdf(source)
+        if (
+            source.suffix.lower() != ".pdf"
+            or not facts.readable
+            or facts.page_count == 0
+        ):
+            raise RecommendationError(
+                f"line {row.line_number}: expected a readable intake PDF"
+            )
+    return PlannedAction(row, source, None, installed, article)
+
+
 def _plan_replacement(
     row: Recommendation, source: Path, get_article: Callable[[int], Article]
 ) -> PlannedAction:
     spec = row.article
-    assert spec is not None
+    assert spec is not None and spec.old_file is not None
     article = get_article(spec.article_id)
     line = row.line_number
     if article.name != spec.name or article.path != spec.path or not article.ispdf():
@@ -421,13 +541,82 @@ def _refresh_article(article: Article) -> None:
     article.index_pdf_for_search(force_extract=True)
 
 
+def _execute_attachment(
+    action: PlannedAction, refresh_article: Callable[[Article], None]
+) -> None:
+    row, article = action.recommendation, action.article
+    spec = row.article
+    assert (
+        article is not None and spec is not None and spec.destination_folder is not None
+    )
+    article.clirm.check_writable()
+    article.load()
+    planned = _plan_attachment(row, action.source_path, lambda _: article)
+    try:
+        with configured_library(writable=True) as library:
+            catalog = library.catalog
+            expected_launcher = Launcher(catalog.settings["catalog_uuid"], article.id)
+            path = Path(spec.destination_folder) / (spec.pdf_name + ".taxonomy")
+            root = config.get_options().launcher_path
+            previous = Path(spec.name + ".taxonomy")
+            for relative in (path, previous):
+                target = safe_path(root, relative)
+                if (
+                    target.exists()
+                    and Launcher.read(target, expected_launcher.catalog_uuid)
+                    != expected_launcher
+                ):
+                    raise RecommendationError(
+                        f"Launcher already belongs to another Article: {target}"
+                    )
+            file = (
+                catalog.primary("article", article.id)
+                if planned.already_applied
+                else library.stage(action.source_path)
+            )
+            if file is None or not _installed_pdf(file, row.file):
+                raise RecommendationError("Intake PDF changed after planning")
+            catalog.attach_article_pdf(
+                article.id,
+                file,
+                name=spec.name,
+                folder=spec.destination_folder,
+                reason=row.reason,
+            )
+            if library.cache.staging_path(file).exists():
+                library.record_staging_owner(file, "article", article.id)
+            if action.source_path.exists():
+                library.journal(
+                    file,
+                    original=str(action.source_path.resolve()),
+                    owner="article",
+                    owner_id=article.id,
+                )
+        article.load()
+        article.write_launcher(previous=previous)
+        alias = Article.maybe_get(spec.name)
+        if alias is None:
+            Article.create_redirect_static(spec.name, article)
+        elif alias.kind is not ArticleKind.redirect or alias.parent != article:
+            raise RecommendationError(
+                f"Original Article name already in use: {spec.name!r}"
+            )
+        if planned.already_applied:
+            with document_download_policy.set(DownloadPolicy.ALLOW):
+                refresh_article(article)
+        else:
+            refresh_article(article)
+    except (LibraryError, ValueError, OSError) as exc:
+        raise RecommendationError(f"line {row.line_number}: {exc}") from exc
+
+
 def _execute_replacement(
     action: PlannedAction, refresh_article: Callable[[Article], None]
 ) -> None:
     row = action.recommendation
     spec = row.article
     article = action.article
-    assert spec is not None and article is not None
+    assert spec is not None and spec.old_file is not None and article is not None
     if not article.is_virtual:
         article.reload()
     if article.name != spec.name or article.path != spec.path or not article.ispdf():
@@ -460,12 +649,18 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
             print(
                 f"line={row.line_number} action={row.action} confidence={row.confidence} Article={row.article.article_id} name={row.article.name!r} path={row.article.path!r} source={row.file.source_path!r}"
             )
-            print(
-                f"  old sha256={row.article.old_file.sha256} size={row.article.old_file.size}; replacement sha256={row.file.sha256} size={row.file.size}"
-            )
-            print(
-                "  Preserve old PDF in Not to be cataloged; refresh PDF text and search index."
-            )
+            if row.article.old_file is not None:
+                print(
+                    f"  old sha256={row.article.old_file.sha256} size={row.article.old_file.size}; replacement sha256={row.file.sha256} size={row.file.size}"
+                )
+                print(
+                    "  Preserve old PDF in Not to be cataloged; refresh PDF text and search index."
+                )
+            else:
+                print(f"  PDF sha256={row.file.sha256} size={row.file.size}")
+                print(
+                    f"  Attach as {row.article.destination_folder}/{row.article.pdf_name}, with a redirect from the old name."
+                )
             print(f"  Reason: {row.reason}")
             for evidence in row.evidence:
                 print(f"  {evidence.kind}: {evidence.text}")
@@ -485,18 +680,28 @@ def execute_plan(
     refresh_article: Callable[[Article], None] = _refresh_article,
 ) -> None:
     for action in plan.actions:
+        row = action.recommendation
+        attachment = row.article if row.action == ATTACH_ARTICLE_FILE else None
         status = (
             "ALREADY_APPLIED"
             if action.already_applied
-            else ("APPLY" if apply else "WOULD_MOVE")
+            else ("APPLY" if apply else "WOULD_ATTACH" if attachment else "WOULD_MOVE")
+        )
+        destination = (
+            f"{attachment.destination_folder}/{attachment.pdf_name}"
+            if attachment is not None
+            else str(action.destination_path)
         )
         print(
-            f"{status} action={action.recommendation.action} "
+            f"{status} action={row.action} "
             f"source={str(action.source_path)!r} "
-            f"destination={str(action.destination_path)!r} "
-            f"sha256={action.recommendation.file.sha256}"
+            f"destination={destination!r} "
+            f"sha256={row.file.sha256}"
         )
         if not apply:
+            continue
+        if action.recommendation.action == ATTACH_ARTICLE_FILE:
+            _execute_attachment(action, refresh_article)
             continue
         if action.recommendation.action == REPLACE_ARTICLE_FILE:
             _execute_replacement(action, refresh_article)

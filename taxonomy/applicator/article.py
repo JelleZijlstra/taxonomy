@@ -924,6 +924,7 @@ def build_plan(
     item_file_references: Mapping[str, BaseModel] | None = None,
     item_file_paths: Mapping[str, Path] | None = None,
     get_item_file_by_id: Callable[[int], ItemFile] = _get_item_file_by_id,
+    item_file_volume_additions: Mapping[int, set[str]] | None = None,
     initial_citation_groups: Iterable[PlannedCitationGroup] = (),
 ) -> RecommendationPlan:
     resolved_options: OptionsLike = options or config.get_options()
@@ -1247,9 +1248,11 @@ def build_plan(
                 raise RecommendationError(
                     f"line {line}: CitationGroup mismatch with ItemFile"
                 )
+            added_volumes = (item_file_volume_additions or {}).get(item.id, set())
             if fields.get("series") != item.series or (
                 (volume := fields.get("volume")) is not None
                 and volume not in item.get_allowed_volumes()
+                and volume not in added_volumes
             ):
                 raise RecommendationError(
                     f"line {line}: series or volume mismatch with ItemFile"

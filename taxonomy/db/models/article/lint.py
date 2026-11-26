@@ -1147,7 +1147,7 @@ def check_item_file_pdf(art: Article, cfg: LintConfig) -> Iterable[str]:
                             extra,
                         )
                     )
-                    if item_source.reference is not None
+                    if isinstance(item_source.reference, PDFReference)
                     else PDFSource(
                         item_source.path, tag.start_page, tag.end_page, extra
                     )
