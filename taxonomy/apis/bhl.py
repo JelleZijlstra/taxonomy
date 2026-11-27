@@ -32,10 +32,9 @@ def get_titles_data(*, force: bool = False) -> list[dict[str, str]]:
     cache_file = cache_dir / "titles.txt"
     if force or not cache_file.exists():
         data = httpx.get("https://www.biodiversitylibrary.org/Data/TSV/title.txt").text
-        cache_file.write_text(data)
-    with cache_file.open() as file:
-        file.read(1)  # BOM or something
-        return list(csv.DictReader(file, delimiter="\t"))
+        cache_file.write_text(data, encoding="utf-8")
+    with cache_file.open(encoding="utf-8-sig", newline="") as file:
+        return list(csv.DictReader(file, delimiter="\t", quoting=csv.QUOTE_NONE))
 
 
 @functools.cache

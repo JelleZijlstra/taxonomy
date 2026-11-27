@@ -3626,15 +3626,9 @@ def test_nonpoint_geonames_feature_does_not_block_nominatim_inference(
         "_get_geonames_coordinate_matches",
         Mock(return_value=[_geonames_candidate(feature_class="H", feature_code="STM")]),
     )
-    monkeypatch.setattr(
-        nominatim,
-        "search",
-        Mock(
-            return_value=[
-                _nominatim_result(latitude="38.0615885", longitude="-122.6985975")
-            ]
-        ),
-    )
+    result = _nominatim_result(latitude="38.0615885", longitude="-122.6985975")
+    monkeypatch.setattr(nominatim, "search", Mock(return_value=[result]))
+    monkeypatch.setattr(nominatim, "lookup", Mock(return_value=result))
     monkeypatch.setattr(model_lint, "is_network_available", lambda: True)
     monkeypatch.setattr(
         coordinate_lint, "check_extent_in_region", lambda extent, region, **kwargs: ()
@@ -4138,6 +4132,10 @@ def test_general_location_infers_nominatim_bounding_box(
     )
     search = Mock(return_value=[result])
     monkeypatch.setattr(nominatim, "search", search)
+    lookup = Mock(return_value=result)
+    monkeypatch.setattr(nominatim, "lookup", lookup)
+    clear_search_cache = Mock()
+    monkeypatch.setattr(nominatim, "clear_search_cache", clear_search_cache)
     monkeypatch.setattr(model_lint, "is_network_available", lambda: True)
     monkeypatch.setattr(
         coordinate_lint, "check_extent_in_region", lambda extent, region, **kwargs: ()
@@ -4158,6 +4156,79 @@ def test_general_location_infers_nominatim_bounding_box(
     search.assert_called_once_with(
         "Nicobar Islands, Andaman and Nicobar Islands, India"
     )
+    lookup.assert_called_once_with("relation", 1)
+    clear_search_cache.assert_not_called()
+
+
+@pytest.mark.parametrize("replacement_resolves", [True, False])
+def test_general_location_refreshes_search_when_nominatim_relation_is_missing(
+    monkeypatch: pytest.MonkeyPatch, *, replacement_resolves: bool
+) -> None:
+    kenya = _make_region("Kenya", RegionKind.country)
+    recent = SimpleNamespace(name="Recent")
+    loc = _location_without_coordinates(
+        name="Rift Valley (Kenya)",
+        region=kenya,
+        min_period=recent,
+        max_period=recent,
+        general=True,
+    )
+    loc.tags = (LocationTag.General,)  # type: ignore[assignment]
+    stale = _nominatim_result(
+        latitude="0.7",
+        longitude="36.0",
+        name="Rift Valley",
+        category="boundary",
+        feature_type="historic:administrative",
+        display_name="Rift Valley, Kenya",
+        country="Kenya",
+        osm_type="relation",
+        osm_id=16261644,
+        bounding_box=("-3.1961469", "4.62", "33.9877616", "38.0792899"),
+    )
+    replacement = dataclasses.replace(
+        stale,
+        osm_id=21282310,
+        bounding_box=("-3.1961469", "5.45808", "33.9877616", "38.0792899"),
+    )
+    api = Mock()
+    api.search.side_effect = [[stale], [replacement]]
+    api.lookup.side_effect = [None, replacement if replacement_resolves else None]
+    monkeypatch.setattr(nominatim, "search", api.search)
+    monkeypatch.setattr(nominatim, "lookup", api.lookup)
+    monkeypatch.setattr(nominatim, "clear_search_cache", api.clear_search_cache)
+    monkeypatch.setattr(model_lint, "is_network_available", lambda: True)
+    monkeypatch.setattr(
+        coordinate_lint, "check_extent_in_region", Mock(return_value=())
+    )
+
+    messages = list(
+        location_lint.check_nominatim_general_coordinates(loc, LintConfig(autofix=True))
+    )
+
+    assert api.mock_calls == [
+        call.search("Rift Valley, Kenya"),
+        call.lookup("relation", 16261644),
+        call.clear_search_cache("Rift Valley, Kenya"),
+        call.search("Rift Valley, Kenya"),
+        call.lookup("relation", 21282310),
+    ]
+    if replacement_resolves:
+        assert messages == []
+        assert loc.latitude == "3.1961469°S-5.45808°N"
+        assert loc.longitude == "33.9877616°E-38.0792899°E"
+        assert list(loc.tags) == [
+            LocationTag.General,
+            LocationTag.CoordinatesFromNominatim(
+                "relation", 21282310, "boundary", use_bounding_box=True
+            ),
+        ]
+    else:
+        assert len(messages) == 1
+        assert "cannot find relation 21282310" in str(messages[0])
+        assert loc.latitude is None
+        assert loc.longitude is None
+        assert loc.tags == (LocationTag.General,)
 
 
 def test_general_location_infers_nominatim_water_lake_bounding_box(
@@ -4186,6 +4257,7 @@ def test_general_location_infers_nominatim_water_lake_bounding_box(
     )
     search = Mock(return_value=[result])
     monkeypatch.setattr(nominatim, "search", search)
+    monkeypatch.setattr(nominatim, "lookup", Mock(return_value=result))
     monkeypatch.setattr(model_lint, "is_network_available", lambda: True)
     monkeypatch.setattr(
         coordinate_lint, "check_extent_in_region", lambda extent, region, **kwargs: ()
@@ -4241,6 +4313,7 @@ def test_general_location_prefers_bbox_containing_all_exact_matches(
     monkeypatch.setattr(
         nominatim, "search", Mock(return_value=[small_islet, broad_river, small_river])
     )
+    monkeypatch.setattr(nominatim, "lookup", Mock(return_value=broad_river))
     monkeypatch.setattr(
         coordinate_lint, "check_extent_in_region", Mock(return_value=())
     )
@@ -4311,6 +4384,7 @@ def test_general_location_proposes_replacing_point_with_nominatim_bounding_box(
         bounding_box=("6.7562674", "9.2562168", "92.7186468", "93.9468357"),
     )
     monkeypatch.setattr(nominatim, "search", Mock(return_value=[result]))
+    monkeypatch.setattr(nominatim, "lookup", Mock(return_value=result))
     monkeypatch.setattr(model_lint, "is_network_available", lambda: True)
     monkeypatch.setattr(
         coordinate_lint, "check_extent_in_region", lambda extent, region, **kwargs: ()
@@ -4658,6 +4732,7 @@ def test_location_infers_coordinates_from_nominatim(
     settlement = _nominatim_result(latitude="38.0615885", longitude="-122.6985975")
     search = Mock(return_value=[boundary, settlement])
     monkeypatch.setattr(nominatim, "search", search)
+    monkeypatch.setattr(nominatim, "lookup", Mock(return_value=settlement))
     monkeypatch.setattr(model_lint, "is_network_available", lambda: True)
     monkeypatch.setattr(
         coordinate_lint, "check_extent_in_region", lambda extent, region, **kwargs: ()
@@ -4679,12 +4754,10 @@ def test_nominatim_search_removes_location_disambiguator(
     loc = _location_without_coordinates(
         name="Nicasio (Marin County, California)", region=_marin_county()
     )
-    search = Mock(
-        return_value=[
-            _nominatim_result(latitude="38.0615885", longitude="-122.6985975")
-        ]
-    )
+    result = _nominatim_result(latitude="38.0615885", longitude="-122.6985975")
+    search = Mock(return_value=[result])
     monkeypatch.setattr(nominatim, "search", search)
+    monkeypatch.setattr(nominatim, "lookup", Mock(return_value=result))
     monkeypatch.setattr(model_lint, "is_network_available", lambda: True)
     monkeypatch.setattr(
         coordinate_lint, "check_extent_in_region", lambda extent, region, **kwargs: ()
@@ -5601,19 +5674,17 @@ def test_location_applies_nominatim_locality_offset(
     loc = _location_without_coordinates(name="Monterey: 8 mi E", region=county)
     base_latitude = "36.600238"
     base_longitude = "-121.894676"
-    search = Mock(
-        return_value=[
-            _nominatim_result(
-                name="Monterey",
-                latitude=base_latitude,
-                longitude=base_longitude,
-                county="Monterey County",
-                feature_type="city",
-                display_name="Monterey, Monterey County, California, United States",
-            )
-        ]
+    result = _nominatim_result(
+        name="Monterey",
+        latitude=base_latitude,
+        longitude=base_longitude,
+        county="Monterey County",
+        feature_type="city",
+        display_name="Monterey, Monterey County, California, United States",
     )
+    search = Mock(return_value=[result])
     monkeypatch.setattr(nominatim, "search", search)
+    monkeypatch.setattr(nominatim, "lookup", Mock(return_value=result))
     monkeypatch.setattr(model_lint, "is_network_available", lambda: True)
     monkeypatch.setattr(
         coordinate_lint, "check_extent_in_region", lambda extent, region, **kwargs: ()

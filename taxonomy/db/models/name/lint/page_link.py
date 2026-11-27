@@ -3,8 +3,9 @@ import subprocess
 from collections.abc import Iterable
 
 from taxonomy import getinput, urlparse
-from taxonomy.apis import bhl
+from taxonomy.apis import bhl, bhl_books
 from taxonomy.db import models
+from taxonomy.db.constants import ArticleType
 from taxonomy.db.models.article import Article, ArticleTag
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.classification_entry.ce import ClassificationEntryTag
@@ -385,6 +386,35 @@ def get_candidate_bhl_pages(
             return
         title_ids = cg.get_bhl_title_ids()
         if not title_ids:
+            if (
+                nam.original_citation is None
+                and cg.type is ArticleType.BOOK
+                and nam.verbatim_citation
+                and (book_year := nam.valid_numeric_year()) is not None
+            ):
+                linked_pages = _get_pages_with_links(nam)
+                book_pages = dict.fromkeys(get_unique_page_text(nam.page_described))
+                authors = nam.get_authors()
+                yield from (
+                    candidate
+                    for candidate in bhl_books.find_book_pages(
+                        nam.verbatim_citation,
+                        year=book_year,
+                        authors=[
+                            surname
+                            for author in authors
+                            for surname in (
+                                author.family_name,
+                                author.get_transliterated_family_name(),
+                            )
+                        ],
+                        volume=structured_cite.volume if structured_cite else None,
+                        pages=[page for page in book_pages if page not in linked_pages],
+                        names=contains_text,
+                    )
+                    if candidate.page_id not in known_pages
+                )
+                return
             if verbose:
                 print(f"{nam}: Skip because citation group has no BHLBibliography tag")
             return
