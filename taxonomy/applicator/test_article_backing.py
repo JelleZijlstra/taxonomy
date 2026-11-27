@@ -19,9 +19,9 @@ import pytest
 from scripts import apply_recommendations as cli
 from taxonomy import config
 from taxonomy.applicator import article, generic, item_file
-from taxonomy.db.constants import ArticleKind, ArticleType
-from taxonomy.db.models import Article, CitationGroup, ItemFile, Name, Person
-from taxonomy.db.models.article import ArticleTag
+from taxonomy.db.constants import AgeClass, ArticleKind, ArticleType, Rank
+from taxonomy.db.models import Article, CitationGroup, ItemFile, Name, Person, Taxon
+from taxonomy.db.models.article import ArticleTag, folder_validator
 from taxonomy.db.models.article.lint import check_item_file_pdf
 from taxonomy.db.models.article.test_item_file import make_pdf
 from taxonomy.db.models.base import LintConfig
@@ -65,6 +65,11 @@ def paper_row(cg: CitationGroup) -> dict[str, Any]:
 
 @pytest.fixture
 def bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    mammal = Taxon.virtual(
+        valid_name="Mammalia", rank=Rank.class_, age=AgeClass.extant, parent=None
+    )
+    validator = folder_validator.FolderValidator([mammal], [], [], [("Mammalia",)])
+    monkeypatch.setattr(folder_validator, "get_validator", Mock(return_value=validator))
     options = SimpleNamespace(
         new_path=tmp_path / "new", item_file_path=tmp_path / "items"
     )
@@ -194,7 +199,7 @@ def test_bundle_planning_execution_and_retry(
     paper = plans.references["paper"]
     assert isinstance(paper, Article)
     assert paper.kind is ArticleKind.reference
-    assert paper.path is None
+    assert paper.path == "Mammalia"
     pdf_source = paper.get_pdf_source()
     assert pdf_source is not None
     # Preview must read the verified intake file before any library installation.
@@ -210,6 +215,7 @@ def test_bundle_planning_execution_and_retry(
     assert bundle.source.exists()
     assert len(bundle.items) == len(bundle.articles) == len(bundle.indexed) == 1
     actual = bundle.articles[0]
+    assert actual.path == paper.path
     assert (
         next(iter(actual.get_tags(actual.tags, ArticleTag.ItemFile))).item_file
         is bundle.items[0]
@@ -218,9 +224,13 @@ def test_bundle_planning_execution_and_retry(
     assert result.references["paper"] is actual
     assert bundle.source.exists()
     assert not list(bundle.options.item_file_path.iterdir())
+    get_validator = Mock(return_value=folder_validator.FolderValidator([], [], [], []))
+    monkeypatch.setattr(folder_validator, "get_validator", get_validator)
     retry = cli.build_plans(rows)
     assert isinstance(retry, cli.UnifiedRecommendationPlan)
     assert retry.article.actions[0].already_applied
+    assert retry.article.actions[0].path == "Mammalia"
+    get_validator.assert_not_called()
     assert retry.item_file.actions[0].already_applied
     cli.execute_plans(retry, apply=True)
     assert len(bundle.items) == len(bundle.articles) == 1

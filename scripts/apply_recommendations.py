@@ -1919,23 +1919,23 @@ def _validate_unique_intake_sources(
     seen: dict[Path, tuple[int, str]] = {}
     destinations: dict[Path, int] = {}
     actions: tuple[Any, ...] = (
-        *(action for action in article_plan.actions if action.source_path is not None),
+        *article_plan.actions,
         *item_file_plan.actions,
         *staged_file_plan.actions,
     )
     for action in actions:
         source = action.source_path
-        assert source is not None
-        resolved = source.resolve(strict=False)
         line = action.recommendation.line_number
-        previous = seen.get(resolved)
-        if previous is not None:
-            previous_line, previous_action = previous
-            raise RecommendationError(
-                f"line {line}: intake file {source} is also used by line "
-                f"{previous_line} action {previous_action}"
-            )
-        seen[resolved] = (line, action.recommendation.action)
+        if source is not None:
+            resolved = source.resolve(strict=False)
+            previous = seen.get(resolved)
+            if previous is not None:
+                previous_line, previous_action = previous
+                raise RecommendationError(
+                    f"line {line}: intake file {source} is also used by line "
+                    f"{previous_line} action {previous_action}"
+                )
+            seen[resolved] = (line, action.recommendation.action)
         for path in (getattr(action, "destination_path", None),):
             if path is None:
                 continue

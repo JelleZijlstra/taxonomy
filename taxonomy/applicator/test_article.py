@@ -12,8 +12,9 @@ import pytest
 from taxonomy.applicator import article as recommendations
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.config import Options
-from taxonomy.db.constants import ArticleKind, ArticleType, DateSource
-from taxonomy.db.models import Article, CitationGroup, Person
+from taxonomy.db.constants import AgeClass, ArticleKind, ArticleType, DateSource, Rank
+from taxonomy.db.models import Article, CitationGroup, Person, Taxon
+from taxonomy.db.models.article import folder_validator
 from taxonomy.db.models.article.article import ArticleTag
 from taxonomy.db.models.person import VirtualPerson
 
@@ -346,6 +347,67 @@ def test_build_plan_expands_doi_and_applies_explicit_overrides(tmp_path: Path) -
     assert action.authors[0].family_name == "Solem"
     assert action.crossref_journal == "Journal of Mollusks"
     assert not action.already_applied
+
+
+@pytest.mark.parametrize(
+    ("file_fields", "folders", "expected"),
+    [
+        ({}, [("Mammalia",)], "Mammalia"),
+        ({"destination_folder": ""}, [("Mammalia",)], "Mammalia"),
+        ({"destination_folder": None}, [("Mammalia",), ("Chordata", "Mammalia")], None),
+        ({}, [], None),
+        ({"destination_folder": "Reviewed"}, [("Mammalia",)], "Reviewed"),
+    ],
+)
+def test_standalone_article_folder_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    file_fields: dict[str, str | None],
+    folders: list[folder_validator.Folder],
+    expected: str | None,
+) -> None:
+    mammal = Taxon.virtual(
+        valid_name="Mammalia", rank=Rank.class_, age=AgeClass.extant, parent=None
+    )
+    validator = folder_validator.FolderValidator([mammal], [], [], folders)
+    monkeypatch.setattr(folder_validator, "get_validator", Mock(return_value=validator))
+    pdf = _pdf_bytes()
+    (tmp_path / "download.pdf").write_bytes(pdf)
+    data = _row(pdf)
+    del data["file"]["destination_folder"]
+    data["file"].update(file_fields)
+    data["article"].update(
+        name="Mammalia-example.pdf",
+        ref="paper",
+        type="JOURNAL",
+        authors=[{"family_name": "Example"}],
+    )
+    data["article"]["fields"].update(year="1900", volume="1", start_page="1")
+    row = recommendations.parse_recommendation(data, 1)
+    library = tmp_path / "library"
+    plan = recommendations.build_plan(
+        (row,),
+        options=Options(new_path=tmp_path, launcher_path=library),
+        get_article=lambda _: None,
+        articles_with_doi=lambda _: (),
+        is_catalog_folder=lambda path: path == "Reviewed",
+        get_citation_group=lambda _: _citation_group(),
+        expand_doi=lambda _: {},
+    )
+
+    assert plan.actions[0].destination_path == library / (expected or "") / (
+        row.name + ".taxonomy"
+    )
+    proposed = recommendations.add_virtual_models(plan, ProposalBuilder())["paper"]
+    applied = recommendations.execute_plan(
+        plan,
+        apply=True,
+        get_or_create_person=Person.virtual,
+        create_article=lambda name, values: Article.virtual(name=name, **values),
+        run_auxiliary=Mock(),
+    )["paper"]
+    assert isinstance(proposed, Article) and isinstance(applied, Article)
+    assert proposed.path == applied.path == expected
 
 
 def test_build_plan_canonicalizes_tags_and_infers_jstor(tmp_path: Path) -> None:

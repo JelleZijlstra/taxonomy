@@ -39,6 +39,7 @@ from taxonomy.db.models import (
     Person,
     Region,
 )
+from taxonomy.db.models.article import folder_validator
 from taxonomy.db.models.article.api_data import expand_doi_json
 from taxonomy.db.models.article.article import ArticleTag
 from taxonomy.db.models.article.lint import is_valid_doi
@@ -135,7 +136,7 @@ class PersonSpec:
 @dataclass(frozen=True, slots=True)
 class FileSpec:
     source_path: str
-    destination_folder: str
+    destination_folder: str | None
     sha256: str
     size: int
     source_root: str = "new_path"
@@ -186,6 +187,7 @@ class PlannedAction:
     recommendation: Recommendation
     source_path: Path | None
     destination_path: Path | None
+    path: str | None
     article: Article | None
     citation_group: PlannedCitationGroup | None
     parent_article: Article | None
@@ -406,7 +408,14 @@ def _order_by_parent_refs(rows: list[Recommendation]) -> list[Recommendation]:
 def _parse_file(value: Any, line: int) -> FileSpec:
     file_data = _object(value, "file", line)
     source_path = _required_str(file_data, "source_path", line)
-    destination_folder = _required_str(file_data, "destination_folder", line)
+    destination_folder = file_data.get("destination_folder")
+    if destination_folder is not None:
+        if not isinstance(destination_folder, str):
+            raise RecommendationError(
+                f"line {line}: file.destination_folder must be a string or null"
+            )
+        if not destination_folder.strip():
+            destination_folder = None
     sha256 = _required_str(file_data, "sha256", line).lower()
     if len(sha256) != 64 or any(char not in "0123456789abcdef" for char in sha256):
         raise RecommendationError(
@@ -857,11 +866,7 @@ def _person_key(
 def _check_field_snapshot(article: Article, action: PlannedAction) -> None:
     expected = {
         "kind": action.kind,
-        "path": (
-            action.recommendation.file.destination_folder
-            if action.recommendation.file is not None
-            else None
-        ),
+        "path": action.path,
         "doi": action.recommendation.doi,
         "type": action.article_type,
         **action.fields,
@@ -964,29 +969,22 @@ def build_plan(
             seen_dois.add(recommendation.doi)
         source: Path | None = None
         destination: Path | None = None
-        if recommendation.file is not None:
+        file = recommendation.file
+        if file is not None:
             source_rel = _safe_relative_path(
-                recommendation.file.source_path, label="file.source_path", line=line
-            )
-            folder_rel = _safe_relative_path(
-                recommendation.file.destination_folder,
-                label="file.destination_folder",
-                line=line,
+                file.source_path, label="file.source_path", line=line
             )
             source_root = (
                 resolved_options.new_path
-                if recommendation.file.source_root == "new_path"
+                if file.source_root == "new_path"
                 else resolved_options.downloads_path
             )
             source = source_root / source_rel
-            destination_dir = resolved_options.launcher_path / folder_rel
-            destination = destination_dir / (recommendation.name + ".taxonomy")
             resolved_source_root = source_root.resolve()
-            library_root = resolved_options.launcher_path.resolve()
             if not source.resolve(strict=False).is_relative_to(resolved_source_root):
                 raise RecommendationError(
                     f"line {line}: staged file resolves outside "
-                    f"{recommendation.file.source_root}: {source}"
+                    f"{file.source_root}: {source}"
                 )
             resolved_source = source.resolve(strict=False)
             if resolved_source in seen_sources:
@@ -994,21 +992,9 @@ def build_plan(
                     f"line {line}: staged file is used by more than one recommendation: {source}"
                 )
             seen_sources.add(resolved_source)
-            if not is_catalog_folder(recommendation.file.destination_folder):
-                raise RecommendationError(
-                    f"line {line}: destination is not an existing catalog folder: {recommendation.file.destination_folder!r}"
-                )
-            if not destination_dir.resolve().is_relative_to(library_root):
-                raise RecommendationError(
-                    f"line {line}: destination folder resolves outside launcher_path: {destination_dir}"
-                )
             if source.is_symlink():
                 raise RecommendationError(
                     f"line {line}: staged file may not be a symlink"
-                )
-            if destination.is_symlink():
-                raise RecommendationError(
-                    f"line {line}: destination may not be a symlink"
                 )
 
         raw: Mapping[str, Any] = {}
@@ -1274,6 +1260,48 @@ def build_plan(
             )
 
         existing = get_article(recommendation.name)
+        explicit_path = file.destination_folder if file is not None else None
+        article_path = explicit_path
+        if file is not None or backing_item is not None:
+            if explicit_path is None:
+                if existing is not None:
+                    # The inferred path is a creation default. Retries use the
+                    # stored path even if the validator now suggests another one.
+                    article_path = existing.path
+                else:
+                    candidate = Article.virtual(
+                        name=recommendation.name,
+                        title=fields.get("title"),
+                        citation_group=(
+                            planned_cg.citation_group if planned_cg else None
+                        ),
+                    )
+                    findings = folder_validator.get_validator().validate(
+                        candidate, path=()
+                    )
+                    suggestions = folder_validator.suggested_folders(findings)
+                    if len(suggestions) == 1:
+                        article_path = "/".join(suggestions[0])
+            folder_rel = (
+                _safe_relative_path(article_path, label="Article folder", line=line)
+                if article_path
+                else Path()
+            )
+            if explicit_path is not None and not is_catalog_folder(explicit_path):
+                raise RecommendationError(
+                    f"line {line}: destination is not an existing catalog folder: {explicit_path!r}"
+                )
+            library_root = resolved_options.launcher_path
+            destination_dir = library_root / folder_rel
+            if not destination_dir.resolve().is_relative_to(library_root.resolve()):
+                raise RecommendationError(
+                    f"line {line}: destination folder resolves outside launcher_path: {destination_dir}"
+                )
+            destination = destination_dir / (recommendation.name + ".taxonomy")
+            if destination.is_symlink():
+                raise RecommendationError(
+                    f"line {line}: destination may not be a symlink"
+                )
         superseded_articles = []
         for superseded_spec in recommendation.supersedes:
             assert superseded_spec.article_id is not None
@@ -1318,6 +1346,7 @@ def build_plan(
             recommendation=recommendation,
             source_path=source,
             destination_path=destination,
+            path=article_path,
             article=existing,
             citation_group=planned_cg,
             parent_article=parent_article,
@@ -1378,7 +1407,9 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
     for row in rows:
         cg = row.citation_group.name if row.citation_group else "-"
         parent = row.parent.name if row.parent else "-"
-        destination = row.file.destination_folder if row.file else "-"
+        destination = row.file.destination_folder if row.file else None
+        if destination is None:
+            destination = "infer" if row.file or row.backing else "-"
         print(
             f"line={row.line_number} action={row.action} confidence={row.confidence} ref={row.ref!r} name={row.name!r} doi={row.doi!r} citation_group={cg!r} parent={parent!r} destination={destination!r}"
         )
@@ -1497,17 +1528,12 @@ def add_virtual_models(
             parent = planned_articles[action.planned_parent_name]
         elif action.parent_article is not None:
             parent = builder.copy(action.parent_article, context=context)
-        path = (
-            action.recommendation.file.destination_folder
-            if action.recommendation.file is not None
-            else None
-        )
         article = builder.create(
             Article,
             context=context,
             name=action.recommendation.name,
             kind=action.kind,
-            path=path,
+            path=action.path,
             doi=action.recommendation.doi,
             type=action.article_type,
             citation_group=cg,
@@ -1637,7 +1663,7 @@ def execute_plan(
             ]
             values: dict[str, Any] = {
                 "kind": action.kind,
-                "path": file.destination_folder if file is not None else None,
+                "path": action.path,
                 "doi": action.recommendation.doi,
                 "type": action.article_type,
                 "citation_group": cg,

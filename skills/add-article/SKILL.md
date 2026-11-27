@@ -1,12 +1,12 @@
 ---
 name: add-article
 description:
-  Find and verify an Article file, choose its catalog filename and library folder,
-  resolve bibliographic metadata, CitationGroup, and edited-volume parent dependencies,
-  extract database-relevant evidence, and write reviewed Article, ItemFile, and
-  companion recommendations without changing the database. Use when adding a new
-  electronic Article, book, dissertation, book chapter, or parented supplementary file
-  to the taxonomy library, or retaining a whole journal volume or issue as an ItemFile.
+  Find and verify an Article file, choose its catalog filename, resolve bibliographic
+  metadata, CitationGroup, and edited-volume parent dependencies, extract
+  database-relevant evidence, and write reviewed Article, ItemFile, and companion
+  recommendations without changing the database. Use when adding a new electronic
+  Article, book, dissertation, book chapter, or parented supplementary file to the
+  taxonomy library, or retaining a whole journal volume or issue as an ItemFile.
 ---
 
 # Add an Article
@@ -45,9 +45,7 @@ An Article may use a verified ItemFile page range instead of owning a separate f
 only supported Article without either backing is a BOOK needed as the parent of a staged
 chapter. Non-PDF files must be parented `SUPPLEMENT` Articles. Stop and explain the
 unsupported case instead of forcing an alternative version, redirect, or other work
-without an electronic copy into this action. The applicator also requires an existing
-destination folder for every file; proposing new library-folder taxonomy is a separate
-task.
+without an electronic copy into this action.
 
 ## Workflow
 
@@ -187,19 +185,13 @@ assert not errors, errors
 PY
 ```
 
-### 5. Choose the destination folder
+### 5. Let the applicator infer the folder
 
-An ItemFile-backed Article has no destination folder or separate library file. For each
-ordinary staged Article file, select an existing folder relative to
-`config.get_options().launcher_path`. Follow nearby Articles and their `.taxonomy`
-launchers. Taxonomic placement is normally primary; use geography where that is how
-comparable regional works are organized. For broad works, identify the narrowest
-existing folder that accurately represents the main coverage without hiding important
-scope.
-
-The manifest records only the relative folder, never an absolute path. Verify that the
-resolved folder exists. A no-copy parent has no `file` object and no destination. Do not
-move any file yet.
+Omit `file.destination_folder` by default. The applicator uses the same folder
+suggestions as `fix_folders()` for standalone and ItemFile-backed Articles. With one
+suggested folder, it places the Article launcher there. Otherwise the launcher goes in
+the library root. An explicitly specified `file.destination_folder` must be an existing
+catalog folder relative to `config.get_options().launcher_path`.
 
 ### 6. Resolve metadata and dependencies
 
@@ -349,7 +341,6 @@ Existing CitationGroup example:
   "file": {
     "source_root": "new_path",
     "source_path": "rec-staging/downloaded-source.pdf",
-    "destination_folder": "Mollusca/Gastropoda",
     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "size": 123456
   }
@@ -394,7 +385,7 @@ Edited-volume pair example (each object is one JSONL line):
 
 ```json
 {"schema_version":1,"action":"create_article","confidence":"high","reason":"The title page identifies the edited volume.","evidence":[{"kind":"title_page","text":"Editors, title, city, publisher, year, and extent verified."}],"article":{"name":"Pacific islands-biodiversity (Editor et al. 2017) (3)","type":"BOOK","fields":{"year":"2017","title":"Biodiversity. Volume III","publisher":"Example Press","pages":"658"},"authors":[{"family_name":"Editor","given_names":"Ada"}],"citation_group":{"id":123,"name":"Riga"}}}
-{"schema_version":1,"action":"create_article","confidence":"high","reason":"The PDF is a chapter of the preceding volume.","evidence":[{"kind":"pdf_first_page","text":"Chapter title, authors, and page 525 verified."}],"article":{"name":"Endodontidae 3nov.pdf","type":"CHAPTER","fields":{"year":"2017","title":"Chapter title","start_page":"525","end_page":"580"},"authors":[{"family_name":"Author","given_names":"A."}],"parent":{"name":"Pacific islands-biodiversity (Editor et al. 2017) (3)"}},"file":{"source_path":"rec-staging/chapter.pdf","destination_folder":"Mollusca/Gastropoda","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":123456}}
+{"schema_version":1,"action":"create_article","confidence":"high","reason":"The PDF is a chapter of the preceding volume.","evidence":[{"kind":"pdf_first_page","text":"Chapter title, authors, and page 525 verified."}],"article":{"name":"Endodontidae 3nov.pdf","type":"CHAPTER","fields":{"year":"2017","title":"Chapter title","start_page":"525","end_page":"580"},"authors":[{"family_name":"Author","given_names":"A."}],"parent":{"name":"Pacific islands-biodiversity (Editor et al. 2017) (3)"}},"file":{"source_path":"rec-staging/chapter.pdf","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":123456}}
 ```
 
 Optional Article keys are:
@@ -433,14 +424,14 @@ in [generate-recommendations](../generate-recommendations/SKILL.md#workflow) for
 Article, ItemFile, and all companion rows.
 
 `--review` is database- and network-independent. Planning verifies the current database,
-expands the DOI, resolves parents in manifest order, requires an existing destination
-folder for every file, checks PDF magic bytes where applicable plus size and SHA-256 for
-all formats, and blocks name, DOI, CitationGroup, parent, or destination conflicts.
-Snapshot simulation makes proposed Articles and their private PDF copies available to
-SQL-backed lint. Resolve findings across the Article, CitationGroup, Person, and other
-dependent records. When offline simulation skips an applicable link check such as
-`must_have_bhl`, use focused read-only verification against the proposed Article,
-CitationGroup and source pages where feasible.
+expands the DOI, resolves parents in manifest order, resolves the launcher folder,
+checks PDF magic bytes where applicable plus size and SHA-256 for all formats, and
+blocks name, DOI, CitationGroup, parent, or destination conflicts. Snapshot simulation
+makes proposed Articles and their private PDF copies available to SQL-backed lint.
+Resolve findings across the Article, CitationGroup, Person, and other dependent records.
+When offline simulation skips an applicable link check such as `must_have_bhl`, use
+focused read-only verification against the proposed Article, CitationGroup and source
+pages where feasible.
 
 Do not use `--apply`. Tell the user where the staged file and manifest are, summarize
 CrossRef overrides, fuller author identities, representative filename choices, any new

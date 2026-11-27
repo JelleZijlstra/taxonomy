@@ -119,6 +119,12 @@ expands DOI metadata and validates the database, CitationGroup, existing library
 staged PDF, and final destination. Explicit Article metadata overrides CrossRef. The
 user must authorize `--apply`; generators and skills must not apply the row themselves.
 
+Omit `file.destination_folder` or leave it blank to use the same folder validator as
+`fix_folders()`. For standalone and ItemFile-backed Articles, the applicator uses the
+sole suggested folder when there is one and the library root otherwise. An explicit
+`file.destination_folder` must be an existing catalog folder. A retry of an Article with
+an inferred folder uses its stored path.
+
 ## Attaching the first PDF to a reference Article
 
 Use schema-version 1 `attach_article_file` for an existing, unfiled reference Article
@@ -232,9 +238,9 @@ usual.
 ## ItemFile-backed Articles
 
 `create_article` also accepts `article.backing` instead of a top-level `file`. Use an
-extensionless Article name; the action creates `ArticleKind.reference` with no path and
-an `ArticleTag.ItemFile`. Bibliographic metadata, authors, CitationGroup, Article refs,
-and parent rules otherwise work as usual. This is a readable copy, not a no-copy BOOK.
+extensionless Article name. The action creates `ArticleKind.reference` with an
+`ArticleTag.ItemFile` and infers a folder for its launcher. Bibliographic metadata,
+authors, CitationGroup, Article refs, and parent rules otherwise work as usual.
 
 ```json
 {
