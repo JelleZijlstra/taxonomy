@@ -2248,6 +2248,50 @@ def test_foreign_key_retries_with_guarded_companion_rename(
     assert all(action.already_applied for action in retry.actions)
 
 
+@pytest.mark.parametrize("reference_label", ["None", "Delphinus brachyspondylus"])
+def test_redirect_retries_when_companion_fills_empty_name_label(
+    monkeypatch: pytest.MonkeyPatch, reference_label: str
+) -> None:
+    original = "Delphinus brachyspondylus"
+    survivor = Name.virtual(corrected_original_name=None)
+    duplicate = Name.virtual(corrected_original_name=original, target=None)
+    fill = _common(recommendations.UPDATE_OBJECT, "unused")
+    fill.pop("field")
+    fill.update(
+        schema_version=2,
+        object={"model": "Name", "id": 1, "label": "None"},
+        changes=[
+            {
+                "operation": "set",
+                "field": "corrected_original_name",
+                "old_value": None,
+                "new_value": original,
+            }
+        ],
+    )
+    redirect = _common(recommendations.SET_FIELD, "target")
+    redirect.update(
+        object={"model": "Name", "id": 2, "label": original},
+        old_value=None,
+        new_value={"model": "Name", "id": 1, "label": reference_label},
+    )
+    rows = [
+        recommendations.parse_recommendation(row, index)
+        for index, row in enumerate([fill, redirect], 1)
+    ]
+
+    def lookup(_model: type[BaseModel], object_id: int) -> Name:
+        return {1: survivor, 2: duplicate}[object_id]
+
+    monkeypatch.setattr(recommendations, "_get_object", lookup)
+    plan = recommendations.build_plan(rows, get_object=lookup)
+    recommendations.execute_plan(plan, apply=True)
+    assert survivor.corrected_original_name == original
+    assert duplicate.target is survivor
+    retry = recommendations.build_plan(rows, get_object=lookup)
+    assert all(action.already_applied for action in retry.actions)
+
+
 @pytest.mark.parametrize(
     (
         "parent_label",

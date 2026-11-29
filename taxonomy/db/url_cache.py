@@ -64,6 +64,11 @@ class CacheDomain(enum.Enum):
     pubmed_nlmcatalog_search = 30  # Validated NLM Catalog search pages
     pubmed_nlmcatalog_fetch = 31  # Validated NLM Catalog record batches
     crossref_member = 32  # Crossref /members/{id}
+    crossref_serial_year = 33  # Crossref journal articles for an ISSN set and year
+    gallica_pagination = 34  # Printed page numbers and image positions
+    internet_archive_pagination = 35  # Printed page numbers in a single scanned book
+    hathitrust_serial = 36  # HathiTrust bibliographic holdings for an ISSN
+    google_books_pagination = 37  # Printed labels and reader locations for a volume
 
 
 KeyT = TypeVar("KeyT")

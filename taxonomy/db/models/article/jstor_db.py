@@ -22,15 +22,18 @@ from taxonomy.db import helpers
 
 @functools.cache
 def _get_conn() -> sqlite3.Connection | None:
-    path = get_options().jstor_db_filename
-    conn = sqlite3.connect(path)
+    path = get_options().jstor_db_filename.resolve()
+    if not path.is_file():
+        return None
+    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def _query(sql: str, args: tuple[Any, ...]) -> list[sqlite3.Row]:
     conn = _get_conn()
-    assert conn is not None, "JSTOR database not configured"
+    if conn is None:
+        return []
     cur = conn.execute(sql, args)
     return list(cur.fetchall())
 

@@ -667,10 +667,12 @@ class _PlanReferences(dict[str, BaseModel]):
             ):
                 continue
             for change in row.changes:
+                old_value = change.get("old_value")
                 if (
                     change["operation"] == "set"
                     and change["field"] == model.label_field
-                    and change["old_value"] == row.object.label
+                    and (old_value is None or isinstance(old_value, str))
+                    and str(old_value) == row.object.label
                     and isinstance(change["new_value"], str)
                     and change["new_value"]
                 ):

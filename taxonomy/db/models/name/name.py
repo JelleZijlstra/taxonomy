@@ -2123,6 +2123,11 @@ class Name(BaseModel):
     def open_url(self) -> bool:
         if self.original_citation is None:
             print(f"{self.description()}: original citation unknown")
+            for citation in self.get_tags(
+                self.type_tags, TypeTag.StructuredVerbatimCitation
+            ):
+                if citation.url and citation.url.startswith(("https://", "http://")):
+                    subprocess.call(["open", citation.url])
         else:
             self.original_citation.openurl()
         for tag in self.get_tags(self.type_tags, TypeTag.AuthorityPageLink):

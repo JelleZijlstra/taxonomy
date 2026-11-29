@@ -22,6 +22,7 @@ from taxonomy.db.constants import (
     Status,
 )
 from taxonomy.db.models import detail as detail_lint
+from taxonomy.db.models.article import online_pages
 from taxonomy.db.models.article.article import Article, ArticleTag
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.lint import (
@@ -1985,7 +1986,10 @@ def infer_page_from_mapped_name(
         yield add_tag_issue(message, ce, tag)
 
 
-@LINT.add("infer_page_from_other_names")
+@LINT.add(
+    "infer_page_from_other_names",
+    clear_caches=online_pages.article_page_anchors.cache_clear,
+)
 def infer_page_from_other_names(
     ce: ClassificationEntry, cfg: LintConfig
 ) -> Iterable[LintResult]:
@@ -1997,7 +2001,11 @@ def infer_page_from_other_names(
         if cfg.verbose:
             print(f"{ce}: no page")
         return
-    pages = models.name.page.get_unique_page_text(ce.page)
+    pages = sorted(
+        set(models.name.page.get_unique_page_text(ce.page))
+        - _get_existing_page_links(ce)
+    )
+    anchors = online_pages.anchored_pages(ce.article)
     for page in pages:
         other_ces = [
             ce
@@ -2006,17 +2014,13 @@ def infer_page_from_other_names(
             )
             if ce.has_tag(ClassificationEntryTag.PageLink)
         ]
-        if not other_ces:
-            if cfg.verbose:
-                print(f"{ce}: {page}: no other classification entries")
-            return
-        inferred_pages: set[str] = set()
+        inferred_pages = set(anchors.get(page, ()))
         for other_ce in other_ces:
             for tag in other_ce.get_tags(
                 other_ce.tags, ClassificationEntryTag.PageLink
             ):
                 if tag.page == page:
-                    inferred_pages.add(tag.url)
+                    inferred_pages.add(online_pages.canonical_page_url(tag.url))
         if len(inferred_pages) != 1:
             if cfg.verbose:
                 print(
@@ -2025,11 +2029,7 @@ def infer_page_from_other_names(
             continue
         (url,) = inferred_pages
         tag = ClassificationEntryTag.PageLink(url=url, page=page)
-        if tag in ce.tags:
-            if cfg.verbose:
-                print(f"{ce}: already has {tag}")
-            continue
-        message = f"inferred URL {url} from other names (add {tag})"
+        message = f"inferred URL {url} from another record in the same work (add {tag})"
         yield add_tag_issue(message, ce, tag)
 
 
@@ -2063,6 +2063,24 @@ def infer_bhl_page_from_article(
             )
             message = f"inferred BHL page {page_id} from {message} (add {tag})"
             yield add_tag_issue(message, ce, tag)
+
+
+@LINT.add("page_link_from_scan", requires_network=True)
+def infer_page_link_from_scan(
+    ce: ClassificationEntry, cfg: LintConfig
+) -> Iterable[LintResult]:
+    pages = sorted(
+        set(models.name.page.get_unique_page_text(ce.page))
+        - _get_existing_page_links(ce)
+    )
+    for page, url in online_pages.infer_scan_pages(
+        pages, article=ce.article, verbose=cfg.verbose
+    ):
+        yield add_tag_issue(
+            f"inferred scan page {page}: {url}",
+            ce,
+            ClassificationEntryTag.PageLink(url=url, page=page),
+        )
 
 
 @LINT.add("infer_bhl_page_from_other_names", requires_network=True)

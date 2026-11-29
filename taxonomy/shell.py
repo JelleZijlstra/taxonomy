@@ -78,9 +78,10 @@ from .db.models import (
 )
 from .db.models.article import folder_validator
 from .db.models.article import lint as article_lint
-from .db.models.base import LintConfig, Linter, LintResource, ModelT
+from .db.models.base import BaseModel, LintConfig, Linter, LintResource, ModelT
 from .db.models.ignored_doi import IgnoreReason
 from .db.models.item_file import ItemFile
+from .db.models.lint_types import LintIssue
 from .db.models.name import citation_match, required_fields
 from .db.models.name.required_fields import is_desired
 from .db.models.person import PersonLevel
@@ -2087,7 +2088,12 @@ def run_linter_and_fix(
 
 
 @command
-def fix_lint_report(path: str | Path = lint_report.DEFAULT_OUTPUT) -> None:
+def fix_lint_report(
+    path: str | Path = lint_report.DEFAULT_OUTPUT,
+    *,
+    models: Sequence[type[BaseModel]] | None = None,
+    codes: set[str] | None = None,
+) -> None:
     """Re-lint objects saved by scripts/lint_all_models.py and edit remaining issues.
 
     Uses the script's default output path unless another JSONL file is supplied.
@@ -2096,6 +2102,8 @@ def fix_lint_report(path: str | Path = lint_report.DEFAULT_OUTPUT) -> None:
     """
     ids_by_model = lint_report.load_object_ids(Path(path))
     for model_cls, object_ids in ids_by_model.items():
+        if models is not None and model_cls not in models:
+            continue
         getinput.print_header(model_cls.__name__)
         run_linter_and_fix(
             model_cls, query=_get_lint_report_objects(model_cls, object_ids)
@@ -2103,7 +2111,7 @@ def fix_lint_report(path: str | Path = lint_report.DEFAULT_OUTPUT) -> None:
 
 
 def _get_lint_report_objects(
-    model_cls: type[ModelT], object_ids: Iterable[int]
+    model_cls: type[ModelT], object_ids: Iterable[int], codes: set[str] | None = None
 ) -> Iterable[ModelT]:
     for object_id in object_ids:
         try:
@@ -2111,6 +2119,21 @@ def _get_lint_report_objects(
         except clirm.DoesNotExist:
             print(f"Skipping deleted {model_cls.__name__} #{object_id}")
             continue
+        if codes is not None:
+            cfg = LintConfig(autofix=True, interactive=False, include_object=True)
+            issues = list(obj.general_lint(cfg))
+            obj_codes = {
+                (
+                    (
+                        issue.code
+                        if isinstance(issue, LintIssue) and issue.code is not None
+                        else "uncoded"
+                    )
+                    for issue in issues
+                )
+            }
+            if not (codes & obj_codes):
+                continue
         yield obj
 
 

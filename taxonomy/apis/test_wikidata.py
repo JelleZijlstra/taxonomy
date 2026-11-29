@@ -1,3 +1,4 @@
+import datetime
 import json
 from unittest.mock import Mock
 
@@ -47,7 +48,21 @@ def test_full_snapshot_cache_retains_original_retrieval_time(
     assert first == second
     assert second.snapshot.response == _payload()
     api_get.assert_called_once()
-    assert api_get.cache_writer.call_args.kwargs["ttl"] == wikidata.CACHE_TTL
+    api_get.cache_writer.assert_called_once()
+    assert api_get.call_args.kwargs["params"]["maxlag"] == "600"
+
+
+def test_successful_cache_ttl_has_stable_per_key_jitter(api_get: Mock) -> None:
+    wikidata.get_item("Q42")
+    wikidata.get_item("Q123")
+    wikidata.get_item("Q42")
+    first, other, repeated = [
+        call.kwargs["ttl"] for call in api_get.cache_writer.call_args_list
+    ]
+    assert first == repeated
+    assert first != other
+    for ttl in (first, other):
+        assert datetime.timedelta(days=365) <= ttl <= datetime.timedelta(days=395)
 
 
 def test_redirect_keeps_requested_and_resolved_qids(api_get: Mock) -> None:
