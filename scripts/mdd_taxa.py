@@ -785,6 +785,9 @@ COUNTRY_LIST = [
         "Wallis and Futuna", continents={"Oceania"}, realms={"Oceania"}, code="WF"
     ),
     CountryInfo(
+        "Western Sahara", continents={"Africa"}, realms={"Palearctic"}, code="EH"
+    ),
+    CountryInfo(
         "Yemen",
         continents={"Asia", "Africa"},
         realms={"Afrotropic", "Palearctic"},
