@@ -1,3 +1,6 @@
+from unittest.mock import Mock
+
+import httpx
 import pytest
 
 from scripts import mdd_diff
@@ -10,6 +13,8 @@ from scripts.mdd_names import (
     get_type_locality_coordinates,
     get_type_locality_country_and_subregion,
 )
+from taxonomy import coordinates
+from taxonomy.db import coordinate_lint
 from taxonomy.db.constants import (
     ArticleType,
     EmendationJustification,
@@ -18,10 +23,11 @@ from taxonomy.db.constants import (
     PersonType,
     RegionKind,
 )
-from taxonomy.db.models import Article, Person, Region
+from taxonomy.db.models import Article, Period, Person, Region
 from taxonomy.db.models.location import Location
 from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.person import AuthorTag
+from taxonomy.db.models.tags import LocationTag
 
 
 @pytest.mark.parametrize(
@@ -227,6 +233,94 @@ def test_type_locality_coordinates_fall_back_to_location() -> None:
     name = _name(location_coordinates=("37.9", "-122.1"))
 
     assert get_type_locality_coordinates([name], name) == ("37.9", "-122.1")
+
+
+def test_type_locality_coordinates_fall_back_to_region_polygon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    region = Region.virtual(name="Pernambuco")
+    recent = Period.virtual(name="Recent")
+    location = Location.virtual(
+        name=region.name,
+        region=region,
+        min_period=recent,
+        max_period=recent,
+        latitude=None,
+        longitude=None,
+        tags=(),
+    )
+    name = Name.virtual(type_tags=(), type_locality=location)
+    geometry = coordinates.parse_geojson_geometry(
+        {
+            "type": "MultiPolygon",
+            "coordinates": [
+                [[[-41, -9], [-36, -9], [-36, -7], [-41, -9]]],
+                [[[-33, -4], [-32, -4], [-32, -3], [-33, -4]]],
+            ],
+        }
+    )
+    lookup = Mock(return_value=Mock(result=Mock(geometry=geometry)))
+    monkeypatch.setattr(coordinate_lint, "get_direct_region_boundary", lookup)
+    monkeypatch.setattr("scripts.mdd_names.is_network_available", lambda: False)
+
+    assert get_type_locality_coordinates([name], name) == ("(-9 to -3)", "(-41 to -32)")
+    lookup.assert_called_once_with(region, allow_network=False)
+
+    location.latitude = "8°S"
+    location.longitude = "35°W"
+    assert get_type_locality_coordinates([name], name) == ("-8", "-35")
+    lookup.assert_called_once()
+
+
+def test_subarea_location_does_not_fall_back_to_region_polygon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    region = Region.virtual(name="New Brunswick")
+    recent = Period.virtual(name="Recent")
+    location = Location.virtual(
+        name="New Brunswick: E",
+        region=region,
+        min_period=recent,
+        max_period=recent,
+        latitude=None,
+        longitude=None,
+        tags=(LocationTag.General,),
+    )
+    name = Name.virtual(type_tags=(), type_locality=location)
+    lookup = Mock()
+    monkeypatch.setattr(coordinate_lint, "get_direct_region_boundary", lookup)
+
+    assert get_type_locality_coordinates([name], name) == ("", "")
+    lookup.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "lookup_error",
+    [None, httpx.ConnectError("unavailable"), ValueError("bad geometry")],
+)
+def test_region_polygon_unavailable(
+    monkeypatch: pytest.MonkeyPatch, lookup_error: Exception | None
+) -> None:
+    parent = Region.virtual(name="Brazil")
+    region = Region.virtual(name="Pernambuco", parent=parent)
+    recent = Period.virtual(name="Recent")
+    name = Name.virtual(
+        type_tags=(),
+        type_locality=Location.virtual(
+            name=region.name,
+            region=region,
+            min_period=recent,
+            max_period=recent,
+            latitude=None,
+            longitude=None,
+        ),
+    )
+    lookup = Mock(return_value=None, side_effect=lookup_error)
+    monkeypatch.setattr(coordinate_lint, "get_direct_region_boundary", lookup)
+    monkeypatch.setattr("scripts.mdd_names.is_network_available", lambda: True)
+
+    assert get_type_locality_coordinates([name], name) == ("", "")
+    lookup.assert_called_once_with(region, allow_network=True)
 
 
 def test_name_coordinates_take_precedence_over_location() -> None:

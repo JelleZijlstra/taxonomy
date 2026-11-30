@@ -44,7 +44,7 @@ import Levenshtein
 
 from scripts import mdd_diff
 from taxonomy import getinput
-from taxonomy.config import get_options
+from taxonomy.config import get_options, is_network_available
 from taxonomy.db import coordinate_lint, export, helpers, models
 from taxonomy.db.constants import (
     AgeClass,
@@ -54,7 +54,7 @@ from taxonomy.db.constants import (
     RegionKind,
     Status,
 )
-from taxonomy.db.models import Article, Name, Taxon
+from taxonomy.db.models import Article, Name, Region, Taxon
 from taxonomy.db.models.classification_entry.ce import (
     ClassificationEntry,
     ClassificationEntryTag,
@@ -305,17 +305,18 @@ def _parse_type_locality_coordinates(
         )
     except helpers.InvalidCoordinates:
         return None
-    return _format_mdd_coordinate(parsed_latitude), _format_mdd_coordinate(
-        parsed_longitude
+    return (
+        _format_mdd_coordinate(parsed_latitude.minimum, parsed_latitude.maximum),
+        _format_mdd_coordinate(parsed_longitude.minimum, parsed_longitude.maximum),
     )
 
 
-def _format_mdd_coordinate(interval: coordinate_lint.CoordinateInterval) -> str:
-    if interval.is_point:
-        return _format_mdd_coordinate_number(interval.minimum)
+def _format_mdd_coordinate(minimum: float, maximum: float) -> str:
+    if minimum == maximum:
+        return _format_mdd_coordinate_number(minimum)
     return (
-        f"({_format_mdd_coordinate_number(interval.minimum)} to "
-        f"{_format_mdd_coordinate_number(interval.maximum)})"
+        f"({_format_mdd_coordinate_number(minimum)} to "
+        f"{_format_mdd_coordinate_number(maximum)})"
     )
 
 
@@ -350,10 +351,33 @@ def _mdd_coordinates_match(first: str, second: str, *, is_latitude: bool) -> boo
     )
 
 
+@functools.lru_cache(maxsize=256)
+def _get_region_polygon_coordinates(
+    region: Region, *, allow_network: bool
+) -> tuple[str, str]:
+    try:
+        boundary = coordinate_lint.get_direct_region_boundary(
+            region, allow_network=allow_network
+        )
+    except (httpx.HTTPError, TypeError, ValueError) as exc:
+        print(f"Could not load the boundary of {region.name}: {exc}", file=sys.stderr)
+        return "", ""
+    if boundary is None:
+        return "", ""
+    geometry = boundary.result.geometry
+    assert geometry is not None
+    latitudes = [point.latitude for polygon in geometry for point in polygon.exterior]
+    longitudes = [point.longitude for polygon in geometry for point in polygon.exterior]
+    return (
+        _format_mdd_coordinate(min(latitudes), max(latitudes)),
+        _format_mdd_coordinate(min(longitudes), max(longitudes)),
+    )
+
+
 def get_type_locality_coordinates(
     names_for_tags: Sequence[Name], name_for_types: Name
 ) -> tuple[str, str]:
-    """Return name-level coordinates, then partial or ordinary Location coordinates."""
+    """Return type-locality coordinates, falling back to a whole Region's bounds."""
     coordinates: tuple[str, str] | None = None
     for name in names_for_tags:
         for tag in name.type_tags:
@@ -383,17 +407,30 @@ def get_type_locality_coordinates(
             )
         assert partial_extent is not None
         return (
-            _format_mdd_coordinate(partial_extent.latitude),
-            _format_mdd_coordinate(partial_extent.longitude),
+            _format_mdd_coordinate(
+                partial_extent.latitude.minimum, partial_extent.latitude.maximum
+            ),
+            _format_mdd_coordinate(
+                partial_extent.longitude.minimum, partial_extent.longitude.maximum
+            ),
         )
 
     location = name_for_types.type_locality
-    if location is None or location.latitude is None or location.longitude is None:
+    if location is None:
         return "", ""
-    return _parse_type_locality_coordinates(location.latitude, location.longitude) or (
-        "",
-        "",
-    )
+    if location.latitude is not None and location.longitude is not None:
+        return _parse_type_locality_coordinates(
+            location.latitude, location.longitude
+        ) or ("", "")
+    if (
+        location.latitude is None
+        and location.longitude is None
+        and location.is_region_wide()
+    ):
+        return _get_region_polygon_coordinates(
+            location.region, allow_network=is_network_available()
+        )
+    return "", ""
 
 
 OMITTED_COLUMNS = {

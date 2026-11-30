@@ -3669,6 +3669,55 @@ def _species_ces_of_article(art: Article, rank: Rank) -> Iterable[Classification
         yield from _species_ces_of_article(child, rank)
 
 
+@dataclass
+class OriginalCitationInventory:
+    total_names: int
+    with_original_citation: int
+    with_authority_page_link: int
+    with_structured_verbatim_citation_url: int
+    with_original_citation_search: int
+    remaining: int
+    remaining_names: list[Name] = field(repr=False)
+
+
+@command
+def original_citation_inventory() -> OriginalCitationInventory | None:
+    taxon = Taxon.getter(None).get_one()
+    if taxon is None:
+        return None
+    total_names = 0
+    with_original_citation = 0
+    with_authority_page_link = 0
+    with_structured_verbatim_citation_url = 0
+    with_original_citation_search = 0
+    remaining = 0
+    remaining_names = []
+    for nam in taxon.all_names():
+        total_names += 1
+        if nam.original_citation is not None:
+            with_original_citation += 1
+        elif nam.has_type_tag(TypeTag.AuthorityPageLink):
+            with_authority_page_link += 1
+        else:
+            tag = nam.get_type_tag(TypeTag.StructuredVerbatimCitation)
+            if tag is not None and tag.url is not None:
+                with_structured_verbatim_citation_url += 1
+            elif nam.has_type_tag(TypeTag.OriginalCitationSearch):
+                with_original_citation_search += 1
+            else:
+                remaining += 1
+                remaining_names.append(nam)
+    return OriginalCitationInventory(
+        total_names=total_names,
+        with_original_citation=with_original_citation,
+        with_authority_page_link=with_authority_page_link,
+        with_structured_verbatim_citation_url=with_structured_verbatim_citation_url,
+        with_original_citation_search=with_original_citation_search,
+        remaining=remaining,
+        remaining_names=remaining_names,
+    )
+
+
 @command
 def fill_in_type_localities() -> None:
     for species in Taxon.select_valid().filter(
