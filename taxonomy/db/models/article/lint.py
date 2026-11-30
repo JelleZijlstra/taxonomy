@@ -17,7 +17,7 @@ import Levenshtein
 import requests
 
 from taxonomy import getinput, urlparse
-from taxonomy.apis import bhl, orcid, zoobank
+from taxonomy.apis import bhl, google_books, orcid, zoobank
 from taxonomy.apis.hdl import is_hdl_valid as api_is_hdl_valid
 from taxonomy.apis.zoobank import clean_lsid, get_zoobank_data_for_act, is_valid_lsid
 from taxonomy.db import dates, helpers, models
@@ -149,6 +149,11 @@ def check_tags(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         elif isinstance(tag, ArticleTag.KnownAlternativeYear):
             if not tag.year.isnumeric():
                 yield f"invalid alternative date {tag.year!r}"
+        elif isinstance(tag, ArticleTag.GoogleBooksSection):
+            try:
+                google_books.Section.from_urls(tag.start_url, tag.end_url)
+            except ValueError as exc:
+                yield str(exc)
         elif isinstance(tag, ArticleTag.IgnoreORCIDProfile):
             if not is_valid_orcid(tag.orcid):
                 yield f"invalid ignored ORCID {tag.orcid!r}"

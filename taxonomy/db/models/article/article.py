@@ -2304,6 +2304,9 @@ class ArticleTag(adt.ADT):
 
     SecondaryFile(file=LibraryFile, role=str, source_url=str, comment=str, tag=38)  # type: ignore[name-defined]
 
+    # A verified Google Books section, optionally bounded by inclusive scan links.
+    GoogleBooksSection(start_url=URL, end_url=NotRequired[URL], tag=39)  # type: ignore[name-defined]
+
 
 def _source_page_label(reference: PDFBacking, page: int) -> str:
     if isinstance(reference, MultiPDFReference):

@@ -3707,6 +3707,17 @@ def original_citation_inventory() -> OriginalCitationInventory | None:
             else:
                 remaining += 1
                 remaining_names.append(nam)
+    print("Total names:", total_names)
+    if with_original_citation > 0:
+        print("With original citation:", with_original_citation)
+    if with_authority_page_link > 0:
+        print("With page link:", with_authority_page_link)
+    if with_structured_verbatim_citation_url > 0:
+        print("With structured verbatim URL:", with_structured_verbatim_citation_url)
+    if with_original_citation_search > 0:
+        print("With OriginalCitationSearch:", with_original_citation_search)
+    if remaining > 0:
+        print("Remaining:", remaining)
     return OriginalCitationInventory(
         total_names=total_names,
         with_original_citation=with_original_citation,

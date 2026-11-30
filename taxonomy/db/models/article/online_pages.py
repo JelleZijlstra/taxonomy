@@ -7,8 +7,10 @@ from collections.abc import Iterable, Sequence
 from functools import lru_cache
 
 from taxonomy import urlparse
-from taxonomy.apis import scan_pagination
+from taxonomy.apis import google_books, scan_pagination
 from taxonomy.db import models
+from taxonomy.db.constants import ArticleKind, ArticleType
+from taxonomy.db.models.issue_date import page_range_contains
 
 from .article import Article, ArticleTag
 
@@ -41,19 +43,112 @@ def infer_scan_pages(
         if article.start_page and article.url
         else None
     )
-    yield from scan_pagination.infer_scan_pages(
-        scan_urls(article),
-        pages,
-        verbose=verbose,
-        google_anchors=_google_anchors(article),
-        article_start=start,
+    printed_range = _article_scan_range(article)
+    original_sections = tuple(_google_sections(article))
+    original_volumes = {section.volume_id for section in original_sections}
+    source = article
+    seen = {source}
+    remaining = dict.fromkeys(pages)
+    while remaining:
+        sections = original_sections
+        if source != article:
+            sections += tuple(
+                section
+                for section in _google_sections(source)
+                if section.volume_id not in original_volumes
+            )
+        urls = (
+            *scan_urls(source),
+            *(
+                str(urlparse.GoogleBooksVolume(section.volume_id))
+                for section in sections
+            ),
+        )
+        for page, url in scan_pagination.infer_scan_pages(
+            urls,
+            tuple(remaining),
+            verbose=verbose,
+            google_anchors=_google_anchors(article, urls),
+            article_start=start,
+            article_range=printed_range,
+            google_sections=sections,
+        ):
+            del remaining[page]
+            yield page, url
+        if not remaining or not _can_use_parent_scan(source):
+            return
+        child_start, child_end = source.start_page, source.end_page
+        if not child_start or not child_end:
+            return
+        remaining = {
+            page: None
+            for page in remaining
+            if page_range_contains(child_start, child_end, page, page)
+        }
+        if not remaining:
+            return
+        parent = source.parent
+        if parent is None or parent in seen or parent.is_invalid():
+            return
+        # A parent's URL may itself point to an excerpt from a larger scan.
+        if parent.start_page and parent.end_page:
+            remaining = {
+                page: None
+                for page in remaining
+                if page_range_contains(parent.start_page, parent.end_page, page, page)
+            }
+        source = parent
+        seen.add(source)
+
+
+def _can_use_parent_scan(article: Article) -> bool:
+    # A supplement or another version can have its own pagination.
+    return (
+        article.type is not ArticleType.SUPPLEMENT
+        and article.kind not in (
+            ArticleKind.alternative_version,
+            ArticleKind.redirect,
+            ArticleKind.removed,
+        )
+        and (
+            article.kind is ArticleKind.part
+            or article.type in (ArticleType.CHAPTER, ArticleType.PART)
+        )
     )
 
 
-def _google_anchors(article: Article) -> Iterable[tuple[str, str]]:
-    for page, urls in anchored_pages(article).items():
+def _article_scan_range(article: Article) -> tuple[str, str, str] | None:
+    url = article.url
+    if not url or not isinstance(urlparse.parse_url(url), urlparse.GoogleBooksPage):
+        return None
+    if article.start_page and article.end_page:
+        return article.start_page, article.end_page, url
+    if (
+        not article.start_page
+        and not article.end_page
+        and article.type is ArticleType.BOOK
+        and article.pages
+        and re.fullmatch(r"[1-9][0-9]*", article.pages)
+    ):
+        return "1", article.pages, url
+    return None
+
+
+def _google_anchors(
+    article: Article, scan_sources: Sequence[str]
+) -> Iterable[tuple[str, str]]:
+    for page, urls in anchored_pages(article, scan_sources=scan_sources).items():
         for url in urls:
             yield page, url
+
+
+def _google_sections(article: Article) -> Iterable[google_books.Section]:
+    for tag in article.get_tags(article.tags, ArticleTag.GoogleBooksSection):
+        try:
+            yield google_books.Section.from_urls(tag.start_url, tag.end_url)
+        except ValueError:
+            # The Article's tag lint reports malformed hints.
+            continue
 
 
 def _google_or_hathi(url: str) -> tuple[str, str | None] | None:
@@ -117,12 +212,14 @@ def _add_anchor(
             by_page[page].add(page_url)
 
 
-def anchored_pages(article: Article) -> dict[str, set[str]]:
+def anchored_pages(
+    article: Article, *, scan_sources: Iterable[str] | None = None
+) -> dict[str, set[str]]:
     if article.is_virtual:
         return {}
     volumes = frozenset(
         parsed[0]
-        for url in scan_urls(article)
+        for url in (scan_urls(article) if scan_sources is None else scan_sources)
         if (parsed := _google_or_hathi(url)) is not None
     )
     if not volumes:

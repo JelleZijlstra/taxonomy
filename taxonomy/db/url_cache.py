@@ -69,6 +69,7 @@ class CacheDomain(enum.Enum):
     internet_archive_pagination = 35  # Printed page numbers in a single scanned book
     hathitrust_serial = 36  # HathiTrust bibliographic holdings for an ISSN
     google_books_pagination = 37  # Printed labels and reader locations for a volume
+    bsb_pagination = 38  # Bavarian State Library IIIF canvas labels and positions
 
 
 KeyT = TypeVar("KeyT")

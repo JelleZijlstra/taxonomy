@@ -56,6 +56,119 @@ def test_gallica_reuses_one_cached_map_for_all_pages(
     get.assert_called_once()
 
 
+def test_bavarian_iiif_uses_printed_labels_and_caches_by_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scan = "bsb10482289"
+    viewer = f"https://www.digitale-sammlungen.de/en/view/{scan}"
+    base = f"https://api.digitale-sammlungen.de/iiif/presentation/v2/{scan}"
+    manifest = f"{base}/manifest"
+    labels = ["(0001)", "iv (0002)", "10 (0003)", "1 (0004)", "1 (0005)", "(0006)"]
+    payload = {
+        "@id": manifest,
+        "@type": "sc:Manifest",
+        "sequences": [
+            {
+                "canvases": [
+                    {"@id": f"{base}/canvas/{i}", "label": label}
+                    for i, label in enumerate(labels, start=1)
+                ]
+            }
+        ],
+    }
+    get = Mock(
+        return_value=httpx.Response(
+            200, request=httpx.Request("GET", manifest), json=payload
+        )
+    )
+    monkeypatch.setattr(httpx, "get", get)
+    assert list(
+        scan_pagination.infer_scan_pages(
+            [f"https://www.digitale-sammlungen.de/en/details/{scan}"],
+            ["1", "6", "10"],
+            verbose=False,
+        )
+    ) == [("10", f"{viewer}?page=3")]
+    url_cache.clear_memory_cache()
+    assert list(
+        scan_pagination.infer_scan_pages(
+            [
+                f"{viewer}?page=3",
+                manifest,
+                f"https://mdz-nbn-resolving.de/urn:nbn:de:bvb:12-{scan}-1",
+            ],
+            ["IV"],
+            verbose=False,
+        )
+    ) == [("IV", f"{viewer}?page=2")]
+    get.assert_called_once()
+    assert get.call_args.args == (manifest,)
+
+
+def test_bavarian_iiif_rejects_a_manifest_for_another_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scan = "bsb10482289"
+    viewer = f"https://www.digitale-sammlungen.de/en/view/{scan}"
+    manifest = (
+        f"https://api.digitale-sammlungen.de/iiif/presentation/v2/{scan}/manifest"
+    )
+    get = Mock(
+        return_value=httpx.Response(
+            200,
+            request=httpx.Request("GET", manifest),
+            json={"@id": manifest.replace(scan, "bsb10482288"), "@type": "sc:Manifest"},
+        )
+    )
+    monkeypatch.setattr(scan_pagination._bsb_rate_limiter, "wait", Mock())
+    monkeypatch.setattr(httpx, "get", get)
+    assert not list(scan_pagination.infer_scan_pages([viewer], ["10"], verbose=False))
+    assert (
+        url_cache.get_cached_value(url_cache.CacheDomain.bsb_pagination, scan) is None
+    )
+
+
+def test_bavarian_iiif_issue_uses_the_bound_volume_canvas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    volume = "bsb10502248"
+    scan = f"{volume}_00155_u001"
+    base = "https://api.digitale-sammlungen.de/iiif/presentation/v2"
+    manifest = f"{base}/{scan}/manifest"
+    monkeypatch.setattr(scan_pagination._bsb_rate_limiter, "wait", Mock())
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        Mock(
+            return_value=httpx.Response(
+                200,
+                request=httpx.Request("GET", manifest),
+                json={
+                    "@id": manifest,
+                    "@type": "sc:Manifest",
+                    "sequences": [
+                        {
+                            "canvases": [
+                                {
+                                    "@id": f"{base}/{volume}/canvas/155",
+                                    "label": "298 (0155)",
+                                }
+                            ]
+                        }
+                    ],
+                },
+            )
+        ),
+    )
+    assert list(
+        scan_pagination.infer_scan_pages(
+            [f"https://digipress.digitale-sammlungen.de/view/{scan}"],
+            ["298"],
+            verbose=False,
+        )
+    ) == [("298", f"https://www.digitale-sammlungen.de/en/view/{volume}?page=155")]
+
+
 def _google_viewer_page(
     pid: str, label: str, order: int, flags: int = 2
 ) -> dict[str, Any]:
@@ -103,6 +216,54 @@ def test_google_books_uses_viewer_labels_and_caches_by_volume(
         )
     ) == [("2", f"{url}&pg=RA1-PA2")]
     get.assert_called_once()
+
+
+def test_google_books_section_link_keeps_duplicate_labels_inside_the_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    volume = "scan"
+    url = f"https://books.google.com/books?id={volume}"
+    rows = [
+        ["PA2", 2, "2", True],
+        ["PA3", 3, "3", True],
+        ["RA2-PP1", 10, "", True],
+        ["RA2-PA1", 11, "1", True],
+        ["RA2-PA2", 12, "2", True],
+        ["RA2-PA2-IA1", 13, "2", True],
+        ["RA2-PA3", 14, "3", True],
+    ]
+    monkeypatch.setattr(google_books, "_fetch_page_map", lambda _: json.dumps(rows))
+    section = google_books.Section.from_urls(f"{url}&pg=RA2-PP1", None)
+    assert list(
+        google_books.infer_page_ids(
+            volume, ["2", "3"], anchors=(("1", "RA2-PA1"),), sections=(section,)
+        )
+    ) == [("3", "RA2-PA3")]
+    assert not list(
+        google_books.infer_page_ids(
+            volume, ["3"], anchors=(("3", "PA3"),), sections=(section,)
+        )
+    )
+    assert not list(
+        google_books.infer_page_ids(
+            volume, ["2", "3"], opening_range=("RA2-PP1", "1", "10")
+        )
+    )
+
+
+@pytest.mark.parametrize("end", ["PP1", "RA2-PA5"])
+def test_google_books_rejects_reversed_or_missing_range_ends(
+    monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    url = "https://books.google.com/books?id=scan"
+    monkeypatch.setattr(
+        google_books,
+        "_fetch_page_map",
+        lambda _: '[["PP1", 9, "", true], ["RA2-PA1", 11, "1", true]]',
+    )
+    section = google_books.Section.from_urls(f"{url}&pg=RA2-PA1", f"{url}&pg={end}")
+    with pytest.raises(ValueError, match="Missing or reversed"):
+        list(google_books.infer_page_ids("scan", ["1"], sections=(section,)))
 
 
 @pytest.mark.parametrize("change", [None, "gap", "label", "inaccessible"])

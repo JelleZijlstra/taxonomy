@@ -1,11 +1,14 @@
 import json
+import sqlite3
+from typing import Any
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
 from taxonomy.apis import google_books, hathitrust, scan_pagination
-from taxonomy.db import models
-from taxonomy.db.constants import ArticleType, NamingConvention
+from taxonomy.db import models, url_cache
+from taxonomy.db.constants import ArticleKind, ArticleType, NamingConvention
 from taxonomy.db.models.article import ArticleTag, api_data, jstor_db, online_pages
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.citation_group import CitationGroupTag
@@ -182,6 +185,205 @@ def test_google_books_infers_page_links_through_name_and_ce_lint(
         ) == TypeTag.AuthorityPageLink(url=page_url, confirmed=False, page="70")
         assert not list(ce_lint.infer_page_link_from_scan(ce, _ONLINE))
         assert ce.tags == (ClassificationEntryTag.PageLink(url=page_url, page="70"),)
+    finally:
+        google_books._get_page_map.cache_clear()
+
+
+def test_name_and_ce_share_the_inherited_bavarian_page_map(
+    name: Name, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scan = "bsb10482289"
+    viewer = f"https://www.digitale-sammlungen.de/en/view/{scan}"
+    api = f"https://api.digitale-sammlungen.de/iiif/presentation/v2/{scan}"
+    request = httpx.Request("GET", f"{api}/manifest")
+    get = Mock(
+        return_value=httpx.Response(
+            200,
+            request=request,
+            json={
+                "@id": str(request.url),
+                "@type": "sc:Manifest",
+                "sequences": [
+                    {
+                        "canvases": [
+                            {"@id": f"{api}/canvas/{i}", "label": f"{p} ({i:04d})"}
+                            for i, p in enumerate((69, 70, 71), 1)
+                        ]
+                    }
+                ],
+            },
+        )
+    )
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(scan_pagination._bsb_rate_limiter, "wait", Mock())
+    parent = models.Article.virtual(
+        kind=ArticleKind.electronic, type=ArticleType.BOOK, url=viewer, tags=()
+    )
+    child = models.Article.virtual(
+        kind=ArticleKind.part,
+        type=ArticleType.PART,
+        parent=parent,
+        start_page="70",
+        end_page="71",
+        url=None,
+        tags=(),
+    )
+    name.original_citation = child
+    name.page_described = "69, 70"
+    ce = models.ClassificationEntry.virtual(article=child, page="71", tags=())
+    cache = sqlite3.connect(":memory:")
+    cache.executescript("""
+        CREATE TABLE url_cache(domain INT, key TEXT, content TEXT);
+        CREATE UNIQUE INDEX full_key ON url_cache(domain, key);
+        """)
+    monkeypatch.setattr(url_cache, "get_database", lambda: cache)
+    url_cache.clear_memory_cache()
+    try:
+        assert not list(page_link.infer_page_link_from_scan(name, _OFFLINE))
+        get.assert_not_called()
+        assert not list(page_link.infer_page_link_from_scan(name, _ONLINE))
+        assert list(name.get_tags(name.type_tags, TypeTag.AuthorityPageLink)) == [
+            TypeTag.AuthorityPageLink(f"{viewer}?page=2", confirmed=True, page="70")
+        ]
+        url_cache.clear_memory_cache()
+        assert not list(ce_lint.infer_page_link_from_scan(ce, _ONLINE))
+        assert ce.tags == (ClassificationEntryTag.PageLink(f"{viewer}?page=3", "71"),)
+        get.assert_called_once()
+    finally:
+        url_cache.clear_memory_cache()
+        cache.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "article_type", "end_page"),
+    [
+        (ArticleKind.part, ArticleType.SUPPLEMENT, "71"),
+        (ArticleKind.alternative_version, ArticleType.CHAPTER, "71"),
+        (ArticleKind.part, ArticleType.PART, None),
+        (ArticleKind.electronic, ArticleType.JOURNAL, "71"),
+    ],
+)
+def test_parent_scan_requires_a_contained_work_with_a_printed_range(
+    kind: ArticleKind,
+    article_type: ArticleType,
+    end_page: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent = models.Article.virtual(
+        kind=ArticleKind.electronic,
+        type=ArticleType.BOOK,
+        url="https://books.google.com/books?id=scan",
+        tags=(),
+    )
+    child = models.Article.virtual(
+        kind=kind,
+        type=article_type,
+        parent=parent,
+        start_page="69",
+        end_page=end_page,
+        url=None,
+        tags=(),
+    )
+    lookup = Mock()
+    monkeypatch.setattr(google_books, "infer_page_ids", lookup)
+    assert not list(online_pages.infer_scan_pages(["70"], article=child, verbose=False))
+    lookup.assert_not_called()
+
+
+def test_scan_inheritance_prefers_a_chapters_own_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent = models.Article.virtual(
+        kind=ArticleKind.electronic,
+        type=ArticleType.BOOK,
+        url="https://books.google.com/books?id=parent",
+        tags=(),
+    )
+    child = models.Article.virtual(
+        kind=ArticleKind.electronic,
+        type=ArticleType.CHAPTER,
+        parent=parent,
+        start_page="69",
+        end_page="70",
+        tags=(),
+        url="https://books.google.com/books?id=child",
+    )
+    monkeypatch.setattr(
+        google_books,
+        "infer_page_ids",
+        lambda scan, pages, **_: [
+            (page, f"PA{page}") for page in pages if scan == "parent" or page == "69"
+        ],
+    )
+    assert dict(
+        online_pages.infer_scan_pages(["69", "70", "71"], article=child, verbose=False)
+    ) == {
+        "69": "https://books.google.com/books?id=child&pg=PA69",
+        "70": "https://books.google.com/books?id=parent&pg=PA70",
+    }
+
+
+@pytest.mark.parametrize(
+    ("volume", "opening", "end", "page", "other", "expected"),
+    [
+        ("6uhAAAAAcAAJ", None, "18", "11", "19", "RA2-PA11"),
+        ("4DwAAAAAQAAJ", "RA1-PA1", "123", "73", "124", "RA1-PA73"),
+        ("hugAAAAAYAAJ", "RA2-PP1", "91", "70", "92", "RA2-PA70"),
+    ],
+    ids=["Lacepede", "Brookes", "Poliakov"],
+)
+def test_verified_google_scopes_for_names_and_classification_entries(
+    volume: str,
+    opening: str | None,
+    end: str,
+    page: str,
+    other: str,
+    expected: str,
+    name: Name,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = f"https://books.google.com/books?id={volume}"
+    prefix = expected.split("-", maxsplit=1)[0]
+    rows = [
+        ["PA1", 5, "1", True],
+        [f"PA{page}", 9, page, True],
+        [f"PA{other}", 10, other, True],
+        [f"{prefix}-PP1", 20, "", True],
+        [f"{prefix}-PA1", 21, "1", True],
+        [expected, 25, page, True],
+        [f"{prefix}-PA{end}", 27, end, True],
+    ]
+    monkeypatch.setattr(google_books, "_fetch_page_map", lambda _: json.dumps(rows))
+    tags: tuple[Any, ...] = ()
+    if opening is None:
+        tags = (
+            ArticleTag.GoogleBooksSection(
+                start_url=f"{url}&pg=RA2-PA1", end_url=f"{url}&pg=RA2-PA18"
+            ),
+        )
+    is_poliakov = opening == "RA2-PP1"
+    article = models.Article.virtual(
+        kind=ArticleKind.electronic,
+        type=ArticleType.JOURNAL if is_poliakov else ArticleType.BOOK,
+        url=f"{url}&pg={opening}" if opening is not None else None,
+        start_page="1" if is_poliakov else None,
+        end_page=end if is_poliakov else None,
+        pages=None if is_poliakov else end,
+        tags=tags,
+    )
+    name.original_citation = article
+    name.page_described = f"{page}, {other}"
+    ce = models.ClassificationEntry.virtual(
+        article=article, page=f"{page}, {other}", tags=()
+    )
+    expected_url = f"{url}&pg={expected}"
+    try:
+        assert not list(page_link.infer_page_link_from_scan(name, _ONLINE))
+        assert list(name.get_tags(name.type_tags, TypeTag.AuthorityPageLink)) == [
+            TypeTag.AuthorityPageLink(expected_url, confirmed=True, page=page)
+        ]
+        assert not list(ce_lint.infer_page_link_from_scan(ce, _ONLINE))
+        assert ce.tags == (ClassificationEntryTag.PageLink(expected_url, page),)
     finally:
         google_books._get_page_map.cache_clear()
 
