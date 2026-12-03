@@ -815,6 +815,7 @@ def test_occurrence_record_lint_registry_labels() -> None:
         "location_hint",
         "location_mapping",
         "location_age",
+        "detail_paraphrase",
         "basis_tags",
         "source_data",
         "coordinate_location",

@@ -13,7 +13,11 @@ from taxonomy import adt, events, getinput, parsing
 from taxonomy.apis import wikidata
 from taxonomy.apis.cloud_search import SearchField, SearchFieldType
 from taxonomy.db import helpers, models
-from taxonomy.db.constants import NamingConvention, PersonType
+from taxonomy.db.constants import (
+    TRANSLITERATED_NAMING_CONVENTIONS,
+    NamingConvention,
+    PersonType,
+)
 from taxonomy.db.derived_data import DerivedField, LazyType, load_derived_data
 from taxonomy.db.models.base import (
     ADTField,
@@ -363,9 +367,9 @@ class Person(BaseModel):
     @classmethod
     def join_authors(cls, authors: Sequence[Person], *, romanize: bool = False) -> str:
         def authority(author: Person) -> str:
-            if romanize and author.naming_convention in (
-                NamingConvention.russian,
-                NamingConvention.ukrainian,
+            if (
+                romanize
+                and author.naming_convention in TRANSLITERATED_NAMING_CONVENTIONS
             ):
                 return author.get_transliterated_family_name()
             return author.taxonomic_authority()
@@ -383,13 +387,12 @@ class Person(BaseModel):
             return helpers.romanize_ukrainian(text)
         if self.naming_convention is NamingConvention.russian:
             return helpers.romanize_russian(text)
+        if self.naming_convention is NamingConvention.bulgarian:
+            return helpers.romanize_bulgarian(text)
         return text
 
     def get_transliterated_family_name(self) -> str:
-        if self.naming_convention not in (
-            NamingConvention.russian,
-            NamingConvention.ukrainian,
-        ):
+        if self.naming_convention not in TRANSLITERATED_NAMING_CONVENTIONS:
             return self.family_name
         for tag in self.get_tags(
             self.tags, models.tags.PersonTag.TransliteratedFamilyName
@@ -698,6 +701,10 @@ class Person(BaseModel):
                 grammar = parsing.russian_initials_pattern
             elif self.naming_convention is NamingConvention.ukrainian:
                 grammar = parsing.ukrainian_initials_pattern
+            elif self.naming_convention is NamingConvention.bulgarian:
+                grammar = parsing.bulgarian_initials_pattern
+            elif self.naming_convention is NamingConvention.mongolian:
+                grammar = parsing.mongolian_initials_pattern
             else:
                 grammar = parsing.initials_pattern
             if not parsing.matches_grammar(self.initials, grammar):
@@ -737,6 +744,10 @@ class Person(BaseModel):
                     grammar = parsing.russian_given_names_pattern
                 elif self.naming_convention is NamingConvention.ukrainian:
                     grammar = parsing.ukrainian_given_names_pattern
+                elif self.naming_convention is NamingConvention.bulgarian:
+                    grammar = parsing.bulgarian_given_names_pattern
+                elif self.naming_convention is NamingConvention.mongolian:
+                    grammar = parsing.mongolian_given_names_pattern
                 elif self.naming_convention is NamingConvention.chinese:
                     grammar = parsing.chinese_given_names_pattern
                 elif self.naming_convention is NamingConvention.vietnamese:
@@ -751,6 +762,10 @@ class Person(BaseModel):
                 grammar = parsing.russian_family_name_pattern
             elif self.naming_convention is NamingConvention.ukrainian:
                 grammar = parsing.ukrainian_family_name_pattern
+            elif self.naming_convention is NamingConvention.bulgarian:
+                grammar = parsing.bulgarian_family_name_pattern
+            elif self.naming_convention is NamingConvention.mongolian:
+                grammar = parsing.mongolian_family_name_pattern
             elif self.naming_convention is NamingConvention.burmese:
                 grammar = parsing.burmese_names_pattern
             elif self.naming_convention is NamingConvention.spanish:

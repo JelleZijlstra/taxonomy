@@ -1444,6 +1444,11 @@ def infer_detail_pages(obj: Name, cfg: LintConfig) -> Iterable[LintResult]:
     yield from detail_lint.infer_detail_pages(obj)
 
 
+@LINT.add("detail_paraphrase")
+def check_detail_paraphrase(obj: Name, cfg: LintConfig) -> Iterable[str]:
+    yield from detail_lint.check_detail_paraphrase(obj)
+
+
 @LINT.add("duplicate_details")
 def check_duplicate_details(obj: Name, cfg: LintConfig) -> Iterable[LintResult]:
     yield from detail_lint.clean_duplicate_details(obj)

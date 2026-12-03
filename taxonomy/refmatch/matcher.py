@@ -17,7 +17,12 @@ import requests
 from taxonomy import urlparse
 from taxonomy.apis import bhl
 from taxonomy.db import helpers
-from taxonomy.db.constants import ArticleIdentifier, ArticleType, NamingConvention
+from taxonomy.db.constants import (
+    TRANSLITERATED_NAMING_CONVENTIONS,
+    ArticleIdentifier,
+    ArticleType,
+    NamingConvention,
+)
 from taxonomy.db.models import Article, CitationGroup, CitationGroupTag, Name, Person
 from taxonomy.db.models.article import ArticleTag, api_data, batlit
 from taxonomy.db.models.article import lint as article_lint
@@ -487,10 +492,7 @@ def person_author_aliases(person: Person) -> set[str]:
     aliases: set[str] = set()
     family_name = person.family_name
     aliases.add(compact_key(family_name))
-    if person.naming_convention in (
-        NamingConvention.russian,
-        NamingConvention.ukrainian,
-    ):
+    if person.naming_convention in TRANSLITERATED_NAMING_CONVENTIONS:
         aliases.add(compact_key(person.get_transliterated_family_name()))
     if person.naming_convention in (
         NamingConvention.pinyin,

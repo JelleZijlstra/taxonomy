@@ -56,6 +56,7 @@ ENFORCED_NAMING_CONVENTIONS = (
     NamingConvention.hungarian,
     NamingConvention.russian,
     NamingConvention.ukrainian,
+    NamingConvention.bulgarian,
     NamingConvention.turkish,
     # TODO: Maybe add Spanish and Portuguese, but they add hundreds more names to clean up
 )

@@ -1,6 +1,22 @@
-"""ISSN syntax and modulus-11 check digits."""
+"""ISSN syntax, media and metadata sources."""
 
+import enum
 import re
+
+
+class ISSNKind(enum.IntEnum):
+    print = 1
+    electronic = 2
+    other = 3
+
+
+class ISSNSource(enum.IntEnum):
+    crossref = 1
+    jstor = 2
+
+    @property
+    def label(self) -> str:
+        return "CrossRef" if self is ISSNSource.crossref else "JSTOR"
 
 
 def is_valid_issn(value: str) -> bool:

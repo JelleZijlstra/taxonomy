@@ -315,6 +315,57 @@ def test_naming_convention_cache_is_cleared_between_lint_runs(
         Person.clear_lint_caches()
 
 
+@pytest.mark.parametrize(
+    ("convention", "family_name", "given_names", "initials"),
+    [
+        (NamingConvention.ukrainian, "Межжерін", None, "І."),
+        (NamingConvention.ukrainian, "Гольдін", None, "О."),
+        (NamingConvention.ukrainian, "Несін", None, "В."),
+        (NamingConvention.ukrainian, "Підоплічко", None, "І."),
+        (NamingConvention.ukrainian, "Мигулін", None, "О."),
+        (NamingConvention.ukrainian, "Башта", "Андрій-Тарас Вікторович", None),
+        (NamingConvention.ukrainian, "Гольдін-Несін", "Павло О.", None),
+        (NamingConvention.bulgarian, "Марков", "Георги Н.", None),
+        (NamingConvention.bulgarian, "Ковачев-Щерев", "Димитър Иванов", None),
+        (NamingConvention.bulgarian, "Христова", None, "Л.Ц."),
+        (NamingConvention.bulgarian, "Tsvetkov", None, "Sht.Ts."),
+        (NamingConvention.mongolian, "Барсболд", "Ринченгийн", None),
+        (NamingConvention.mongolian, "Нармандах", None, "П."),
+        (NamingConvention.mongolian, "Өлзий", "Үүрийн", None),
+        (NamingConvention.mongolian, "Нармандах", None, "Ө."),
+        (NamingConvention.mongolian, "Barsbold", "Rinchen", None),
+        (NamingConvention.mongolian, "Narmandakh", None, "P."),
+    ],
+)
+def test_person_name_grammar(
+    monkeypatch: pytest.MonkeyPatch,
+    convention: NamingConvention,
+    family_name: str,
+    given_names: str | None,
+    initials: str | None,
+) -> None:
+    # The grammar checks do not depend on the database-backed named lints.
+    monkeypatch.setattr(lint.LINT, "run", Mock(return_value=()))
+    person = Person.virtual(
+        family_name=family_name,
+        given_names=given_names,
+        initials=initials,
+        suffix=None,
+        tussenvoegsel=None,
+        birth=None,
+        death=None,
+        type=PersonType.checked,
+        target=None,
+        bio=None,
+        ol_id=None,
+        naming_convention=convention,
+        tags=(),
+    )
+
+    cfg = LintConfig(autofix=False, interactive=False, available_resources=frozenset())
+    assert list(person.lint(cfg)) == []
+
+
 def test_unchecked_person_may_have_orcid_work_ignore() -> None:
     person = Person.virtual(
         family_name="Smith",

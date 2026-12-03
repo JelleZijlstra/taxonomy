@@ -2674,6 +2674,11 @@ def infer_detail_pages(
     yield from detail_lint.infer_detail_pages(obj)
 
 
+@LINT.add("detail_paraphrase")
+def check_detail_paraphrase(obj: ClassificationEntry, cfg: LintConfig) -> Iterable[str]:
+    yield from detail_lint.check_detail_paraphrase(obj)
+
+
 @LINT.add("duplicate_details")
 def check_duplicate_details(
     obj: ClassificationEntry, cfg: LintConfig

@@ -175,6 +175,11 @@ citation groups to help keep track of such cases:
   "series" field set.
 - _DatingTools_: Brief discussion of resources to help determine the publication date
   for members of this citation group.
+- _IgnoreArticleISSN(source, title, issn, medium, comment)_: excludes one documented
+  ISSN assertion from Crossref or JSTOR article metadata for the group. Use the
+  provider's container title and reported medium, and cite the evidence in the comment.
+  Other ISSNs, titles, media, providers, and JSTOR bibliographic checks are evaluated
+  independently. The tag does not add an ISSN or a title alias.
 - _UnreliablePublicationDate(source, comment, series?, volume_regex?, issue_regex?)_:
   excludes a machine date source from automatic publication-date selection while keeping
   its raw Article tags. Repeat the tag for multiple sources or scopes. The source must

@@ -4,6 +4,7 @@ import pytest
 
 from taxonomy import getinput
 from taxonomy.db.constants import ArticleType
+from taxonomy.db.issn import ISSNKind, ISSNSource
 from taxonomy.db.models.article import Article, ArticleTag, api_data, jstor_db, lint
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.citation_group import CitationGroup
@@ -43,10 +44,7 @@ def test_crossref_dry_run_does_not_mutate_and_autofix_is_idempotent(
         Mock(
             return_value=(
                 "The Journal of Heredity.",
-                [
-                    (lint.ISSNKind.print, "00221503"),
-                    (lint.ISSNKind.electronic, "1465-7333"),
-                ],
+                [(ISSNKind.print, "00221503"), (ISSNKind.electronic, "1465-7333")],
             )
         ),
     )
@@ -62,21 +60,16 @@ def test_crossref_dry_run_does_not_mutate_and_autofix_is_idempotent(
 @pytest.mark.parametrize(
     ("pairs", "message"),
     [
-        ([(lint.ISSNKind.other, "1465-7333")], "unknown medium"),
-        ([(lint.ISSNKind.electronic, "1471-8505")], "invalid ISSN"),
+        ([(ISSNKind.other, "1465-7333")], "unknown medium"),
+        ([(ISSNKind.electronic, "1471-8505")], "invalid ISSN"),
         (
-            [
-                (lint.ISSNKind.print, "1465-7333"),
-                (lint.ISSNKind.electronic, "1465-7333"),
-            ],
+            [(ISSNKind.print, "1465-7333"), (ISSNKind.electronic, "1465-7333")],
             "conflicting media",
         ),
     ],
 )
 def test_bad_metadata_never_adds_tags(
-    monkeypatch: pytest.MonkeyPatch,
-    pairs: list[tuple[lint.ISSNKind, str]],
-    message: str,
+    monkeypatch: pytest.MonkeyPatch, pairs: list[tuple[ISSNKind, str]], message: str
 ) -> None:
     art = article()
     monkeypatch.setattr(
@@ -120,7 +113,7 @@ def test_wrong_journal_stays_blocked_even_interactively(
     monkeypatch.setattr(
         lint,
         "get_issns",
-        Mock(return_value=("Other journal", [(lint.ISSNKind.print, "1937-2418")])),
+        Mock(return_value=("Other journal", [(ISSNKind.print, "1937-2418")])),
     )
     prompt = Mock(
         side_effect=AssertionError("Should not offer to bypass identity checks")
@@ -146,10 +139,7 @@ def test_existing_identifiers_disagree_without_automatic_replacement(
         lint,
         "get_issns",
         Mock(
-            return_value=(
-                "Journal of Heredity",
-                [(lint.ISSNKind.electronic, "1465-7333")],
-            )
+            return_value=("Journal of Heredity", [(ISSNKind.electronic, "1465-7333")])
         ),
     )
     (issue,) = lint.infer_issn(art, LintConfig(autofix=True))
@@ -245,10 +235,133 @@ def test_untyped_existing_issn_needs_no_change(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(
         lint,
         "get_issns",
-        Mock(
-            return_value=("Journal of Heredity", [(lint.ISSNKind.other, "1465-7333")])
-        ),
+        Mock(return_value=("Journal of Heredity", [(ISSNKind.other, "1465-7333")])),
     )
     assert list(lint.infer_issn(art, LintConfig(autofix=True))) == []
     assert art.citation_group is not None
     assert art.citation_group.tags == (T.ISSNOnline("1465-7333"),)
+
+
+def test_crossref_exception_leaves_other_assertions_visible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    art = article(
+        T.ISSN("0022-1503"),
+        T.ISSNOnline("1465-7333"),
+        T.IgnoreArticleISSN(
+            ISSNSource.crossref,
+            "Journal of Heredity",
+            "1465-7333",
+            ISSNKind.print,
+            "ISSN record confirms electronic medium.",
+        ),
+    )
+    provider = Mock(
+        return_value=(
+            "journal of  heredity",
+            [(ISSNKind.print, "14657333"), (ISSNKind.electronic, "1465-7333")],
+        )
+    )
+    monkeypatch.setattr(lint, "get_issns", provider)
+    assert list(lint.infer_issn.linter(art, LintConfig())) == []
+    provider.return_value[1].append((ISSNKind.print, "1937-2418"))
+    (issue,) = lint.infer_issn.linter(art, LintConfig())
+    assert "1937-2418" in str(issue)
+    provider.return_value = ("Other journal", [(ISSNKind.print, "1465-7333")])
+    (issue,) = lint.infer_issn.linter(art, LintConfig())
+    assert "does not match" in str(issue)
+
+
+def test_crossref_exception_for_historical_title_keeps_identity_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    art = article(
+        T.IgnoreArticleISSN(
+            ISSNSource.crossref,
+            "Successor journal",
+            "1465-7333",
+            ISSNKind.electronic,
+            "The registry assigns the ISSN to the successor title.",
+        )
+    )
+    provider = Mock(
+        return_value=("Successor journal", [(ISSNKind.electronic, "1465-7333")])
+    )
+    monkeypatch.setattr(lint, "get_issns", provider)
+    assert list(lint.infer_issn.linter(art, LintConfig())) == []
+    provider.return_value[1].append((ISSNKind.print, "1465-7333"))
+    (issue,) = lint.infer_issn.linter(art, LintConfig(autofix=True))
+    assert "does not match" in str(issue)
+
+
+def test_jstor_exception_does_not_hide_volume_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    art = article(T.ISSNOnline("1465-7333"))
+    cg = art.citation_group
+    assert cg is not None
+    art.volume = "1"
+    monkeypatch.setattr(
+        jstor_db,
+        "get_by_ithaka_doi",
+        Mock(
+            return_value={
+                "is_part_of": "Journal of Heredity",
+                "content_type": "article",
+                "identifiers_print_issn": "1465-7333",
+                "issue_volume": "2",
+            }
+        ),
+    )
+    for source, count in [(ISSNSource.crossref, 2), (ISSNSource.jstor, 1)]:
+        cg.tags = (
+            T.ISSNOnline("1465-7333"),
+            T.IgnoreArticleISSN(
+                source,
+                "Journal of Heredity",
+                "1465-7333",
+                ISSNKind.print,
+                "The registry assigns this identifier to the online edition.",
+            ),
+        )
+        issues = list(lint.verify_jstor.linter(art, LintConfig()))
+        assert len(issues) == count
+        assert "JSTOR volume" in str(issues[0])
+
+
+def test_crossref_decodes_escaped_container_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        api_data,
+        "get_doi_json",
+        Mock(return_value={"message": {"container-title": ["Curtis&apos;s Magazine"]}}),
+    )
+    assert lint.get_issns("10.1234/example") == ("Curtis's Magazine", [])
+
+
+def test_issn_exception_still_matches_after_citation_group_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    title = "Zeitschrift für Induktive Abstammungs- und Vererbungslehre"
+    art = article(
+        T.ISSN("0372-901X"),
+        T.IgnoreArticleISSN(
+            ISSNSource.crossref,
+            title,
+            "1617-4615",
+            ISSNKind.print,
+            "The ISSN is registered to the successor title.",
+        ),
+    )
+    cg = art.citation_group
+    assert cg is not None
+    cg.name = title.replace("- ", "-\\ ")
+    # General field lint runs on CitationGroups after recommendations are applied.
+    list(cg.general_lint(LintConfig(autofix=True, available_resources=frozenset())))
+    [exception] = cg.get_tags(cg.tags, T.IgnoreArticleISSN)
+    assert exception.title == cg.name
+    monkeypatch.setattr(
+        lint, "get_issns", Mock(return_value=(title, [(ISSNKind.print, "1617-4615")]))
+    )
+    assert list(lint.infer_issn.linter(art, LintConfig())) == []

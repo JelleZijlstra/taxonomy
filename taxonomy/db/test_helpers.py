@@ -16,6 +16,7 @@ from .helpers import (
     group_of_rank,
     make_roman_numeral,
     parse_roman_numeral,
+    romanize_bulgarian,
     romanize_russian,
     romanize_ukrainian,
     trimdoi,
@@ -548,6 +549,21 @@ def test_romanize_russian() -> None:
 )
 def test_romanize_ukrainian(cyrillic: str, latin: str) -> None:
     assert romanize_ukrainian(cyrillic) == latin
+
+
+@pytest.mark.parametrize(
+    ("cyrillic", "latin"),
+    [
+        ("Димитър Ковачев", "Dimitar Kovachev"),
+        ("Христо Щерев", "Hristo Shterev"),
+        ("Мария-Йорданка", "Maria-Yordanka"),
+        ("МАРИЯ ЩЕРЕВ", "MARIA SHTEREV"),
+        ("Ч. Ж.", "Ch. Zh."),
+        ("Латинка Hristova", "Latinka Hristova"),
+    ],
+)
+def test_romanize_bulgarian(cyrillic: str, latin: str) -> None:
+    assert romanize_bulgarian(cyrillic) == latin
 
 
 def test_trimdoi() -> None:

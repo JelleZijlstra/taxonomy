@@ -88,6 +88,11 @@ def check_status(cg: CitationGroup, cfg: LintConfig) -> Iterable[str]:
 @LINT.add("check_tags")
 def check_tags(cg: CitationGroup, cfg: LintConfig) -> Iterable[str]:
     for tag in cg.tags:
+        if isinstance(tag, CitationGroupTag.IgnoreArticleISSN):
+            if not tag.title.strip() or not tag.comment.strip():
+                yield f"IgnoreArticleISSN requires a provider title and evidence comment: {tag}"
+            if not is_valid_issn(tag.issn):
+                yield f"invalid ISSN (format or checksum): {tag}"
         if isinstance(tag, CitationGroupTag.UnreliablePublicationDate):
             if tag.source not in MACHINE_DATE_SOURCES:
                 yield f"UnreliablePublicationDate requires a machine date source: {tag}"
@@ -170,6 +175,7 @@ def format_tags(cg: CitationGroup, cfg: LintConfig) -> Iterable[LintResult]:
             CitationGroupTag.MustHaveIdentifier,
             CitationGroupTag.AlternativeName,
             CitationGroupTag.UnreliablePublicationDate,
+            CitationGroupTag.IgnoreArticleISSN,
         ):
             yield f"multiple {tag_type} tags"
 
@@ -451,17 +457,16 @@ def add_have_identifier_tags(
 ) -> Iterable[LintResult]:
     if cg.type is not constants.ArticleType.JOURNAL:
         return
-    # Gather article years present in this citation group
-    years_all: list[int] = []
-    articles = list(cg.get_articles())
-    for art in articles:
-        year = art.numeric_year()
-        if year:
-            years_all.append(year)
-    if not years_all:
+    articles_by_year = [
+        (year, article)
+        for article in cg.get_articles()
+        if (year := article.numeric_year())
+    ]
+    article_counts = Counter(year for year, _ in articles_by_year)
+    if not article_counts:
         return
-    earliest_art_year = min(years_all)
-    latest_art_year = max(years_all)
+    earliest_art_year = min(article_counts)
+    latest_art_year = max(article_counts)
 
     def add_or_expand(
         tag_cls: type[CitationGroupTag],
@@ -469,6 +474,16 @@ def add_have_identifier_tags(
         desired_min: int | None,
         desired_max: int | None,
     ) -> Iterable[LintResult]:
+        is_requirement = tag_cls is CitationGroupTag.MustHaveIdentifier
+        if is_requirement:
+            assert desired_min is not None and desired_max is not None
+            for may in cg.get_tags(cg.tags, CitationGroupTag.MayHaveIdentifier):
+                if may.identifier != ident:
+                    continue
+                if may.min_year is not None and desired_min < may.min_year:
+                    return
+                if may.max_year is not None and desired_max > may.max_year:
+                    return
         # Find existing tags of this class for the identifier
         existing: CitationGroupTag | None = None
         for tag in cg.get_tags(cg.tags, tag_cls):
@@ -488,6 +503,13 @@ def add_have_identifier_tags(
         existing_min = existing.min_year
         # static analysis: ignore[attribute_is_never_set]
         existing_max = existing.max_year
+        if is_requirement:
+            # A separate run of successful years does not establish coverage in the gap.
+            assert desired_min is not None and desired_max is not None
+            if existing_min is not None and desired_max + 1 < existing_min:
+                return
+            if existing_max is not None and desired_min - 1 > existing_max:
+                return
         new_min = existing_min
         new_max = existing_max
         if (
@@ -495,13 +517,21 @@ def add_have_identifier_tags(
             and desired_min is not None
             and desired_min < existing_min
         ):
-            new_min = None if desired_min == earliest_art_year else desired_min
+            new_min = (
+                None
+                if not is_requirement and desired_min == earliest_art_year
+                else desired_min
+            )
         if (
             existing_max is not None
             and desired_max is not None
             and desired_max > existing_max
         ):
-            new_max = None if desired_max == latest_art_year else desired_max
+            new_max = (
+                None
+                if not is_requirement and desired_max == latest_art_year
+                else desired_max
+            )
         if new_min == existing_min and new_max == existing_max:
             return
         # static analysis: ignore[incompatible_call]
@@ -510,17 +540,12 @@ def add_have_identifier_tags(
         yield replace_tag_issue(message, cg, existing, updated)
 
     for ident in constants.ArticleIdentifier:
-        # Count per year and total across group for this identifier
-        per_year: dict[int, int] = defaultdict(int)
-        total = 0
-        for art in articles:
-            year = art.numeric_year()
-            if not year:
-                continue
-            if art.get_article_identifier(ident):
-                per_year[year] += 1
-                total += 1
-        if total == 0:
+        per_year = Counter(
+            year
+            for year, article in articles_by_year
+            if article.get_article_identifier(ident)
+        )
+        if not per_year:
             continue
         present_years = sorted(per_year)
         min_year_present = present_years[0]
@@ -539,23 +564,18 @@ def add_have_identifier_tags(
             CitationGroupTag.MayHaveIdentifier, ident, desired_min, desired_max
         )
 
-        # Independently, add/expand MustHaveIdentifier if coverage threshold is met
-        years_with_at_least_5 = sorted(
-            year for year, count in per_year.items() if count >= 5
-        )
-        if total >= 10 and len(years_with_at_least_5) >= 2:
-            desired_min = (
-                None
-                if years_with_at_least_5[0] == earliest_art_year
-                else years_with_at_least_5[0]
-            )
-            desired_max = (
-                None
-                if years_with_at_least_5[-1] == latest_art_year
-                else years_with_at_least_5[-1]
-            )
+        # Infer a bounded requirement only when the cataloged articles support it
+        # throughout the observed range. Manual requirements can use other evidence.
+        well_sampled_years = [year for year in present_years if per_year[year] >= 5]
+        if len(well_sampled_years) < 2:
+            continue
+        first, last = well_sampled_years[0], well_sampled_years[-1]
+        if all(
+            per_year[year] > 0 and per_year[year] == article_counts[year]
+            for year in range(first, last + 1)
+        ):
             yield from add_or_expand(
-                CitationGroupTag.MustHaveIdentifier, ident, desired_min, desired_max
+                CitationGroupTag.MustHaveIdentifier, ident, first, last
             )
 
 

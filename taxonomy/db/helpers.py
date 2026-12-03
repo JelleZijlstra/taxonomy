@@ -1197,6 +1197,61 @@ def romanize_ukrainian(cyrillic: str) -> str:
     return "".join(out)
 
 
+_BULGARIAN_ROMANIZATION = {
+    "а": "a",
+    "б": "b",
+    "в": "v",
+    "г": "g",
+    "д": "d",
+    "е": "e",
+    "ж": "zh",
+    "з": "z",
+    "и": "i",
+    "й": "y",
+    "к": "k",
+    "л": "l",
+    "м": "m",
+    "н": "n",
+    "о": "o",
+    "п": "p",
+    "р": "r",
+    "с": "s",
+    "т": "t",
+    "у": "u",
+    "ф": "f",
+    "х": "h",
+    "ц": "ts",
+    "ч": "ch",
+    "ш": "sh",
+    "щ": "sht",
+    "ъ": "a",
+    "ь": "y",
+    "ю": "yu",
+    "я": "ya",
+}
+
+
+def romanize_bulgarian(cyrillic: str) -> str:
+    """Romanize Bulgarian personal names using the identity-document table."""
+
+    def romanize_word(match: re.Match[str]) -> str:
+        word = match[0]
+        if word.casefold().endswith("ия"):
+            word = word[:-1] + ("A" if word[-1].isupper() else "a")
+        uppercase = len(word) > 1 and word.isupper()
+        parts = []
+        for letter in word:
+            replacement = _BULGARIAN_ROMANIZATION.get(letter.lower(), letter)
+            if uppercase:
+                replacement = replacement.upper()
+            elif letter.isupper():
+                replacement = replacement.capitalize()
+            parts.append(replacement)
+        return "".join(parts)
+
+    return re.sub(r"[А-Яа-я]+", romanize_word, cyrillic)
+
+
 def extract_sources(text: str) -> Iterable[str]:
     for source in re.findall(r"{[^{}]+}", text):
         yield source[1:-1]

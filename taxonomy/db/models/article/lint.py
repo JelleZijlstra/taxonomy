@@ -1,8 +1,8 @@
 """Lint steps for Articles."""
 
 import bisect
-import enum
 import functools
+import html
 import pprint
 import re
 import subprocess
@@ -22,6 +22,7 @@ from taxonomy.apis.hdl import is_hdl_valid as api_is_hdl_valid
 from taxonomy.apis.zoobank import clean_lsid, get_zoobank_data_for_act, is_valid_lsid
 from taxonomy.db import dates, helpers, models
 from taxonomy.db.constants import (
+    TRANSLITERATED_NAMING_CONVENTIONS,
     ArticleIdentifier,
     ArticleKind,
     ArticleType,
@@ -32,7 +33,8 @@ from taxonomy.db.constants import (
     PersonType,
     Rank,
 )
-from taxonomy.db.issn import normalize_issn
+from taxonomy.db.issn import ISSNKind as ISSNKind
+from taxonomy.db.issn import ISSNSource, normalize_issn
 from taxonomy.db.models.base import ADTField, BaseModel, LintConfig, LintResource
 from taxonomy.db.models.citation_group import lint as cg_lint
 from taxonomy.db.models.citation_group.cg import CitationGroup, CitationGroupTag
@@ -2016,7 +2018,8 @@ def verify_jstor(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
                     )
                     if (value := row.get(field))
                 ]
-                yield from _infer_issn_tags(cg, pairs, source="JSTOR")
+                pairs = _filter_ignored_issns(cg, pairs, ISSNSource.jstor, journal_name)
+                yield from _infer_issn_tags(cg, pairs, source=ISSNSource.jstor)
     # Title
     if art.title:
         jt = (row.get("title") or "").strip()
@@ -3042,10 +3045,7 @@ def _family_name_variants(person: Person) -> set[str]:
             person.tags, models.tags.PersonTag.TransliteratedFamilyName
         )
     )
-    if person.naming_convention in (
-        NamingConvention.russian,
-        NamingConvention.ukrainian,
-    ):
+    if person.naming_convention in TRANSLITERATED_NAMING_CONVENTIONS:
         names.add(person.get_transliterated_family_name())
     variants = {_normalized_author_name_part(name) for name in names}
     if person.naming_convention is NamingConvention.pinyin and "lu" in variants:
@@ -3058,6 +3058,10 @@ def _initial_variants(person: Person | VirtualPerson) -> set[str]:
     variants: set[str] = set()
     if initials := get_initials(person):
         variants.add(_normalized_author_name_part(initials).replace(".", ""))
+        if person.naming_convention is NamingConvention.bulgarian:
+            variants.add(
+                _normalized_author_name_part(helpers.romanize_bulgarian(initials))
+            )
     if person.given_names:
         significant_names = " ".join(
             part
@@ -3093,6 +3097,8 @@ def _full_name_tokens(person: Person | VirtualPerson) -> list[str]:
         )
         if part
     )
+    if person.naming_convention is NamingConvention.bulgarian:
+        text = helpers.romanize_bulgarian(text)
     return [
         _normalized_author_name_part(part) for part in re.split(r"[\s-]+", text) if part
     ]
@@ -3136,9 +3142,12 @@ def _has_abbreviated_name_part(person: Person | VirtualPerson) -> bool:
 def _given_name_tokens(person: Person | VirtualPerson) -> list[str]:
     if not person.given_names:
         return []
+    given_names = person.given_names
+    if person.naming_convention is NamingConvention.bulgarian:
+        given_names = helpers.romanize_bulgarian(given_names)
     return [
         _normalized_author_name_part(part)
-        for part in re.split(r"[\s-]+", person.given_names)
+        for part in re.split(r"[\s-]+", given_names)
         if part and part.strip(".,").casefold() not in _GIVEN_NAME_PARTICLES
     ]
 
@@ -4177,12 +4186,6 @@ def lint_referenced_text(text: str, prefix: str = "") -> Generator[str, None, st
     return text
 
 
-class ISSNKind(enum.Enum):
-    print = 1
-    electronic = 2
-    other = 3
-
-
 def get_issns(
     doi: str, *, verbose: bool = False
 ) -> tuple[str, list[tuple[ISSNKind, str]]] | None:
@@ -4215,7 +4218,7 @@ def get_issns(
     for issn in raw_issns:
         if issn not in seen_issns:
             pairs.append((ISSNKind.other, issn))
-    return journal, pairs
+    return html.unescape(journal), pairs
 
 
 def get_cg_by_name(name: str) -> CitationGroup | None:
@@ -4238,14 +4241,38 @@ def cg_matches(journal_name: str, cg: CitationGroup) -> bool:
     return False
 
 
+def _filter_ignored_issns(
+    cg: CitationGroup, pairs: list[tuple[ISSNKind, str]], source: ISSNSource, title: str
+) -> list[tuple[ISSNKind, str]]:
+    def normalize_title(value: str) -> str:
+        # Field cleanup escapes hyphens before spaces in some journal titles.
+        value = value.replace("-\\ ", "- ")
+        return unicodedata.normalize("NFC", " ".join(value.split())).casefold()
+
+    normalized_title = normalize_title(title)
+    ignored = {
+        (tag.medium, tag.issn)
+        for tag in cg.get_tags(cg.tags, CitationGroupTag.IgnoreArticleISSN)
+        if tag.source is source and normalize_title(tag.title) == normalized_title
+    }
+    if not ignored:
+        return pairs
+    return [
+        (kind, raw) for kind, raw in pairs if (kind, normalize_issn(raw)) not in ignored
+    ]
+
+
 def _infer_issn_tags(
-    cg: CitationGroup, pairs: Iterable[tuple[ISSNKind, str]], *, source: str
+    cg: CitationGroup, pairs: Iterable[tuple[ISSNKind, str]], *, source: ISSNSource
 ) -> Iterable[LintResult]:
+    source_name = source.label
     media_by_issn: dict[str, set[ISSNKind]] = defaultdict(set)
     for kind, raw in pairs:
         value = normalize_issn(raw)
         if value is None:
-            yield f"Ignoring invalid ISSN {raw!r} from {source} (format or checksum)"
+            yield (
+                f"Ignoring invalid ISSN {raw!r} from {source_name} (format or checksum)"
+            )
             continue
         media_by_issn[value].add(kind)
     for value, media in sorted(media_by_issn.items()):
@@ -4257,7 +4284,7 @@ def _infer_issn_tags(
             continue  # Untyped metadata adds no information about an existing ISSN.
         if len(known_media) != 1:
             reason = "unknown medium" if not known_media else "conflicting media"
-            yield f"Ignoring ISSN {value} from {source}: {reason}"
+            yield f"Ignoring ISSN {value} from {source_name}: {reason}"
             continue
         kind = next(iter(known_media))
         tag_type = (
@@ -4272,15 +4299,15 @@ def _infer_issn_tags(
         )
         tag = tag_type(value)
         if opposite_type(value) in cg.tags:
-            yield f"ISSN {value} from {source} is {kind.name}, but {cg.name!r} has it under the opposite medium"
+            yield f"ISSN {value} from {source_name} is {kind.name}, but {cg.name!r} has it under the opposite medium"
             continue
         if tag in cg.tags:
             continue
         existing = [old.text for old in cg.get_tags(cg.tags, tag_type)]
         if existing:
-            yield f"ISSN {value} ({kind.name}) from {source} differs from {existing} on {cg.name!r}; verify journal identity/title history"
+            yield f"ISSN {value} ({kind.name}) from {source_name} differs from {existing} on {cg.name!r}; verify journal identity/title history"
             continue
-        yield add_tag_issue(f"adding ISSN tag {tag} from {source}", cg, tag)
+        yield add_tag_issue(f"adding ISSN tag {tag} from {source_name}", cg, tag)
 
 
 @LINT.add("infer_issn", requires_network=True)
@@ -4294,6 +4321,7 @@ def infer_issn(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     if issns is None:
         return
     journal_name, pairs = issns
+    pairs = _filter_ignored_issns(cg, pairs, ISSNSource.crossref, journal_name)
     if not pairs:
         return
     if not cg.matches_metadata_title(journal_name):
@@ -4302,7 +4330,7 @@ def infer_issn(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
             f" does not match {cg.name!r} (citation group)."
         )
         return
-    yield from _infer_issn_tags(cg, pairs, source="CrossRef")
+    yield from _infer_issn_tags(cg, pairs, source=ISSNSource.crossref)
 
 
 @LINT.add("must_have_doi")

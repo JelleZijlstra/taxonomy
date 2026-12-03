@@ -5,7 +5,15 @@ from unittest.mock import Mock, call
 import pytest
 
 from taxonomy.db import constants
-from taxonomy.db.models.citation_group.cg import CitationGroup, CitationGroupStatus
+from taxonomy.db.models.article import Article
+from taxonomy.db.models.base import LintConfig
+from taxonomy.db.models.citation_group.cg import (
+    CitationGroup,
+    CitationGroupStatus,
+    CitationGroupTag,
+)
+from taxonomy.db.models.citation_group.lint import add_have_identifier_tags
+from taxonomy.db.models.lint_types import LintIssue
 
 
 def test_create_interactively_prompts_for_type_and_opens_editor(
@@ -83,3 +91,71 @@ def test_delete_without_direct_backreferences() -> None:
     CitationGroup.delete(group)
 
     assert group.status is CitationGroupStatus.deleted
+
+
+@pytest.mark.parametrize(
+    ("coverage", "existing", "expected"),
+    [
+        ({2020: (5, 5), 2021: (1, 1), 2022: (5, 5)}, None, (2020, 2022)),
+        ({2020: (5, 5), 2021: (0, 3), 2022: (5, 5)}, None, None),
+        ({2020: (5, 6), 2021: (5, 5)}, None, None),
+        ({2020: (5, 5), 2022: (5, 5)}, None, None),
+        ({2020: (5, 5), 2021: (5, 5)}, (2018, 2019), (2018, 2021)),
+        ({2020: (5, 5), 2021: (5, 5)}, (2015, 2018), (2015, 2018)),
+    ],
+)
+def test_identifier_requirement_needs_continuous_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+    coverage: dict[int, tuple[int, int]],
+    existing: tuple[int, int] | None,
+    expected: tuple[int, int] | None,
+) -> None:
+    doi = constants.ArticleIdentifier.doi
+    tags = (
+        ()
+        if existing is None
+        else (
+            CitationGroupTag.MustHaveIdentifier(
+                doi, min_year=existing[0], max_year=existing[1]
+            ),
+        )
+    )
+    group = CitationGroup.virtual(type=constants.ArticleType.JOURNAL, tags=tags)
+    articles = [
+        Article.virtual(
+            year=str(year), doi="10.1234/example" if index < found else None
+        )
+        for year, (found, total) in coverage.items()
+        for index in range(total)
+    ]
+    monkeypatch.setattr(CitationGroup, "get_articles", lambda self: iter(articles))
+
+    for issue in add_have_identifier_tags.linter(group, LintConfig()):
+        assert isinstance(issue, LintIssue) and issue.fix is not None
+        issue.fix.apply()
+
+    (may,) = group.get_tags(group.tags, CitationGroupTag.MayHaveIdentifier)
+    assert may.identifier is doi and may.min_year is None and may.max_year is None
+    must = list(group.get_tags(group.tags, CitationGroupTag.MustHaveIdentifier))
+    if expected is None:
+        assert not must
+    else:
+        (requirement,) = must
+        assert requirement.identifier is doi
+        assert (requirement.min_year, requirement.max_year) == expected
+
+
+def test_inferred_requirement_stays_within_existing_may_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doi = constants.ArticleIdentifier.doi
+    may = CitationGroupTag.MayHaveIdentifier(doi, min_year=2021)
+    group = CitationGroup.virtual(type=constants.ArticleType.JOURNAL, tags=(may,))
+    articles = [
+        Article.virtual(year=year, doi="10.1234/example")
+        for year in ("2020", "2021")
+        for _ in range(5)
+    ]
+    monkeypatch.setattr(CitationGroup, "get_articles", lambda self: iter(articles))
+
+    assert list(add_have_identifier_tags.linter(group, LintConfig())) == []

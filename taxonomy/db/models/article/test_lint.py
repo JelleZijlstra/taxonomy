@@ -743,6 +743,19 @@ def test_doi_author_match_accepts_transliterated_family_name() -> None:
     )
 
 
+def test_doi_author_match_accepts_bulgarian_romanization() -> None:
+    person = models.Person.virtual(
+        family_name="Щерев",
+        given_names="Христо Димитров",
+        naming_convention=NamingConvention.bulgarian,
+        type=PersonType.checked,
+        tags=(),
+    )
+    assert lint._doi_author_matches_person(
+        VirtualPerson(family_name="Shterev", given_names="Hristo"), person
+    )
+
+
 def test_doi_author_match_accepts_omitted_second_family_name() -> None:
     person = _person_with_orcids()
     person.family_name = "Cadena Rueda"

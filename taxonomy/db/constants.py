@@ -1058,6 +1058,12 @@ class NamingConvention(enum.IntEnum):
     french = 22
     italian = 23
     portuguese = 24
+    bulgarian = 25
+
+
+TRANSLITERATED_NAMING_CONVENTIONS = frozenset(
+    {NamingConvention.russian, NamingConvention.ukrainian, NamingConvention.bulgarian}
+)
 
 
 class PersonType(enum.IntEnum):

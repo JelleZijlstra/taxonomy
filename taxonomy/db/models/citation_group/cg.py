@@ -23,6 +23,7 @@ from taxonomy.db.constants import (
     Regex,
 )
 from taxonomy.db.derived_data import DerivedField, LazyType
+from taxonomy.db.issn import ISSNKind, ISSNSource
 from taxonomy.db.models.base import ADTField, BaseModel, LintConfig
 from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.region import Region
@@ -770,3 +771,6 @@ class CitationGroupTag(adt.ADT):
 
     # Retain machine date evidence but exclude it from automatic date selection.
     UnreliablePublicationDate(source=DateSource, comment=Markdown, series=NotRequired[Managed], volume_regex=NotRequired[Regex], issue_regex=NotRequired[Regex], tag=38)  # type: ignore[name-defined]
+
+    # One known erroneous ISSN assertion in this group's article metadata.
+    IgnoreArticleISSN(source=ISSNSource, title=Managed, issn=Managed, medium=ISSNKind, comment=Markdown, tag=39)  # type: ignore[name-defined]
