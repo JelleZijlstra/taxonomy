@@ -38,10 +38,12 @@ class DoiAuthor:
 
 
 @lru_cache
-def get_doi_json(doi: str) -> dict[str, Any] | None:
+def get_doi_json(doi: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
     try:
         return json.loads(get_doi_json_cached(doi))
     except Exception:
+        if raise_on_error:
+            raise
         traceback.print_exc()
         print(f"Could not resolve DOI {doi}")
         return None
@@ -619,8 +621,10 @@ FIELD_TO_DATE_SOURCE = {
 }
 
 
-def expand_doi_json(doi: str) -> RawData:
-    result = get_doi_json(doi)
+def expand_doi_json(doi: str, *, raise_on_error: bool = False) -> RawData:
+    result = (
+        get_doi_json(doi, raise_on_error=True) if raise_on_error else get_doi_json(doi)
+    )
     if result is None:
         return {}
     work = result["message"]

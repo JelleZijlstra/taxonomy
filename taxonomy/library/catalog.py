@@ -7,6 +7,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,10 +17,16 @@ from .references import (
     PDFBacking,
     PDFReference,
     decode_pdf_backing,
+    verify,
 )
 
 LOCK_WAIT_SECONDS = 120
 LOCK_RETRY_SECONDS = 5
+
+IDENTITY_TRIGGER = """CREATE TRIGGER library_identity_immutable
+    BEFORE UPDATE OF sha256,size_bytes,media_type ON library_file
+    WHEN OLD.sha256 != NEW.sha256 OR OLD.size_bytes != NEW.size_bytes OR OLD.media_type != NEW.media_type
+    BEGIN SELECT RAISE(ABORT,'LibraryFile identity is immutable'); END"""
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -256,6 +263,123 @@ class Catalog:
                     "Existing file identity has different size or media type"
                 )
         return self.file(row[0])
+
+    def check_pdf_media_type_repair(
+        self, article_id: int, expected: FileRef
+    ) -> FileRef:
+        """Only repair an unarchived, exclusively owned binary registration."""
+        if (
+            expected.media_type != "application/octet-stream"
+            or expected.file_id is None
+        ):
+            raise ConflictError("PDF repair requires a registered generic binary file")
+        current = self.primary("article", article_id)
+        if current not in (expected, replace(expected, media_type="application/pdf")):
+            raise ConflictError("PDF repair primary file changed")
+        assert current is not None
+        if (
+            current.version_id is not None
+            or self.connection.execute(
+                "SELECT 1 FROM library_backup WHERE file_id=?", (current.file_id,)
+            ).fetchone()
+        ):
+            raise ConflictError(
+                "PDF repair requires an unarchived file without a backup receipt"
+            )
+        owners: set[tuple[str, int]] = set()
+        for owner in ("article", "item_file"):
+            owners.update(
+                (owner, row[0])
+                for row in self.connection.execute(
+                    f"SELECT id FROM {owner} WHERE primary_file_id=?",
+                    (current.file_id,),
+                )
+            )
+        for table, condition, args in (
+            ("library_association", "file_id=?", (current.file_id,)),
+            (
+                "library_history",
+                "old_file=? OR new_file=?",
+                (current.file_id, current.file_id),
+            ),
+        ):
+            owners.update(
+                self.connection.execute(
+                    f"SELECT owner_type,owner_id FROM {table} WHERE {condition}", args
+                )
+            )
+        if (
+            owners != {("article", article_id)}
+            or self.connection.execute(
+                "SELECT 1 FROM library_backing WHERE reference LIKE ?",
+                (f"%{current.sha256}%",),
+            ).fetchone()
+        ):
+            raise ConflictError(
+                "PDF repair file is shared or used in a reading backing"
+            )
+        trigger = self.connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='library_identity_immutable'"
+        ).fetchone()
+        if trigger is None or " ".join(trigger[0].split()) != " ".join(
+            IDENTITY_TRIGGER.split()
+        ):
+            raise ConflictError(
+                "PDF repair refuses an unknown or absent identity trigger"
+            )
+        return current
+
+    def correct_pdf_media_type(
+        self, article_id: int, expected: FileRef, path: Path, *, reason: str
+    ) -> FileRef:
+        """Audited correction; byte identity and the ordinary immutable guard remain.
+
+        SQLite's transactional DDL and write lock keep the temporary trigger removal
+        private. A failure restores both the old registration and its trigger.
+        """
+        import pymupdf
+
+        if not reason.strip():
+            raise ValueError("PDF repair requires a reason")
+        with self.transaction():
+            current = self.check_pdf_media_type_repair(article_id, expected)
+            verify(path, current)
+            with pymupdf.open(path) as pdf:
+                if not pdf.is_pdf or pdf.needs_pass or not pdf.page_count:
+                    raise ConflictError("PDF repair requires a readable, nonempty PDF")
+                for page in pdf:
+                    page.get_text()
+            if current.media_type == "application/pdf":
+                return current
+            self.connection.execute("DROP TRIGGER library_identity_immutable")
+            self.connection.execute(
+                "UPDATE library_file SET media_type='application/pdf',pdf_facts=NULL WHERE id=?",
+                (current.file_id,),
+            )
+            self.connection.execute(IDENTITY_TRIGGER)
+            self.connection.execute(
+                "INSERT INTO library_history(owner_type,owner_id,old_file,new_file,reason,created_at) VALUES ('article',?,?,?,?,?)",
+                (
+                    article_id,
+                    current.file_id,
+                    current.file_id,
+                    json.dumps(
+                        {
+                            "operation": "correct_pdf_media_type",
+                            "old": current.identity(),
+                            "new": (
+                                replace(
+                                    current, media_type="application/pdf"
+                                ).identity()
+                            ),
+                            "reason": reason,
+                        }
+                    ),
+                    now(),
+                ),
+            )
+        assert expected.file_id is not None
+        return self.file(expected.file_id)
 
     @staticmethod
     def table(owner: str) -> str:

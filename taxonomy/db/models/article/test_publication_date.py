@@ -226,6 +226,16 @@ def test_part_number_is_not_mistaken_for_day() -> None:
     assert [item.date for item in evidence] == ["1975-02"]
 
 
+def test_abbreviated_part_number_is_not_mistaken_for_day() -> None:
+    title = "Comments on the proposed conservation of Rana sphenocephala"
+    evidence = extract_publication_date_evidence(
+        [f"Bull. zool. Nom., Vol. 39, pt 2, June 1982\n{title}"], title
+    )
+
+    assert [item.date for item in evidence] == ["1982-06"]
+    assert evidence[0].matched_text == "June 1982"
+
+
 def test_issue_number_range_is_not_mistaken_for_day() -> None:
     evidence = extract_publication_date_evidence(
         ["Journal Volume 26, No. 1-4 March 2009\nExample article title"],

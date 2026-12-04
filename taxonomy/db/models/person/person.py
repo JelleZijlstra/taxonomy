@@ -7,7 +7,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import IO, Any, ClassVar, Self
 
-from clirm import Field
+from clirm import Field, Query
 
 from taxonomy import adt, events, getinput, parsing
 from taxonomy.apis import wikidata
@@ -152,6 +152,40 @@ class VirtualPerson:
     tussenvoegsel: str | None = None
     suffix: str | None = None
     naming_convention: NamingConvention = NamingConvention.unspecified
+
+    def find_reusable_person(self) -> Person | None:
+        """Find the existing person that create_person would reuse, without writes."""
+        return next(
+            iter(
+                self._matching_people().filter(Person.type.is_in(REUSABLE_NAME_TYPES))
+            ),
+            None,
+        )
+
+    def _name_fields(self) -> dict[str, str | None]:
+        return {
+            field: helpers.clean_string(value) if value is not None else None
+            for field in (
+                "family_name",
+                "given_names",
+                "initials",
+                "tussenvoegsel",
+                "suffix",
+            )
+            for value in (getattr(self, field),)
+        }
+
+    def _matching_people(self) -> Query[Person]:
+        name = self._name_fields()
+        family_name = name["family_name"]
+        assert family_name is not None
+        return Person.select().filter(
+            Person.family_name == family_name,
+            Person.given_names == name["given_names"],
+            Person.initials == name["initials"],
+            Person.suffix == name["suffix"],
+            Person.tussenvoegsel == name["tussenvoegsel"],
+        )
 
     def create_person(self) -> Person:
         return Person.get_or_create_unchecked(
@@ -1247,56 +1281,30 @@ class Person(BaseModel):
         suffix: str | None = None,
         tussenvoegsel: str | None = None,
     ) -> Person:
-        family_name = helpers.clean_string(family_name)
-        if initials is not None:
-            initials = helpers.clean_string(initials)
-        if given_names is not None:
-            given_names = helpers.clean_string(given_names)
-        if suffix is not None:
-            suffix = helpers.clean_string(suffix)
-        if tussenvoegsel is not None:
-            tussenvoegsel = helpers.clean_string(tussenvoegsel)
-        objs = list(
-            Person.select_valid().filter(
-                Person.family_name == family_name,
-                Person.given_names == given_names,
-                Person.initials == initials,
-                Person.suffix == suffix,
-                Person.tussenvoegsel == tussenvoegsel,
-                Person.type.is_in(REUSABLE_NAME_TYPES),
-            )
+        name = VirtualPerson(
+            family_name=family_name,
+            given_names=given_names,
+            initials=initials,
+            tussenvoegsel=tussenvoegsel,
+            suffix=suffix,
         )
-        if objs:
-            return objs[0]  # should only be one
-
-        objs = list(
-            Person.select().filter(
-                Person.family_name == family_name,
-                Person.given_names == given_names,
-                Person.initials == initials,
-                Person.suffix == suffix,
-                Person.tussenvoegsel == tussenvoegsel,
-                Person.type == PersonType.deleted,
-            )
+        if existing := name.find_reusable_person():
+            return existing
+        deleted = next(
+            iter(name._matching_people().filter(Person.type == PersonType.deleted)),
+            None,
         )
-        if objs:
-            obj = objs[0]
-            obj.type = PersonType.unchecked
-            print(f"Resurrected {obj}")
-            return obj
-
-        else:
-            obj = cls.create(
-                family_name=family_name,
-                given_names=given_names,
-                initials=initials,
-                suffix=suffix,
-                tussenvoegsel=tussenvoegsel,
-                type=PersonType.unchecked,
-                naming_convention=NamingConvention.unspecified,
-            )
-            print(f"Created {obj}")
-            return obj
+        if deleted is not None:
+            deleted.type = PersonType.unchecked
+            print(f"Resurrected {deleted}")
+            return deleted
+        obj = cls.create(
+            **name._name_fields(),
+            type=PersonType.unchecked,
+            naming_convention=NamingConvention.unspecified,
+        )
+        print(f"Created {obj}")
+        return obj
 
     def get_level(self) -> PersonLevel:
         if self.type is PersonType.checked:

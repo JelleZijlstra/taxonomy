@@ -20,16 +20,16 @@ entry point. Keep database access read-only with `CLIRM_READONLY=1`; do not run
 Read the model references for records being created, changed, or used as dependencies.
 General model semantics and conventions remain in `docs/`.
 
-| Model                                         | Read when                                                                                                                                                             |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Article](references/models/article.md)       | Creating, renaming or moving Articles; [attaching a PDF](references/models/article.md#attaching-the-first-pdf-to-a-reference-article); author refs and source intake. |
-| [Collection](references/models/collection.md) | Merging collections and updating dependent specimen identifiers.                                                                                                      |
-| [Person](references/models/person.md)         | Merging people or selectively reassigning references.                                                                                                                 |
-| [Region](references/models/region.md)         | Merging/deleting regions or defining geographic campaign scope.                                                                                                       |
-| [ItemFile](references/models/item-file.md)    | Retaining whole journal volumes or issues.                                                                                                                            |
-| [Location](references/models/location.md)     | Editing, renaming, merging, or geographically reconciling Locations.                                                                                                  |
-| [Name](references/models/name.md)             | Enriching Names, retaining source evidence, or changing type localities.                                                                                              |
-| [Taxon](references/models/taxon.md)           | Synonymizing taxa through the model's merge semantics.                                                                                                                |
+| Model                                         | Read when                                                                                                                                                                                                 |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Article](references/models/article.md)       | Creating, renaming or moving Articles; correcting managed PDF media types; [attaching a PDF](references/models/article.md#attaching-the-first-pdf-to-a-reference-article); author refs and source intake. |
+| [Collection](references/models/collection.md) | Merging collections and updating dependent specimen identifiers.                                                                                                                                          |
+| [Person](references/models/person.md)         | Merging people or selectively reassigning references.                                                                                                                                                     |
+| [Region](references/models/region.md)         | Merging/deleting regions or defining geographic campaign scope.                                                                                                                                           |
+| [ItemFile](references/models/item-file.md)    | Retaining whole journal volumes or issues.                                                                                                                                                                |
+| [Location](references/models/location.md)     | Editing, renaming, merging, or geographically reconciling Locations.                                                                                                                                      |
+| [Name](references/models/name.md)             | Enriching Names, retaining source evidence, or changing type localities.                                                                                                                                  |
+| [Taxon](references/models/taxon.md)           | Synonymizing taxa through the model's merge semantics.                                                                                                                                                    |
 
 Read [manifest format](references/manifest-format.md) when writing generic actions,
 values, refs, or guards. Follow

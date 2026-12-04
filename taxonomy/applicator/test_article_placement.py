@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pymupdf
 import pytest
 
 from scripts import apply_recommendations as cli
@@ -313,3 +314,125 @@ def test_retry_repairs_missing_redirect_and_rechecks_state(
     with pytest.raises(generic.RecommendationError, match="changed"):
         article_placement.execute(retry.actions[0], apply=True, find=find)
     assert len(writes) == 2
+
+
+def test_add_missing_pdf_extension_checks_content_and_rechecks_before_writes(
+    article: Article, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    article.name = "Mammalia Europe-review"
+    data = row_data(article)
+    data["values"]["name"] = article.name + ".pdf"
+    data["values"]["path"] = article.path
+    payload = tmp_path / "extensionless"
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        pdf.save(payload)
+    monkeypatch.setattr(
+        article_placement, "review_local_path", lambda _: nullcontext(payload)
+    )
+    plan = build(data, article)
+    assert not plan.actions[0].already_applied
+    # A readable non-PDF (including a text file MuPDF can open) must fail.
+    payload.write_text("not a PDF")
+    with pytest.raises(generic.RecommendationError, match="verified readable PDF"):
+        build(data, article)
+    with pytest.raises(generic.RecommendationError, match="verified readable PDF"):
+        article_placement.execute(plan.actions[0], apply=True, find=lambda _: [])
+    assert article.name == data["match"]["name"]
+    payload.unlink()
+    with pytest.raises(generic.RecommendationError, match="verified readable PDF"):
+        build(data, article)
+
+
+@pytest.mark.parametrize("kind", [ArticleKind.reference, ArticleKind.part])
+def test_only_electronic_articles_can_gain_pdf_extension(
+    article: Article, kind: ArticleKind
+) -> None:
+    article.name = "Mammalia Europe-review"
+    article.kind = kind
+    data = row_data(article)
+    data["values"]["name"] = article.name + ".pdf"
+    with pytest.raises(generic.RecommendationError, match="file extension"):
+        generic.parse_recommendation(data, 1)
+
+
+@pytest.mark.parametrize("rename_first", [False, True])
+def test_companion_metadata_update_and_references_survive_rename_retry(
+    article: Article, monkeypatch: pytest.MonkeyPatch, *, rename_first: bool
+) -> None:
+    article.title = None
+    relocation = generic.parse_recommendation(row_data(article), 1)
+    update_data = row_data(article)
+    update_data.update(
+        action="update_object",
+        changes=[
+            {
+                "operation": "set",
+                "field": "title",
+                "old_value": None,
+                "new_value": "Reviewed title",
+            }
+        ],
+    )
+    update = generic.parse_recommendation(update_data, 2)
+    rows = [relocation, update] if rename_first else [update, relocation]
+    objects = [article]
+
+    def find(_model: type[BaseModel], name: str) -> list[BaseModel]:
+        return [obj for obj in objects if obj.name == name]
+
+    def plan() -> generic.RecommendationPlan:
+        return generic.build_plan(
+            rows, get_object=lambda *_: article, find_objects_by_label=find
+        )
+
+    execute = article_placement.execute
+    monkeypatch.setattr(
+        article_placement,
+        "execute",
+        lambda planned, *, apply: execute(
+            planned, apply=apply, find=lambda name: find(Article, name)
+        ),
+    )
+    monkeypatch.setattr(Article, "write_launcher", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        Article,
+        "create_redirect_static",
+        lambda name, parent: objects.append(
+            Article.virtual(name=name, kind=ArticleKind.redirect, parent=parent)
+        ),
+    )
+    initial = plan()
+    builder = ProposalBuilder()
+    generic.add_virtual_models(initial, builder)
+    proposal = builder.replacement(article)
+    assert proposal.name == row_data(article)["values"]["name"]
+    assert proposal.title == "Reviewed title"
+    assert article.title is None
+    placement = next(
+        action
+        for action in initial.actions
+        if action.recommendation.action == "relocate_article"
+    )
+    execute(placement, apply=True, find=lambda name: find(Article, name))
+    # A crash between relocation and metadata update can resume.
+    partial = plan()
+    assert next(
+        action
+        for action in partial.actions
+        if action.recommendation.action == "relocate_article"
+    ).already_applied
+    generic.execute_plan(partial, apply=True)
+    assert article.title == "Reviewed title"
+    assert all(action.already_applied for action in plan().actions)
+    monkeypatch.setattr(generic, "_get_object", lambda *_: article)
+    refs = generic._PlanReferences({}, rows, {"Article": Article})
+    assert (
+        generic._decode_reference(
+            update_data["object"], Article, context="companion CE", references=refs
+        )
+        is article
+    )
+    article.name = "Unrelated.pdf"
+    with pytest.raises(generic.RecommendationError, match="changed"):
+        plan()

@@ -127,7 +127,7 @@ class Cache:
             yield path
             return
         if self.read_fallback is not None:
-            with self.read_fallback.read_cached_pdf(reference) as path:
+            with self.read_fallback.read_cached_file(reference) as path:
                 if path is not None:
                     yield path
                     return
@@ -139,6 +139,12 @@ class Cache:
         if reference.media_type != "application/pdf":
             yield None
             return
+        with self.read_cached_file(reference) as path:
+            yield path
+
+    @contextmanager
+    def read_cached_file(self, reference: FileRef) -> Iterator[Path | None]:
+        """Borrow verified local bytes without changing the shared cache."""
         lock_path = self.root / "cache.lock"
         self.check_path(lock_path)
         try:

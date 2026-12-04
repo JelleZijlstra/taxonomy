@@ -7,13 +7,25 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+import pymupdf
+
 from taxonomy.applicator import generic
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.constants import ArticleKind, ArticleType
 from taxonomy.db.models import Article, BaseModel
 from taxonomy.db.models.article.name_parser import get_name_parser
+from taxonomy.library.integration import review_local_path
+from taxonomy.library.references import LibraryError
 
 ACTION = "relocate_article"
+
+
+def _adds_pdf_extension(match: Mapping[str, Any], values: Mapping[str, Any]) -> bool:
+    return (
+        match["kind"] == "electronic"
+        and not get_name_parser(match["name"]).extension
+        and values["name"] == match["name"] + ".pdf"
+    )
 
 
 def _path(value: Any) -> None:
@@ -71,7 +83,7 @@ def parse(data: Mapping[str, Any], label: str) -> tuple[dict[str, Any], dict[str
         if (
             get_name_parser(values["name"]).extension
             != get_name_parser(match["name"]).extension
-        ):
+        ) and not _adds_pdf_extension(match, values):
             raise generic.RecommendationError(
                 "relocate_article cannot change the file extension"
             )
@@ -109,6 +121,23 @@ def validate_rows(rows: Iterable[generic.Recommendation]) -> None:
         }:
             continue
         if row.object.object_id in ids:
+            if row.action == generic.UPDATE_OBJECT and all(
+                change["field"]
+                in {
+                    "title",
+                    "year",
+                    "volume",
+                    "issue",
+                    "series",
+                    "start_page",
+                    "end_page",
+                    "author_tags",
+                    "citation_group",
+                    "tags",
+                }
+                for change in row.changes
+            ):
+                continue
             raise generic.RecommendationError(
                 "Article relocation cannot be combined with another mutation of that Article"
             )
@@ -145,6 +174,15 @@ def _check(
         raise generic.RecommendationError(
             f"Article {article.id} name, path or kind changed"
         )
+    if _adds_pdf_extension(row.match, row.values):
+        try:
+            with review_local_path(article) as path, pymupdf.open(path) as pdf:
+                if not pdf.is_pdf or not pdf.page_count:
+                    raise ValueError("not a nonempty PDF")
+        except (OSError, RuntimeError, ValueError, LibraryError) as exc:
+            raise generic.RecommendationError(
+                f"Cannot add .pdf without a verified readable PDF: {exc}"
+            ) from exc
     if any(candidate != article for candidate in find(after[0])):
         raise generic.RecommendationError(
             f"Destination Article name already exists: {after[0]!r}"

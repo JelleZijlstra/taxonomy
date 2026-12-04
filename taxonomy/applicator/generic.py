@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from taxonomy import adt
 from taxonomy.applicator import (
+    article_media_type,
     article_pdf_backing,
     article_pdf_ranges,
     article_placement,
@@ -47,7 +48,9 @@ DELETE_REGION = "delete_region"
 RELOCATE_ARTICLE = "relocate_article"
 SET_ARTICLE_AUXILIARY_RANGES = "set_article_auxiliary_ranges"
 ATTACH_ARTICLE_PDF_BACKING = "attach_article_pdf_backing"
+CORRECT_ARTICLE_PDF_MEDIA_TYPE = "correct_article_pdf_media_type"
 ALLOWED_ACTIONS = {
+    CORRECT_ARTICLE_PDF_MEDIA_TYPE,
     CREATE_OBJECT,
     UPDATE_OBJECT,
     SET_FIELD,
@@ -284,7 +287,11 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     reason = _required_str(data, "reason", line_number)
     evidence = _parse_evidence(data.get("evidence"), line_number)
     object_spec = _parse_object(data.get("object"), line_number)
-    if action in {SET_ARTICLE_AUXILIARY_RANGES, ATTACH_ARTICLE_PDF_BACKING}:
+    if action in {
+        SET_ARTICLE_AUXILIARY_RANGES,
+        ATTACH_ARTICLE_PDF_BACKING,
+        article_media_type.ACTION,
+    }:
         if (
             version != SCHEMA_VERSION_2
             or object_spec.model != "Article"
@@ -294,9 +301,13 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
                 f"line {line_number}: {action} requires schema_version 2 and an existing Article"
             )
         parser = (
-            article_pdf_backing
-            if action == ATTACH_ARTICLE_PDF_BACKING
-            else article_pdf_ranges
+            article_media_type
+            if action == article_media_type.ACTION
+            else (
+                article_pdf_backing
+                if action == ATTACH_ARTICLE_PDF_BACKING
+                else article_pdf_ranges
+            )
         )
         match, values = parser.parse(data)
         return Recommendation(
@@ -659,6 +670,11 @@ class _PlanReferences(dict[str, BaseModel]):
         super().__init__(initial)
         self.label_changes: dict[tuple[str, int], set[tuple[str, str]]] = {}
         for row in rows:
+            if row.action == RELOCATE_ARTICLE and row.object.object_id is not None:
+                assert row.values is not None
+                self.label_changes.setdefault(
+                    (row.object.model, row.object.object_id), set()
+                ).add((row.object.label, row.values["name"]))
             model = registry.get(row.object.model)
             if (
                 model is None
@@ -1422,6 +1438,7 @@ def build_plan(
 ) -> RecommendationPlan:
     original_rows = list(recommendations)
     article_placement.validate_rows(original_rows)
+    article_media_type.validate_rows(original_rows)
     article_pdf_ranges.validate_rows(original_rows)
     article_pdf_backing.validate_rows(original_rows)
     person_references_refreshed = False
@@ -1668,6 +1685,15 @@ def build_plan(
                 assert row.values is not None
                 allowed_object_labels.add(row.values["name"])
             if row.action == UPDATE_OBJECT:
+                # Placement permits companion bibliographic updates. On retry
+                # accept only the exact destination of its guarded relocation.
+                allowed_object_labels.update(
+                    companion.values["name"]
+                    for companion in original_rows
+                    if companion.action == RELOCATE_ARTICLE
+                    and companion.object == row.object
+                    and companion.values is not None
+                )
                 allowed_object_labels.update(
                     change["new_value"]
                     for change in row.changes
@@ -1712,6 +1738,10 @@ def build_plan(
                         lambda name: find_objects_by_label(models.Article, name),
                     )
                 )
+                continue
+            if row.action == article_media_type.ACTION:
+                assert isinstance(obj, models.Article)
+                actions.append(article_media_type.plan(row, obj))
                 continue
             if row.action == SET_ARTICLE_AUXILIARY_RANGES:
                 assert isinstance(obj, models.Article)
@@ -2787,6 +2817,9 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
         elif row.action == SET_ARTICLE_AUXILIARY_RANGES:
             assert row.match is not None and row.values is not None
             change = f"auxiliary PDF ranges {row.match['auxiliary_ranges']} -> {row.values['auxiliary_ranges']}"
+        elif row.action == article_media_type.ACTION:
+            assert row.match is not None
+            change = f"LibraryFile {row.match['file_id']}: application/octet-stream -> application/pdf; preserve verified bytes and file ID"
         elif row.action == ATTACH_ARTICLE_PDF_BACKING:
             assert row.values is not None
             change = (
@@ -2896,6 +2929,9 @@ def add_virtual_models(plan: RecommendationPlan, builder: ProposalBuilder) -> No
     """Apply generic plan actions to shared virtual model copies."""
     for planned in plan.actions:
         row = planned.recommendation
+        if row.action == article_media_type.ACTION:
+            article_media_type.add_virtual(planned, builder)
+            continue
         if row.action == RELOCATE_ARTICLE:
             article_placement.add_virtual(planned, builder)
             continue
@@ -3262,6 +3298,13 @@ def execute_plan(
     replacements: dict[int, BaseModel] = dict(initial_replacements or {})
     for planned in plan.actions:
         row = planned.recommendation
+        if row.action == article_media_type.ACTION:
+            article_media_type.execute(planned, apply=apply)
+            if planned.already_applied:
+                already_applied += 1
+            else:
+                applied += 1
+            continue
         if row.action == RELOCATE_ARTICLE:
             article_placement.execute(planned, apply=apply)
             if planned.already_applied:

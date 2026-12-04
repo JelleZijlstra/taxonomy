@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from taxonomy.apis import orcid
+from taxonomy.apis import orcid, zoobank
 from taxonomy.db import models
 from taxonomy.db.constants import (
     ArticleKind,
@@ -14,11 +14,17 @@ from taxonomy.db.constants import (
     NamingConvention,
     PersonType,
 )
-from taxonomy.db.models.article import Article, ArticleTag, api_data, lint
+from taxonomy.db.models.article import (
+    Article,
+    ArticleTag,
+    PresenceStatus,
+    api_data,
+    lint,
+)
 from taxonomy.db.models.article.publication_date import PublicationDateEvidence
-from taxonomy.db.models.base import LintConfig
+from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.lint_types import LintIssue
-from taxonomy.db.models.person import Person, VirtualPerson
+from taxonomy.db.models.person import AuthorTag, Person, VirtualPerson
 
 
 def test_publication_date_calendar_serialization() -> None:
@@ -177,6 +183,7 @@ def test_data_from_doi_adds_publication_dates_to_alternative_version(
     assert isinstance(issues[0], LintIssue)
     assert str(publication_date) in issues[0].message
     assert issues[0].fix is not None
+    assert issues[0].subcode == "publication_date"
 
 
 def test_data_from_doi_still_skips_general_doi(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -195,6 +202,187 @@ def test_data_from_doi_still_skips_general_doi(monkeypatch: pytest.MonkeyPatch) 
 
     assert issues == []
     expand.assert_not_called()
+
+
+def test_data_from_doi_scoped_title_ignore_allows_date_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    date = ArticleTag.PublicationDate(DateSource.doi_published, "2001-01-02")
+    ignore = ArticleTag.IgnoreLint(
+        "data_from_doi:title", comment="verified printed title"
+    )
+    article = Article.virtual(
+        doi="10.1234/example",
+        title="Printed title",
+        tags=(ignore,),
+        kind=ArticleKind.reference,
+        citation_group=None,
+    )
+    monkeypatch.setattr(
+        api_data,
+        "expand_doi_json",
+        Mock(return_value={"tags": [date], "title": "Registry typo"}),
+    )
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    assert list(lint.data_from_doi(article, cfg)) == []
+    assert set(article.tags) == {ignore, date}
+
+
+def test_data_from_doi_failed_lookup_keeps_scoped_ignore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ignore = ArticleTag.IgnoreLint("data_from_doi:title")
+    article = Article.virtual(doi="10.1234/failed-ignore-test", tags=(ignore,))
+    monkeypatch.setattr(
+        api_data, "get_doi_json_cached", Mock(side_effect=ValueError("lookup failed"))
+    )
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    (issue,) = lint.data_from_doi(article, cfg)
+
+    assert "lookup failed" in issue.message
+    assert article.tags == (ignore,)
+
+
+def test_data_from_doi_defers_author_creation_until_unsuppressed_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = Person.virtual(
+        family_name="Smith",
+        initials="J.",
+        type=PersonType.unchecked,
+        naming_convention=NamingConvention.unspecified,
+    )
+    replacement = Person.virtual(
+        family_name="Smith",
+        given_names="Jane",
+        type=PersonType.unchecked,
+        naming_convention=NamingConvention.unspecified,
+    )
+    doi_author = VirtualPerson(family_name="Smith", given_names="Jane")
+    ignore = ArticleTag.IgnoreLint("data_from_doi:authors")
+    article = Article.virtual(
+        doi="10.1234/author",
+        author_tags=(AuthorTag.Author(original),),
+        tags=(ignore,),
+        kind=ArticleKind.reference,
+    )
+    monkeypatch.setattr(
+        api_data,
+        "expand_doi_json",
+        Mock(return_value={"tags": [], "author_tags": [doi_author]}),
+    )
+    monkeypatch.setattr(VirtualPerson, "find_reusable_person", Mock(return_value=None))
+    create = Mock(return_value=replacement)
+    monkeypatch.setattr(VirtualPerson, "create_person", create)
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    assert list(lint.data_from_doi(article, cfg)) == []
+    create.assert_not_called()
+    article.tags = ()
+    (preview,) = lint.data_from_doi(
+        article, LintConfig(autofix=False, available_resources=cfg.available_resources)
+    )
+    assert preview.subcode == "authors"
+    create.assert_not_called()
+
+    assert list(lint.data_from_doi(article, cfg)) == []
+    create.assert_called_once()
+    assert article.author_tags == (AuthorTag.Author(replacement),)
+
+
+@pytest.mark.parametrize(
+    ("code", "expand", "source_tag"),
+    [
+        ("data_from_pubmed", "expand_pubmed_json", ArticleTag.PMID("123")),
+        ("data_from_pmc", "expand_pmc_json", ArticleTag.PMC("PMC123")),
+    ],
+)
+def test_medical_index_blanket_ignore_covers_title_and_issue_autofix(
+    monkeypatch: pytest.MonkeyPatch, code: str, expand: str, source_tag: ArticleTag
+) -> None:
+    ignore = ArticleTag.IgnoreLint(code, comment="journal title page checked")
+    article = Article.virtual(
+        kind=ArticleKind.reference,
+        title="Printed title",
+        citation_group=None,
+        tags=(source_tag, ignore),
+    )
+    monkeypatch.setattr(
+        api_data, expand, Mock(return_value={"title": "Index title", "issue": "2"})
+    )
+    provider = next(wrapper for wrapper in lint.LINT.linters if wrapper.label == code)
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    (finding,) = provider(article, cfg)
+    assert finding.code == "ignore_requires_subcode"
+    assert f"{code}:title" in finding.message
+    assert f"{code}:issue" in finding.message
+    assert article.issue is None
+    assert article.tags == (source_tag, ignore)
+
+    scoped = ArticleTag.IgnoreLint(f"{code}:title", comment=ignore.comment)
+    article.tags = (source_tag, scoped)
+    assert list(provider(article, cfg)) == []
+    assert article.issue == "2"
+    assert set(article.tags) == {source_tag, scoped}
+
+
+def test_zoobank_scoped_ignore_and_partial_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lsid = ArticleTag.LSID(
+        "FC07ACBE-03F7-414A-BB64-1BB0711766BF", PresenceStatus.present
+    )
+    second = ArticleTag.LSID(
+        "C19C1251-0557-473B-A59D-E10F8F4BAA32", PresenceStatus.present
+    )
+    scoped = ArticleTag.IgnoreLint("data_from_zoobank:title", comment="printed title")
+    article = Article.virtual(
+        kind=ArticleKind.reference,
+        title="Printed title",
+        volume="1",
+        tags=(lsid, scoped),
+    )
+    lookup = Mock(return_value={"title": "Registry title", "volume": "2"})
+    monkeypatch.setattr(zoobank, "get_zoobank_data_for_article", lookup)
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    (issue,) = lint.data_from_zoobank(article, cfg)
+    assert issue.qualified_code == "data_from_zoobank:volume"
+
+    blanket = ArticleTag.IgnoreLint(
+        "data_from_zoobank", comment="reviewed ZooBank record"
+    )
+    article.tags = (lsid, second, blanket)
+    lookup.side_effect = [
+        {"title": "Registry title"},
+        zoobank.ZooBankUnavailableError("unavailable"),
+    ]
+
+    assert list(lint.data_from_zoobank(article, cfg)) == []
+    assert blanket in article.tags
 
 
 def _person_with_orcids(*orcids: str) -> Mock:
@@ -606,7 +794,7 @@ def test_data_from_orcid_warns_on_consistent_metadata_mismatch(
         )
     )
 
-    assert issues == [
+    assert [str(issue) for issue in issues] == [
         (
             "title mismatch: ['Different title'] (ORCID records "
             "['0000-0002-1694-233X'], sources ['Crossref']) vs. Article title "
@@ -616,6 +804,10 @@ def test_data_from_orcid_warns_on_consistent_metadata_mismatch(
             "year mismatch: 2024 (ORCID records ['0000-0002-1694-233X'], "
             "sources ['Crossref']) vs. 2023 (article)"
         ),
+    ]
+    assert [issue.subcode for issue in issues if isinstance(issue, LintIssue)] == [
+        "title",
+        "year",
     ]
 
 
@@ -1317,7 +1509,7 @@ def test_narrow_duplicate_author_pages() -> None:
     assert lint._compatible_issues(first, second)
     second.issue = "2"
     assert not lint._compatible_issues(first, second)
-    second.tags = (ArticleTag.PartialPage(),)  # type: ignore[assignment]
+    second.tags = (ArticleTag.PartialPage,)  # type: ignore[assignment]
     assert lint.journal_author_page_key(second) is None
 
 

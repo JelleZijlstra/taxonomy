@@ -211,12 +211,14 @@ def test_cache_lru_and_protections(tmp_path: Path) -> None:
     assert len(cache.prune(target=0)) == 2
 
 
+@pytest.mark.parametrize("media_type", ["application/pdf", "application/octet-stream"])
 def test_read_fallback_holds_shared_lease_without_initializing_cache(
-    tmp_path: Path,
+    tmp_path: Path, media_type: str
 ) -> None:
     shared = Cache(tmp_path / "shared", min_free_bytes=0)
     private = Cache(tmp_path / "private", read_fallback=shared)
     ref = reference(b"shared PDF")
+    ref = FileRef(ref.sha256, ref.size_bytes, media_type=media_type)
     with pytest.raises(NotAvailableOffline), private.review(ref):
         pytest.fail("A missing cache must not provide a PDF")
     assert not shared.root.exists()
@@ -225,13 +227,22 @@ def test_read_fallback_holds_shared_lease_without_initializing_cache(
     with shared.acquire(ref, partial(write_bytes, data=b"shared PDF")):
         pass
     with (shared.root / "cache.lock").open("rb") as lock:
-        for read in (private.review, private.acquire):
+        readers = (
+            (private.review, private.acquire)
+            if media_type == "application/pdf"
+            else (private.review,)
+        )
+        for read in readers:
             with read(ref) as path:
                 assert path == shared.path(ref)
                 with pytest.raises(BlockingIOError):
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if read == private.review:
+                assert not private.root.exists()
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(lock, fcntl.LOCK_UN)
+    with shared.read_cached_pdf(ref) as pdf_path:
+        assert (pdf_path is not None) == (media_type == "application/pdf")
 
     path.chmod(0o644)
     path.write_bytes(b"corrupt")

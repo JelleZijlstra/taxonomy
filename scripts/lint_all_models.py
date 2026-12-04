@@ -63,10 +63,13 @@ def object_ref(obj: BaseModel, model: type[BaseModel] | None = None) -> dict[str
 
 
 def issue_data(issue: LintResult) -> dict[str, str | None]:
-    return {
+    data = {
         "code": issue.code if isinstance(issue, LintIssue) else None,
         "message": str(issue),
     }
+    if isinstance(issue, LintIssue) and issue.subcode is not None:
+        data["subcode"] = issue.subcode
+    return data
 
 
 def lint_error(obj: BaseModel, model: type[BaseModel], exc: Exception) -> LintIssue:

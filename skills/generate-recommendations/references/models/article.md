@@ -33,9 +33,15 @@ avoids intermediate placements. For example:
 Both `match` and `values` require the name and path, even when only one changes. Paths
 may be null for unfiled Articles; otherwise they must be relative folder paths. The kind
 guard is an `ArticleKind` member name. The action rejects stale state, unsafe paths,
-invalid new filenames, changes to file extensions, conflicting names, and interacting
-mutations of the same Article. Rename chains and swaps are rejected because old names
-remain reserved for redirects. Separate manual-review rows are allowed.
+invalid new filenames, changes to existing file extensions, conflicting names, and
+interacting placement mutations of the same Article. An electronic Article missing an
+extension may gain `.pdf` (with the same basename) after its local content is verified
+as a readable, nonempty PDF during planning and again before application. This does not
+change the managed file's media type. Companion `update_object` rows may change
+bibliographic fields (title, year, volume, issue, series, pages, authors, CitationGroup
+and tags), but not name, path, kind, type or parent. Rename chains and swaps are
+rejected because old names remain reserved for redirects. Separate manual-review rows
+are allowed.
 
 Application updates the launcher using its stable Article ID, creates destination
 directories as necessary, and preserves the old Article name as a redirect. It does not
@@ -50,6 +56,30 @@ Use `--review --review-manual --simulate-apply --dry-run` to validate a complete
 manifest before separately choosing to apply it. Prefer this action over generic
 `set_field` changes to Article names or paths, which do not maintain launchers or
 old-name redirects.
+
+## Correcting a PDF registered as generic binary data
+
+Use schema-version 2 `correct_article_pdf_media_type` for an existing electronic `.pdf`
+Article whose primary managed file is incorrectly registered as
+`application/octet-stream`. Its `match` requires `file_id`, `sha256`, `size_bytes`, and
+`media_type: "application/octet-stream"`; `values` must be exactly
+`{"media_type": "application/pdf"}`. Use the ordinary guarded Article ID/label, reason
+and source evidence fields.
+
+The action verifies every PDF page and the checksum before planning and application. It
+supports only exclusively owned files without archive versions, backup receipts, reading
+backings or pending library operations. Reject other cases for separate review, and do
+not combine this action with another mutation of the same Article. Application records
+the old and new media types in library history in the same transaction as the
+correction, preserving the file ID and bytes. The ordinary immutable-identity trigger is
+checked, temporarily removed inside the locked transaction, and restored before commit;
+rollback restores it on failure. The repair registers the verified local file through
+the existing source registry; ordinary cache lookup behavior is unchanged.
+
+Review and dry-run make no changes. Complete-proposal simulation applies the repair only
+in its private database and validates normal PDF access through the shared read-only
+cache. Do not substitute an unsupported direct field edit or replacement of the source
+PDF.
 
 ## Attaching a multi-PDF reading copy
 

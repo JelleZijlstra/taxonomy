@@ -63,6 +63,20 @@ Articles have the following fields:
     Articles, not auxiliary ranges. Printed bibliographic pagination remains in the
     usual fields.
 
+## Provider metadata lint ignores
+
+`verify_jstor`, `data_from_doi`, `data_from_zoobank`, `data_from_pubmed`,
+`data_from_pmc`, and the disabled `data_from_orcid` check label findings by field. Use
+the full label from a diagnostic in an `IgnoreLint` tag. For example,
+`verify_jstor:issue` records a discrepancy verified against a printed issue wrapper
+while allowing JSTOR title, ISSN, and publication date checks to run.
+
+If all findings from a complete check share one subcode, autofix narrows the blanket
+ignore to that subcode and keeps its comment. Warnings and proposed autofixes both
+count. When several subcodes are present, the lint lists them for review and keeps the
+blanket ignore active until an editor chooses which fields to ignore. An incomplete
+check keeps existing ignores in place.
+
 ## Publication bounds
 
 `PublicationDate(external, "<1799-04-14", comment)` records a terminus ante quem;

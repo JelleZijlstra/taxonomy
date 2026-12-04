@@ -1046,7 +1046,7 @@ class Article(BaseModel):
         return bhl.get_bhl_item_from_url(self.url)
 
     _virtual_source_path: Path | None = None
-    _virtual_pdf_backing: MultiPDFReference | None = None
+    _virtual_pdf_backing: PDFBacking | None = None
 
     def get_path(self) -> Path:
         """Only virtual proposals have a directly addressable source file."""

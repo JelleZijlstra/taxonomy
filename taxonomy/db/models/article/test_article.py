@@ -15,9 +15,9 @@ from taxonomy.db.models.article import (
     api_data,
 )
 from taxonomy.db.models.article import lint as article_lint
-from taxonomy.db.models.base import LintConfig
+from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.citation_group import CitationGroup
-from taxonomy.db.models.lint_types import LintIssue
+from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name import TypeTag
 
 
@@ -182,8 +182,13 @@ def test_data_from_zoobank_skips_unavailable_service(
 
     assert (
         list(
-            article_lint.data_from_zoobank.linter(
-                article, LintConfig(autofix=False, interactive=False)
+            article_lint.data_from_zoobank(
+                article,
+                LintConfig(
+                    autofix=False,
+                    interactive=False,
+                    available_resources=frozenset({LintResource.NETWORK}),
+                ),
             )
         )
         == []
@@ -367,7 +372,7 @@ def test_infer_lsid_does_not_read_pdf_when_present() -> None:
 )
 def test_identifier_data_stops_at_doi_mismatch(
     monkeypatch: pytest.MonkeyPatch,
-    linter: Callable[[Article, LintConfig], Iterable[str]],
+    linter: Callable[[Article, LintConfig], Iterable[LintResult]],
     expand: str,
     tag: type[object],
     source: str,
@@ -395,9 +400,10 @@ def test_identifier_data_stops_at_doi_mismatch(
     )
 
     assert list(linter(article, LintConfig())) == [
-        (
+        LintIssue(
             f"DOI mismatch: 10.1093/jmammal/gyy181 ({source}) vs. "
-            "10.1093/jmammal/gyv133 (article)"
+            "10.1093/jmammal/gyv133 (article)",
+            subcode="doi",
         )
     ]
 

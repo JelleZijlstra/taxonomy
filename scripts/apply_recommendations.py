@@ -2023,6 +2023,22 @@ def build_plans(
             for row in recommendations.generic_rows
             if row.action == generic_recommendations.SET_ARTICLE_AUXILIARY_RANGES
         }
+        media_repair_ids = {
+            row.object.object_id
+            for row in recommendations.generic_rows
+            if row.action == "correct_article_pdf_media_type"
+        }
+        if any(
+            old.article_id in media_repair_ids
+            for row in recommendations.article_rows
+            for old in row.supersedes
+        ) or any(
+            row.article is not None and row.article.article_id in media_repair_ids
+            for row in recommendations.staged_file_rows
+        ):
+            raise RecommendationError(
+                "PDF media-type repair conflicts with Article supersession or file replacement"
+            )
         pdf_backing_ids = {
             identity
             for row in recommendations.generic_rows

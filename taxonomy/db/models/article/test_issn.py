@@ -3,7 +3,7 @@ from unittest.mock import Mock
 import pytest
 
 from taxonomy import getinput
-from taxonomy.db.constants import ArticleType
+from taxonomy.db.constants import ArticleType, DateSource
 from taxonomy.db.issn import ISSNKind, ISSNSource
 from taxonomy.db.models.article import Article, ArticleTag, api_data, jstor_db, lint
 from taxonomy.db.models.base import LintConfig
@@ -218,6 +218,38 @@ def test_jstor_valid_title_adds_only_valid_typed_issns(
     assert art.citation_group is not None and art.citation_group.tags == (
         T.ISSN("0022-1503"),
     )
+
+
+def test_jstor_scoped_title_ignore_allows_independent_metadata_fixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    art = article()
+    art.title = "Printed title"
+    ignore = ArticleTag.IgnoreLint(
+        "verify_jstor:title", comment="printed title checked"
+    )
+    art.add_tag(ignore)
+    monkeypatch.setattr(
+        jstor_db,
+        "get_by_ithaka_doi",
+        Mock(
+            return_value={
+                "title": "Index title",
+                "is_part_of": "Journal of Heredity",
+                "content_type": "article",
+                "identifiers_print_issn": "0022-1503",
+                "published_date": "1990-02-12",
+            }
+        ),
+    )
+
+    assert (
+        list(lint.verify_jstor(art, LintConfig(autofix=True, interactive=False))) == []
+    )
+    assert ignore in art.tags
+    assert ArticleTag.PublicationDate(DateSource.jstor, "1990-02-12") in art.tags
+    assert art.citation_group is not None
+    assert art.citation_group.tags == (T.ISSN("0022-1503"),)
 
 
 def test_network_gating(monkeypatch: pytest.MonkeyPatch) -> None:
