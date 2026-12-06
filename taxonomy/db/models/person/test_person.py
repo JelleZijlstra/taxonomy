@@ -182,6 +182,19 @@ def test_chinese_family_name_with_apostrophe() -> None:
     )
 
 
+def test_russian_romanization_preserves_latin_surname_override() -> None:
+    person = Person.virtual(
+        family_name="Егоров",
+        given_names="Юрий Ефимович",
+        naming_convention=NamingConvention.russian,
+        tags=(PersonTag.TransliteratedFamilyName("Yegorov"),),
+    )
+    article = Mock()
+    article.get_authors.return_value = [person]
+
+    assert format_authors(article, romanize=True) == "Yegorov, Yu.E."
+
+
 def test_ukrainian_uses_ukrainian_romanization() -> None:
     person = Person.virtual(
         family_name="Загороднюк",

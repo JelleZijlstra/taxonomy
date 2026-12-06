@@ -1036,14 +1036,16 @@ def timer(label: str) -> Generator[TimeHolder]:
         th.time = taken
 
 
-TABLE = {
-    "ъ": '"',
+_RUSSIAN_ROMANIZATION = {
+    "ъ": "'",
     "ь": "'",
     "а": "a",
     "б": "b",
     "в": "v",
     "г": "g",
     "д": "d",
+    "е": "e",
+    "ё": "e",
     "ж": "zh",
     "з": "z",
     "и": "i",
@@ -1070,35 +1072,20 @@ TABLE = {
     "я": "ya",
     "ѣ": "e",
 }
-NEED_Y = {"а", "и", "й", "о", "ы", "э", "ю", "я", "ъ", "ь", "е", "ё", "ѣ"}
+_RUSSIAN_TRANSLATION_TABLE = str.maketrans(
+    _RUSSIAN_ROMANIZATION | {
+        letter.upper(): romanized.capitalize()
+        for letter, romanized in _RUSSIAN_ROMANIZATION.items()
+    }
+)
 
 
 def romanize_russian(cyrillic: str) -> str:
-    """Romanize a Russian name.
+    """Romanize Russian names using the Zoosystematica Rossica rules.
 
-    Uses the BGN/PCGN romanization: https://en.wikipedia.org/wiki/BGN/PCGN_romanization_of_Russian
-
-    We omit all optional mid-dots.
-
+    See section 2.2.4 of https://www.zin.ru/journals/zsr/instructions.asp.
     """
-    out = []
-    for i, c in enumerate(cyrillic):
-        is_upper = c.isupper()
-        c = c.lower()
-        if c in TABLE:
-            new_c = TABLE[c]
-        elif c in ("е", "ё"):
-            vowel = "e" if c == "е" else "ë"
-            if i == 0 or cyrillic[i - 1] in NEED_Y:
-                new_c = f"y{vowel}"
-            else:
-                new_c = vowel
-        else:
-            new_c = c
-        if is_upper:
-            new_c = f"{new_c[0].upper()}{new_c[1:]}"
-        out.append(new_c)
-    return "".join(out)
+    return unicodedata.normalize("NFC", cyrillic).translate(_RUSSIAN_TRANSLATION_TABLE)
 
 
 _UKRAINIAN_ROMANIZATION = {

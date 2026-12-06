@@ -238,12 +238,13 @@ def stringify_name_for_mdd(
     if nam.year:
         parts.append(", ")
         parts.append(nam.year[:4])
-    combined_id = combine_rank_and_id(nam.taxon.rank, nam.id)
+    taxon = nam.taxon
+    combined_id = combine_rank_and_id(taxon.rank, nam.id)
     if nam.id in hesp_id_to_mdd_id:
         parts.append(f" [{hesp_id_to_mdd_id[nam.id]}]")
     elif combined_id in hesp_id_to_mdd_id:
         parts.append(f" [{hesp_id_to_mdd_id[combined_id]}]")
-    else:
+    elif taxon.age in (AgeClass.holocene, AgeClass.fossil) or taxon.age.is_ichno():
         parts.append(" [fossil]")
     return "".join(parts)
 

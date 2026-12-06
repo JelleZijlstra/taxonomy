@@ -3,7 +3,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from scripts import mdd_diff
+from scripts import mdd_diff, mdd_names
 from scripts.mdd_names import (
     MAX_NAME_USAGES_LENGTH,
     _format_name_usages,
@@ -12,18 +12,21 @@ from scripts.mdd_names import (
     get_names_for_type_data,
     get_type_locality_coordinates,
     get_type_locality_country_and_subregion,
+    stringify_name_for_mdd,
 )
 from taxonomy import coordinates
 from taxonomy.db import coordinate_lint
 from taxonomy.db.constants import (
+    AgeClass,
     ArticleType,
     EmendationJustification,
     NamingConvention,
     NomenclatureStatus,
     PersonType,
+    Rank,
     RegionKind,
 )
-from taxonomy.db.models import Article, Period, Person, Region
+from taxonomy.db.models import Article, Period, Person, Region, Taxon
 from taxonomy.db.models.location import Location
 from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.person import AuthorTag
@@ -47,6 +50,37 @@ def test_format_name_usages(usages: list[str], expected: str) -> None:
 
     assert result == expected
     assert len(result) <= MAX_NAME_USAGES_LENGTH
+
+
+@pytest.mark.parametrize(
+    ("age", "suffix"),
+    [
+        (AgeClass.extant, ""),
+        (AgeClass.recently_extinct, ""),
+        (AgeClass.holocene, " [fossil]"),
+        (AgeClass.fossil, " [fossil]"),
+        (AgeClass.track, " [fossil]"),
+    ],
+)
+def test_stringify_name_without_mdd_id(
+    age: AgeClass, suffix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = Name.virtual(
+        taxon=Taxon.virtual(rank=Rank.species, age=age),
+        corrected_original_name="Ichneumon pharaonis",
+        year="1820",
+        author_tags=(),
+    )
+    # Rank-qualified IDs require a persisted Name ID.
+    monkeypatch.setattr(mdd_names, "combine_rank_and_id", Mock(return_value=10542))
+
+    assert (
+        stringify_name_for_mdd(name, set(), {}) == f"Ichneumon pharaonis, 1820{suffix}"
+    )
+    assert (
+        stringify_name_for_mdd(name, set(), {name.id: "100071480"})
+        == "Ichneumon pharaonis, 1820 [100071480]"
+    )
 
 
 @pytest.mark.parametrize(
@@ -426,7 +460,7 @@ def test_mdd_author_disambiguates_cyrillic_surnames() -> None:
     need_initials = mdd_diff.get_need_initials_authors([name])
 
     assert mdd_diff.get_mdd_style_authority(name, need_initials) == (
-        "V. E. Martino & Ye. V. Martino"
+        "V. E. Martino & E. V. Martino"
     )
 
 

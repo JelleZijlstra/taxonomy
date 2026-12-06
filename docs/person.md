@@ -166,9 +166,11 @@ Non-Latin writing systems:
   a family-name field, but that service-side split is not evidence for changing the
   Person record.
 - _russian_: Russian names may be entered in the database in either Cyrillic or the
-  Latin alphabet, but Cyrillic is preferred. If written in the Latin alphabet, initials
-  may contain multiple letters if they reflect Cyrillic letters that cannot be
-  transliterated to Latin one-to-one (e.g., "Yu" for Ю).
+  Latin alphabet, but Cyrillic is preferred. Derived Latin names and initials use the
+  [Zoosystematica Rossica romanization rules](https://www.zin.ru/journals/zsr/instructions.asp),
+  which write Е, Ё, and Э as _E_. A `TransliteratedFamilyName` tag records an attested
+  or preferred Latin family name and overrides the derived spelling. Initials in the
+  Latin alphabet may contain multiple letters (e.g., "Yu" for Ю).
 - _ukrainian_: Ukrainian names may be entered in Cyrillic or the Latin alphabet, but
   Cyrillic is preferred. Derived Latin forms use
   [Ukraine's official national romanization system](https://zakon.rada.gov.ua/laws/show/55-2010-%D0%BF?lang=en#Text)
