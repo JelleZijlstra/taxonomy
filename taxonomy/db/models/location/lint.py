@@ -2737,7 +2737,9 @@ def _get_nominatim_bounding_box_radius_km(
         south, north, west, east = map(float, result.bounding_box)
     except ValueError:
         return None
-    center = coordinates.Point((west + east) / 2, (south + north) / 2)
+    center = coordinates.Point(
+        west + coordinates.longitude_span(west, east) / 2, (south + north) / 2
+    )
     return max(
         coordinate_lint.distance_km(center, coordinates.Point(longitude, latitude))
         for longitude in (west, east)
@@ -2748,12 +2750,7 @@ def _get_nominatim_bounding_box_radius_km(
 def _coordinate_extent_contains(
     outer: coordinate_lint.CoordinateExtent, inner: coordinate_lint.CoordinateExtent
 ) -> bool:
-    return (
-        outer.latitude.minimum <= inner.latitude.minimum
-        and outer.latitude.maximum >= inner.latitude.maximum
-        and outer.longitude.minimum <= inner.longitude.minimum
-        and outer.longitude.maximum >= inner.longitude.maximum
-    )
+    return outer.contains(inner)
 
 
 def _get_encompassing_general_candidate(
@@ -3236,11 +3233,14 @@ def get_nominatim_result_bounding_box(
         south, north, west, east = map(float, result.bounding_box)
     except ValueError:
         return None
-    if not (-90 <= south <= north <= 90 and -180 <= west <= east <= 180):
+    if not (
+        -90 <= south <= north <= 90 and -180 <= west <= 180 and -180 <= east <= 180
+    ):
         return None
-    if (south, west) == (north, east):
+    longitude_span = coordinates.longitude_span(west, east)
+    if south == north and longitude_span == 0:
         return None
-    if north - south >= 180 or east - west >= 180:
+    if north - south >= 180 or longitude_span >= 180:
         return None
     return coordinate_lint.standardize_coordinate_pair(
         f"{result.bounding_box[0]} to {result.bounding_box[1]}",

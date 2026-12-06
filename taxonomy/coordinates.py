@@ -3,6 +3,7 @@ import functools
 import itertools
 import json
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
@@ -314,6 +315,58 @@ def _ring_near(ring: tuple[Point, ...], reference: float) -> tuple[Point, ...]:
     )
 
 
+def longitude_span(west: float, east: float) -> float:
+    return east - west + (360 if west > east else 0)
+
+
+def split_longitude_range(west: float, east: float) -> tuple[tuple[float, float], ...]:
+    if west <= east:
+        return ((west, east),)
+    return ((west, 180), (-180, east))
+
+
+def enclosing_longitude_range(
+    ranges: Iterable[tuple[float, float]],
+) -> tuple[float, float]:
+    """Enclose west-to-east ranges by excluding the largest uncovered arc."""
+    segments = sorted(
+        segment
+        for west, east in ranges
+        for segment in split_longitude_range(west, east)
+    )
+    first_start, covered_end = segments[0]
+    largest_gap = 0.0
+    west, east = -180.0, 180.0
+    for start, end in segments[1:]:
+        if start - covered_end > largest_gap:
+            largest_gap = start - covered_end
+            west, east = start, covered_end
+        covered_end = max(covered_end, end)
+    seam_gap = first_start + 360 - covered_end
+    if seam_gap and seam_gap >= largest_gap:
+        return first_start, covered_end
+    if west == 180 and east == -180:
+        return 180, 180
+    return west, east
+
+
+def geometry_bounds(geometry: GeoGeometry) -> tuple[float, float, float, float]:
+    """Return west, south, east, north, enclosing all exterior rings."""
+    south = min(point.latitude for polygon in geometry for point in polygon.exterior)
+    north = max(point.latitude for polygon in geometry for point in polygon.exterior)
+    longitude_ranges = []
+    for polygon in geometry:
+        # Cover the ring's full span, including the edges between vertices.
+        ring = _ring_near(polygon.exterior, 0)
+        west = min(point.longitude for point in ring)
+        east = max(point.longitude for point in ring)
+        if east - west >= 360:
+            return -180, south, 180, north
+        longitude_ranges.append((_longitude_near(west, 0), _longitude_near(east, 0)))
+    west, east = enclosing_longitude_range(longitude_ranges)
+    return west, south, east, north
+
+
 def distance_to_geometry_km(point: Point, geometry: GeoGeometry) -> float:
     """Return an approximate geodesic distance to a polygon boundary."""
     if is_in_geometry(point, geometry):
@@ -413,6 +466,19 @@ def geometry_intersects_box(
     maximum_longitude: float,
     maximum_latitude: float,
 ) -> bool:
+    if minimum_longitude > maximum_longitude:
+        return any(
+            geometry_intersects_box(
+                geometry,
+                minimum_longitude=west,
+                maximum_longitude=east,
+                minimum_latitude=minimum_latitude,
+                maximum_latitude=maximum_latitude,
+            )
+            for west, east in split_longitude_range(
+                minimum_longitude, maximum_longitude
+            )
+        )
     corners = _box_corners(
         minimum_longitude, minimum_latitude, maximum_longitude, maximum_latitude
     )
@@ -449,6 +515,19 @@ def geometry_contains_box(
     maximum_longitude: float,
     maximum_latitude: float,
 ) -> bool:
+    if minimum_longitude > maximum_longitude:
+        return all(
+            geometry_contains_box(
+                geometry,
+                minimum_longitude=west,
+                maximum_longitude=east,
+                minimum_latitude=minimum_latitude,
+                maximum_latitude=maximum_latitude,
+            )
+            for west, east in split_longitude_range(
+                minimum_longitude, maximum_longitude
+            )
+        )
     corners = _box_corners(
         minimum_longitude, minimum_latitude, maximum_longitude, maximum_latitude
     )
@@ -539,7 +618,9 @@ def _ring_intersects_box(
     )
     return any(
         _segments_intersect(first, second, box_first, box_second)
-        for first, second in itertools.pairwise(ring)
+        for first, second in itertools.pairwise(
+            _ring_near(ring, (minimum_longitude + maximum_longitude) / 2)
+        )
         for box_first, box_second in box_edges
     )
 
@@ -563,7 +644,9 @@ def _ring_properly_intersects_box(
     )
     return any(
         _segments_properly_intersect(first, second, box_first, box_second)
-        for first, second in itertools.pairwise(ring)
+        for first, second in itertools.pairwise(
+            _ring_near(ring, (minimum_longitude + maximum_longitude) / 2)
+        )
         for box_first, box_second in box_edges
     )
 

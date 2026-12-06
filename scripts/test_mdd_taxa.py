@@ -22,6 +22,26 @@ from taxonomy.db.models.tags import TaxonTag
 from taxonomy.db.models.taxon import Taxon
 
 
+def test_species_projection_preserves_wrapped_type_longitude(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base_name = dict.fromkeys((syn_col for _, syn_col in mdd_taxa.SIMPLE_COLUMNS), "")
+    base_name.update(
+        MDD_type_latitude="(-20 to -16)",
+        MDD_type_longitude="(177 to -178)",
+        MDD_authority_page_link="",
+        MDD_authority_link="",
+        MDD_authority_citation="",
+        MDD_unchecked_authority_citation="",
+    )
+    monkeypatch.setattr(mdd_taxa.SpeciesWithSyns, "get_hesp_taxon", lambda self: None)
+    species = mdd_taxa.MDDSpecies(2, cast(mdd_taxa.MDDSpeciesRow, {}))
+    expected = mdd_taxa.SpeciesWithSyns(species, base_name, []).get_expected_row()
+
+    assert expected["typeLocalityLatitude"] == "(-20 to -16)"
+    assert expected["typeLocalityLongitude"] == "(177 to -178)"
+
+
 @pytest.mark.parametrize(
     ("rank", "is_dubious", "expected"),
     [

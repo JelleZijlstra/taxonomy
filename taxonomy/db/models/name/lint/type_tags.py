@@ -1444,7 +1444,8 @@ def infer_detail_pages(obj: Name, cfg: LintConfig) -> Iterable[LintResult]:
     yield from detail_lint.infer_detail_pages(obj)
 
 
-@LINT.add("detail_paraphrase")
+# Too noisy, can just do one-time checks
+@LINT.add("detail_paraphrase", disabled=True)
 def check_detail_paraphrase(obj: Name, cfg: LintConfig) -> Iterable[str]:
     yield from detail_lint.check_detail_paraphrase(obj)
 

@@ -957,16 +957,15 @@ def geometry_distance_km(
 
 
 def _extent_geometry(extent: coordinate_lint.CoordinateExtent) -> dict[str, Any]:
-    west = extent.longitude.minimum
-    east = extent.longitude.maximum
     south = extent.latitude.minimum
     north = extent.latitude.maximum
-    return {
-        "type": "Polygon",
-        "coordinates": [
-            [[west, south], [east, south], [east, north], [west, north], [west, south]]
-        ],
-    }
+    polygons = [
+        [[[west, south], [east, south], [east, north], [west, north], [west, south]]]
+        for west, east in extent.longitude_ranges
+    ]
+    if len(polygons) == 1:
+        return {"type": "Polygon", "coordinates": polygons[0]}
+    return {"type": "MultiPolygon", "coordinates": polygons}
 
 
 def geometry_extent_distance_km(

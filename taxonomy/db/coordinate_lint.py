@@ -20,6 +20,7 @@ EARTH_RADIUS_KM = 6371.0088
 
 @dataclass(frozen=True, slots=True)
 class CoordinateInterval:
+    # For a wrapped longitude interval, minimum and maximum are west and east.
     minimum: float
     maximum: float
     minimum_text: str
@@ -32,11 +33,15 @@ class CoordinateInterval:
     def standardized_text(self) -> str:
         if self.minimum == self.maximum:
             return self.minimum_text
-        return f"{self.minimum_text}-{self.maximum_text}"
+        separator = " to " if self.minimum > self.maximum else "-"
+        return f"{self.minimum_text}{separator}{self.maximum_text}"
 
     @property
     def midpoint(self) -> float:
-        return (self.minimum + self.maximum) / 2
+        midpoint = (
+            self.minimum + coordinates.longitude_span(self.minimum, self.maximum) / 2
+        )
+        return midpoint - 360 if midpoint > 180 else midpoint
 
     @property
     def is_point(self) -> bool:
@@ -82,22 +87,55 @@ class CoordinateExtent:
         point = self.point
         if point is not None:
             return (point.openstreetmap_url,)
-        west = self.longitude.minimum
-        east = self.longitude.maximum
         south = self.latitude.minimum
         north = self.latitude.maximum
-        bounds = f"minlon={west}&minlat={south}&maxlon={east}&maxlat={north}"
-        corners = ((north, west), (south, east))
-        return tuple(
-            f"https://www.openstreetmap.org/?{bounds}&mlat={latitude}"
-            f"&mlon={longitude}"
-            for latitude, longitude in corners
+        urls = []
+        for west, east in self.longitude_ranges:
+            bounds = f"minlon={west}&minlat={south}&maxlon={east}&maxlat={north}"
+            for latitude, longitude in ((north, west), (south, east)):
+                urls.append(
+                    f"https://www.openstreetmap.org/?{bounds}&mlat={latitude}"
+                    f"&mlon={longitude}"
+                )
+        return tuple(urls)
+
+    @property
+    def longitude_ranges(self) -> tuple[tuple[float, float], ...]:
+        return coordinates.split_longitude_range(
+            self.longitude.minimum, self.longitude.maximum
+        )
+
+    def contains(self, other: Self) -> bool:
+        west, east = self.longitude.minimum, self.longitude.maximum
+        span = coordinates.longitude_span(west, east)
+        other_west, other_east = other.longitude.minimum, other.longitude.maximum
+        return (
+            self.latitude.minimum <= other.latitude.minimum
+            and self.latitude.maximum >= other.latitude.maximum
+            and (
+                span == 360
+                or (other_west - west) % 360
+                + coordinates.longitude_span(other_west, other_east)
+                <= span
+            )
         )
 
     def union(self, other: Self) -> Self:
+        west, east = coordinates.enclosing_longitude_range(
+            (
+                (self.longitude.minimum, self.longitude.maximum),
+                (other.longitude.minimum, other.longitude.maximum),
+            )
+        )
+        endpoint_text = {180.0: "180°E", -180.0: "180°W"}
+        for interval in (other.longitude, self.longitude):
+            endpoint_text[interval.maximum] = interval.maximum_text
+            endpoint_text[interval.minimum] = interval.minimum_text
         return type(self)(
             latitude=self.latitude.union(other.latitude),
-            longitude=self.longitude.union(other.longitude),
+            longitude=CoordinateInterval(
+                west, east, endpoint_text[west], endpoint_text[east]
+            ),
         )
 
 
@@ -174,10 +212,26 @@ def move_point(
 def extent_distance_km(first: CoordinateExtent, second: CoordinateExtent) -> float:
     """Return the minimum great-circle distance between two coordinate extents."""
     first_latitude, second_latitude = _closest_interval_values(
-        first.latitude, second.latitude
+        first.latitude.minimum,
+        first.latitude.maximum,
+        second.latitude.minimum,
+        second.latitude.maximum,
     )
-    first_longitude, second_longitude = _closest_interval_values(
-        first.longitude, second.longitude
+    first_west, second_west = first.longitude.minimum, second.longitude.minimum
+    first_east = first_west + coordinates.longitude_span(
+        first_west, first.longitude.maximum
+    )
+    second_east = second_west + coordinates.longitude_span(
+        second_west, second.longitude.maximum
+    )
+    first_longitude, second_longitude = min(
+        (
+            _closest_interval_values(
+                first_west, first_east, second_west + shift, second_east + shift
+            )
+            for shift in (-360, 0, 360)
+        ),
+        key=lambda pair: abs(pair[0] - pair[1]),
     )
     return distance_km(
         coordinates.Point(first_longitude, first_latitude),
@@ -186,13 +240,13 @@ def extent_distance_km(first: CoordinateExtent, second: CoordinateExtent) -> flo
 
 
 def _closest_interval_values(
-    first: CoordinateInterval, second: CoordinateInterval
+    first_min: float, first_max: float, second_min: float, second_max: float
 ) -> tuple[float, float]:
-    if first.maximum < second.minimum:
-        return first.maximum, second.minimum
-    if second.maximum < first.minimum:
-        return first.minimum, second.maximum
-    overlap = max(first.minimum, second.minimum)
+    if first_max < second_min:
+        return first_max, second_min
+    if second_max < first_min:
+        return first_min, second_max
+    overlap = max(first_min, second_min)
     return overlap, overlap
 
 
@@ -218,7 +272,11 @@ def standardize_coordinate_interval(
             )
         except helpers.InvalidCoordinates:
             continue
-        if first <= second:
+        # Explicit longitude bounds are west-to-east. The legacy hyphen form is unordered.
+        ordered_longitude = not is_latitude and text[start:end] == "to"
+        if ordered_longitude and first == 180 and second == -180:
+            interval = CoordinateInterval(first, first, first_text, first_text)
+        elif first <= second or ordered_longitude:
             interval = CoordinateInterval(first, second, first_text, second_text)
         else:
             interval = CoordinateInterval(second, first, second_text, first_text)

@@ -4718,6 +4718,22 @@ def test_nominatim_bounding_box_rejects_antimeridian_fallback() -> None:
     assert location_lint.get_nominatim_result_bounding_box(result) is None
 
 
+def test_nominatim_bounding_box_accepts_wrapped_range() -> None:
+    result = _nominatim_result(
+        latitude="-18",
+        longitude="179.5",
+        osm_type="relation",
+        bounding_box=("-20", "-16", "177", "-178"),
+    )
+
+    parsed = location_lint.get_nominatim_result_bounding_box(result)
+
+    assert parsed is not None
+    latitude, longitude, extent = parsed
+    assert (latitude, longitude) == ("20°S-16°S", "177°E to 178°W")
+    assert extent.center == coordinates.Point(179.5, -18)
+
+
 def test_location_infers_coordinates_from_nominatim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

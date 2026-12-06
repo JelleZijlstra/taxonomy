@@ -28,10 +28,11 @@ import datetime
 import enum
 import functools
 import itertools
+import math
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +44,7 @@ import httpx
 import Levenshtein
 
 from scripts import mdd_diff
-from taxonomy import getinput
+from taxonomy import coordinates, getinput
 from taxonomy.config import get_options, is_network_available
 from taxonomy.db import coordinate_lint, export, helpers, models
 from taxonomy.db.constants import (
@@ -66,6 +67,7 @@ LIMIT_AUTH_LINKS = False
 
 MDD_ARTICLE_ID = 67057
 MAX_NAME_USAGES_LENGTH = 30_000
+MAX_REGION_EXTENT_KM = 1_500
 
 
 @functools.cache
@@ -224,6 +226,11 @@ def get_tag_targets(nam: Name, tags: tuple[type[NameTag], ...]) -> Iterable[Name
             yield tag.name
 
 
+@functools.cache
+def _get_mammalia() -> Taxon:
+    return Taxon.get(rank=Rank.class_, valid_name="Mammalia")
+
+
 def stringify_name_for_mdd(
     nam: Name, need_initials: set[str], hesp_id_to_mdd_id: dict[int, str]
 ) -> str:
@@ -244,6 +251,8 @@ def stringify_name_for_mdd(
         parts.append(f" [{hesp_id_to_mdd_id[nam.id]}]")
     elif combined_id in hesp_id_to_mdd_id:
         parts.append(f" [{hesp_id_to_mdd_id[combined_id]}]")
+    elif not taxon.is_child_of(_get_mammalia()):
+        parts.append(" [nonmammal]")
     elif taxon.age in (AgeClass.holocene, AgeClass.fossil) or taxon.age.is_ichno():
         parts.append(" [fossil]")
     return "".join(parts)
@@ -312,12 +321,12 @@ def _parse_type_locality_coordinates(
     )
 
 
-def _format_mdd_coordinate(minimum: float, maximum: float) -> str:
-    if minimum == maximum:
-        return _format_mdd_coordinate_number(minimum)
+def _format_mdd_coordinate(start: float, end: float) -> str:
+    if start == end:
+        return _format_mdd_coordinate_number(start)
     return (
-        f"({_format_mdd_coordinate_number(minimum)} to "
-        f"{_format_mdd_coordinate_number(maximum)})"
+        f"({_format_mdd_coordinate_number(start)} to "
+        f"{_format_mdd_coordinate_number(end)})"
     )
 
 
@@ -328,7 +337,7 @@ def _format_mdd_coordinate_number(value: float) -> str:
 def _parse_mdd_coordinate(
     text: str, *, is_latitude: bool
 ) -> tuple[str, coordinate_lint.CoordinateInterval] | None:
-    text = text.strip()
+    text = text.strip().replace("−", "-")
     if text.startswith("(") and text.endswith(")"):
         text = text[1:-1]
     try:
@@ -346,10 +355,21 @@ def _mdd_coordinates_match(first: str, second: str, *, is_latitude: bool) -> boo
         return False
     first_interval = first_parsed[1]
     second_interval = second_parsed[1]
-    return (
-        abs(first_interval.minimum - second_interval.minimum) < 0.1
-        and abs(first_interval.maximum - second_interval.maximum) < 0.1
-    )
+    start_difference = first_interval.minimum - second_interval.minimum
+    end_difference = first_interval.maximum - second_interval.maximum
+    if not is_latitude:
+        first_span = coordinates.longitude_span(
+            first_interval.minimum, first_interval.maximum
+        )
+        second_span = coordinates.longitude_span(
+            second_interval.minimum, second_interval.maximum
+        )
+        # Similar endpoints alone can describe complementary arcs.
+        if abs(first_span - second_span) >= 0.2:
+            return False
+        start_difference = math.remainder(start_difference, 360)
+        end_difference = math.remainder(end_difference, 360)
+    return abs(start_difference) < 0.1 and abs(end_difference) < 0.1
 
 
 @functools.lru_cache(maxsize=256)
@@ -363,16 +383,19 @@ def _get_region_polygon_coordinates(
     except (httpx.HTTPError, TypeError, ValueError) as exc:
         print(f"Could not load the boundary of {region.name}: {exc}", file=sys.stderr)
         return "", ""
-    if boundary is None:
+    if boundary is None or not (geometry := boundary.result.geometry):
         return "", ""
-    geometry = boundary.result.geometry
-    assert geometry is not None
-    latitudes = [point.latitude for polygon in geometry for point in polygon.exterior]
-    longitudes = [point.longitude for polygon in geometry for point in polygon.exterior]
-    return (
-        _format_mdd_coordinate(min(latitudes), max(latitudes)),
-        _format_mdd_coordinate(min(longitudes), max(longitudes)),
+    west, south, east, north = coordinates.geometry_bounds(geometry)
+    latitude_nearest_equator = max(south, min(0, north))
+    height_km = coordinate_lint.EARTH_RADIUS_KM * math.radians(north - south)
+    width_km = (
+        coordinate_lint.EARTH_RADIUS_KM
+        * math.radians(coordinates.longitude_span(west, east))
+        * math.cos(math.radians(latitude_nearest_equator))
     )
+    if max(height_km, width_km) > MAX_REGION_EXTENT_KM:
+        return "", ""
+    return (_format_mdd_coordinate(south, north), _format_mdd_coordinate(west, east))
 
 
 def get_type_locality_coordinates(
@@ -626,8 +649,8 @@ def get_hesp_row(
 
 
 def _format_name_usages(usages: Iterable[str]) -> str:
-    """Keep a complete prefix of usages, leaving room for the omitted count."""
-    parts = list(usages)
+    """Keep a prefix of distinct usages, leaving room for the omitted count."""
+    parts = list(dict.fromkeys(usages))
     separator = " | "
     length = sum(map(len, parts)) + len(separator) * max(0, len(parts) - 1)
     if length <= MAX_NAME_USAGES_LENGTH:
@@ -749,13 +772,12 @@ class FixableDifference:
                 )
                 self.hesp_name.verbatim_citation = self.mdd_value
 
-            case "MDD_type_latitude":
-                art = Article(MDD_ARTICLE_ID)
+            case "MDD_type_latitude" | "MDD_type_longitude":
                 parsed_latitude = _parse_mdd_coordinate(
-                    self.mdd_row["MDD_type_latitude"], is_latitude=True
+                    self.mdd_row.get("MDD_type_latitude", ""), is_latitude=True
                 )
                 parsed_longitude = _parse_mdd_coordinate(
-                    self.mdd_row["MDD_type_longitude"], is_latitude=False
+                    self.mdd_row.get("MDD_type_longitude", ""), is_latitude=False
                 )
                 if parsed_latitude is not None and parsed_longitude is not None:
                     latitude = parsed_latitude[0]
@@ -764,7 +786,7 @@ class FixableDifference:
                     tags = [
                         TypeTag.LocationDetail(
                             f"[Coordinates as given in MDD: {latitude}, {longitude}]",
-                            art,
+                            Article(MDD_ARTICLE_ID),
                         ),
                         TypeTag.Coordinates(latitude, longitude),
                     ]
@@ -892,6 +914,21 @@ def combine_rank_and_id(rank: Rank, id: int) -> int:
     return int(value)
 
 
+def _warn_duplicate_synonym_ids(rows: Sequence[dict[str, str]]) -> None:
+    rows_by_id: defaultdict[int, list[int]] = defaultdict(list)
+    for row_number, row in enumerate(rows, start=2):
+        cell_value = row.get("MDD_syn_ID", "").strip()
+        if cell_value.isdecimal():
+            rows_by_id[int(cell_value)].append(row_number)
+    for synonym_id, row_numbers in sorted(rows_by_id.items()):
+        if len(row_numbers) > 1:
+            locations = ", ".join(map(str, row_numbers))
+            print(
+                f"Warning: duplicate MDD_syn_ID {synonym_id} in sheet rows {locations}",
+                file=sys.stderr,
+            )
+
+
 def run(
     *,
     dry_run: bool = True,
@@ -925,6 +962,7 @@ def run(
     headings = raw_rows[0]
     column_to_idx = {heading: i for i, heading in enumerate(headings, start=1)}
     rows = [dict(zip(headings, row, strict=False)) for row in raw_rows[1:]]
+    _warn_duplicate_synonym_ids(rows)
     hesp_id_to_mdd_id = {
         int(row["Hesp_id"]): row["MDD_syn_ID"] for row in rows if row.get("Hesp_id")
     }
@@ -1276,16 +1314,16 @@ def run(
         for match_status, row_idx, row in sorted(
             missing_in_hesp, key=lambda triple: triple[1], reverse=True
         ):
-            if allow_autoremove and _is_autoremovable((match_status, row_idx, row)):
-                worksheet.delete_rows(row_idx)
-                continue
-            getinput.print_header(
-                f'{row["MDD_original_combination"]} = {row.get("MDD_species", row.get("MDD_taxon", ""))}'
-            )
-            print(match_status)
-            pprint_nonempty(row)
-            if not getinput.yes_no("Remove?"):
-                continue
+            if not (
+                allow_autoremove and _is_autoremovable((match_status, row_idx, row))
+            ):
+                getinput.print_header(
+                    f'{row["MDD_original_combination"]} = {row.get("MDD_species", row.get("MDD_taxon", ""))}'
+                )
+                print(match_status)
+                pprint_nonempty(row)
+                if not getinput.yes_no("Remove?"):
+                    continue
             if not dry_run:
                 worksheet.delete_rows(row_idx)
 

@@ -1,5 +1,7 @@
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, call
 
+import gspread
 import httpx
 import pytest
 
@@ -14,8 +16,8 @@ from scripts.mdd_names import (
     get_type_locality_country_and_subregion,
     stringify_name_for_mdd,
 )
-from taxonomy import coordinates
-from taxonomy.db import coordinate_lint
+from taxonomy import coordinates, getinput
+from taxonomy.db import coordinate_lint, export
 from taxonomy.db.constants import (
     AgeClass,
     ArticleType,
@@ -33,16 +35,67 @@ from taxonomy.db.models.person import AuthorTag
 from taxonomy.db.models.tags import LocationTag
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_remove_missing_names_respects_dry_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    dry_run: bool,
+) -> None:
+    worksheet = Mock()
+    worksheet.get.return_value = [
+        [
+            "MDD_syn_ID",
+            "Hesp_id",
+            "MDD_nomenclature_status",
+            "MDD_original_combination",
+        ],
+        ["1", "11", "subsequent_usage", "Arvicola emmonsii"],
+        ["2", "12", "available", "Mus musculus"],
+        ["1", "13", "incorrect_subsequent_spelling", "Crocidura longicauda"],
+    ]
+    client = Mock()
+    client.open.return_value.get_worksheet_by_id.return_value = worksheet
+    monkeypatch.setattr(gspread, "oauth", Mock(return_value=client))
+    monkeypatch.setattr(
+        mdd_names,
+        "get_options",
+        Mock(
+            return_value=Mock(data_path=tmp_path, mdd_sheet="MDD", mdd_worksheet_gid=0)
+        ),
+    )
+    monkeypatch.setattr(export, "get_names_for_export", Mock(return_value=[]))
+    yes_no = Mock(side_effect=[True, True])
+    monkeypatch.setattr(getinput, "yes_no", yes_no)
+
+    mdd_names.run(taxon=Taxon.virtual(), dry_run=dry_run)
+
+    assert yes_no.call_args_list == [call("Remove all?"), call("Remove?")]
+    assert worksheet.delete_rows.call_args_list == (
+        [] if dry_run else [call(4), call(3), call(2)]
+    )
+    assert (
+        capsys.readouterr().err
+        == "Warning: duplicate MDD_syn_ID 1 in sheet rows 2, 4\n"
+    )
+
+
 @pytest.mark.parametrize(
     ("usages", "expected"),
     [
         ([], ""),
         (["first", "second"], "first | second"),
+        (["first", "second", "first", "third", "second"], "first | second | third"),
         (["a" * 29_996, "b"], "a" * 29_996 + " | b"),
         (["a" * 29_988, "b" * 30_000], "a" * 29_988 + " | 1 omitted"),
         (["first", "b" * 29_989, "last"], "first | 2 omitted"),
         (["a" * 30_001, "last"], "2 omitted"),
-        (["a" * 29_987, *["b" * 100] * 10], "a" * 29_987 + " | 10 omitted"),
+        (
+            ["a" * 29_987, *[f"{i:04}" + "b" * 96 for i in range(10)]],
+            "a" * 29_987 + " | 10 omitted",
+        ),
+        (["a" * 29_987, "b" * 100, "b" * 100], "a" * 29_987 + " | 1 omitted"),
     ],
 )
 def test_format_name_usages(usages: list[str], expected: str) -> None:
@@ -53,24 +106,33 @@ def test_format_name_usages(usages: list[str], expected: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("age", "suffix"),
+    ("class_name", "age", "suffix"),
     [
-        (AgeClass.extant, ""),
-        (AgeClass.recently_extinct, ""),
-        (AgeClass.holocene, " [fossil]"),
-        (AgeClass.fossil, " [fossil]"),
-        (AgeClass.track, " [fossil]"),
+        ("Mammalia", AgeClass.extant, ""),
+        ("Mammalia", AgeClass.recently_extinct, ""),
+        ("Mammalia", AgeClass.holocene, " [fossil]"),
+        ("Mammalia", AgeClass.fossil, " [fossil]"),
+        ("Mammalia", AgeClass.track, " [fossil]"),
+        ("Insecta", AgeClass.extant, " [nonmammal]"),
+        ("Gastropoda", AgeClass.fossil, " [nonmammal]"),
     ],
 )
 def test_stringify_name_without_mdd_id(
-    age: AgeClass, suffix: str, monkeypatch: pytest.MonkeyPatch
+    class_name: str, age: AgeClass, suffix: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    mammalia = Taxon.virtual(valid_name="Mammalia", rank=Rank.class_)
+    taxon_class = (
+        mammalia
+        if class_name == "Mammalia"
+        else Taxon.virtual(valid_name=class_name, rank=Rank.class_)
+    )
     name = Name.virtual(
-        taxon=Taxon.virtual(rank=Rank.species, age=age),
+        taxon=Taxon.virtual(rank=Rank.genus, age=age, parent=taxon_class),
         corrected_original_name="Ichneumon pharaonis",
         year="1820",
         author_tags=(),
     )
+    monkeypatch.setattr(mdd_names, "_get_mammalia", Mock(return_value=mammalia))
     # Rank-qualified IDs require a persisted Name ID.
     monkeypatch.setattr(mdd_names, "combine_rank_and_id", Mock(return_value=10542))
 
@@ -80,6 +142,10 @@ def test_stringify_name_without_mdd_id(
     assert (
         stringify_name_for_mdd(name, set(), {name.id: "100071480"})
         == "Ichneumon pharaonis, 1820 [100071480]"
+    )
+    assert (
+        stringify_name_for_mdd(name, set(), {10542: "2845"})
+        == "Ichneumon pharaonis, 1820 [2845]"
     )
 
 
@@ -306,6 +372,46 @@ def test_type_locality_coordinates_fall_back_to_region_polygon(
     lookup.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    ("corners", "expected"),
+    [
+        (((177, -20), (-178, -16)), ("(-20 to -16)", "(177 to -178)")),
+        (((-170, -20), (170, 20)), ("", "")),
+        (((-20, 5), (20, 6)), ("", "")),
+    ],
+)
+def test_region_polygon_wrap_and_size_cutoff(
+    monkeypatch: pytest.MonkeyPatch,
+    corners: tuple[tuple[int, int], tuple[int, int]],
+    expected: tuple[str, str],
+) -> None:
+    (west, south), (east, north) = corners
+    geometry = (
+        coordinates.GeoPolygon(
+            tuple(
+                coordinates.Point(longitude, latitude)
+                for longitude, latitude in (
+                    (west, south),
+                    (east, south),
+                    (east, north),
+                    (west, north),
+                    (west, south),
+                )
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        coordinate_lint,
+        "get_direct_region_boundary",
+        Mock(return_value=Mock(result=Mock(geometry=geometry))),
+    )
+
+    assert (
+        mdd_names._get_region_polygon_coordinates(Region.virtual(), allow_network=False)
+        == expected
+    )
+
+
 def test_subarea_location_does_not_fall_back_to_region_polygon(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -381,6 +487,44 @@ def test_type_locality_coordinate_ranges_are_exported_for_mdd() -> None:
     )
 
 
+def test_wrapped_mdd_longitude_round_trips_through_hesperomys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored_name = Mock(spec=Name)
+    monkeypatch.setattr(mdd_names, "Article", Mock(return_value=Mock(spec=Article)))
+    difference = mdd_names.FixableDifference(
+        row_idx=2,
+        col_idx=3,
+        explanation=None,
+        mdd_column="MDD_type_longitude",
+        hesp_value="(-178 to 177)",
+        mdd_value="(177 to −178)",
+        hesp_row={},
+        mdd_row={
+            "MDD_type_longitude": "(177 to −178)",
+            "MDD_type_latitude": "(-1 to 1)",
+        },
+        hesp_name=stored_name,
+    )
+
+    difference.apply_to_hesp(dry_run=False)
+
+    coordinate_tag = stored_name.add_type_tag.call_args.args[0]
+    assert coordinate_tag == TypeTag.Coordinates("1°S-1°N", "177°E to 178°W")
+    name = Name.virtual(type_tags=(coordinate_tag,), type_locality=None)
+
+    assert get_type_locality_coordinates([name], name) == ("(-1 to 1)", "(177 to -178)")
+    assert _mdd_coordinates_match(
+        "(179.95 to 179.98)", "(179.96 to -179.99)", is_latitude=False
+    )
+    assert not _mdd_coordinates_match(
+        "(177 to -178)", "(-178 to 177)", is_latitude=False
+    )
+    assert not _mdd_coordinates_match(
+        "(179.95 to -179.95)", "(-179.99 to 179.99)", is_latitude=False
+    )
+
+
 def test_partial_type_locality_coordinates_are_unioned_for_mdd() -> None:
     name = _name(
         partial_location_coordinates=(
@@ -415,6 +559,9 @@ def test_name_coordinates_take_precedence_over_partial_type_localities() -> None
 
 def test_mdd_coordinate_ranges_compare_semantically() -> None:
     assert _mdd_coordinates_match(
+        "(10.2 to 10.2167)", "10.2167-10.2", is_latitude=False
+    )
+    assert not _mdd_coordinates_match(
         "(10.2 to 10.2167)", "(10.2167 to 10.2)", is_latitude=False
     )
     assert _mdd_coordinates_match(
