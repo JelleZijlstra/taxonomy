@@ -85,23 +85,16 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
 
 - Python 3.14+, 4-space indent, UTF-8.
 - Formatting: Black; Linting: Ruff (target py314).
-- Prefer type hints.
 - Isolate I/O and network; keep core logic in `taxonomy/`.
 
 ## Testing Guidelines
 
-- Framework: pytest. Name tests `test_*.py`; keep near code.
 - Tests must be deterministic and offline; mock external APIs in `taxonomy/apis/*`.
 - Keep fast unit tests; larger integration tests live beside modules.
 - Use clirm virtual models for testing.
 
-## Commit & Pull Request Guidelines
-
-- Commits: imperative subject ("Add X"), body explains why and scope.
-
 ## Security & Configuration Tips
 
-- Do not commit secrets. Use env vars for credentials (Google Sheets, AWS, Zotero).
 - Avoid committing large datasets; reference them in `docs/`.
 - Keep local paths/tokens out of VCS.
 - Agents must run commands that may open the taxonomy database with `CLIRM_READONLY=1`
@@ -118,7 +111,6 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
   for durable infrastructure and intentionally maintained importers.
 - Accuracy is key. Make sure the output of your script matches the classification in the
   source exactly. Make sure page numbers are correct.
-- Use the newer `CEDict` abstraction, as in `data_import/corbet_hill_1980.py`.
 - Use assertions and helper functions to validate invariants, like making sure every
   species name matches the genus it's in.
 - If the source book has text with multiple columns per page, use the split_lines()
@@ -133,3 +125,6 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
   downloaded source files in `~/Desktop/PDFs/rec-staging/` by default, following the
   [add-article intake guidance](skills/add-article/SKILL.md#2-establish-source-identity).
   If you are unable to download a copy, include a link to the article in your response.
+- `*Detail` tags must be only direct quotations from sources.
+- In database comments, refer to sources using the `{<article name>}` syntax, like
+  `{Agathaeromys nov.pdf} says X`.

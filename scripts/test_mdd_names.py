@@ -408,6 +408,28 @@ def _person(
     )
 
 
+def test_mdd_author_disambiguates_cyrillic_surnames() -> None:
+    vladimir = _person(
+        "Мартино",
+        given_names="Владимир Эммануилович",
+        naming_convention=NamingConvention.russian,
+    )
+    yevgeniya = _person(
+        "Мартино",
+        given_names="Евгения Вениаминовна",
+        naming_convention=NamingConvention.russian,
+    )
+    name = Name.virtual(
+        author_tags=(AuthorTag.Author(vladimir), AuthorTag.Author(yevgeniya))
+    )
+
+    need_initials = mdd_diff.get_need_initials_authors([name])
+
+    assert mdd_diff.get_mdd_style_authority(name, need_initials) == (
+        "V. E. Martino & Ye. V. Martino"
+    )
+
+
 def test_mdd_author_uses_native_order_for_vietnamese_names() -> None:
     vuong = _person(
         "Vuong",

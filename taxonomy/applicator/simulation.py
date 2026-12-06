@@ -42,23 +42,47 @@ def snapshot_database(source: Path, destination: Path) -> None:
 
 
 def run_simulation(manifest: Path) -> None:
+    from taxonomy.applicator import article_placement, generic, library_folder
     from taxonomy.config import get_options
 
     options = get_options()
     if not options.use_sqlite or not options.db_filename.is_file():
         raise ValueError("--simulate-apply requires an existing SQLite database")
     # Replacement/discard actions are separate from catalog intake.
+    folder_rows = []
+    guarded_relocations = []
     for number, line in enumerate(manifest.read_text().splitlines(), 1):
         if not line.strip():
             continue
-        action = json.loads(line).get("action")
+        data = json.loads(line)
+        action = data.get("action")
         if action in {"replace_article_file", "move_to_not_cataloged"}:
             raise ValueError(
                 f"line {number}: --simulate-apply does not support file intake "
                 f"action {action!r}; use virtual lint for this manifest"
             )
+        if action == library_folder.CREATE_LIBRARY_FOLDER:
+            folder_rows.append(library_folder.parse_recommendation(data, number))
+        if action == article_placement.ACTION and "launcher" in (
+            data.get("match") or {}
+        ):
+            row = generic.parse_recommendation(data, number)
+            assert (
+                row.object.object_id is not None
+                and row.match is not None
+                and row.values is not None
+            )
+            guarded_relocations.append((row.object.object_id, row.match, row.values))
     with tempfile.TemporaryDirectory(prefix="taxonomy-simulation-") as directory:
         root = Path(directory).resolve()
+        if folder_rows:
+            library_folder.stage_simulation(
+                folder_rows, options.launcher_path, root / "launchers"
+            )
+        if guarded_relocations:
+            article_placement.stage_simulation_launchers(
+                guarded_relocations, options.launcher_path, root / "launchers"
+            )
         database = root / "taxonomy.db"
         snapshot_database(options.db_filename, database)
         staged_manifest = root / "recommendations.jsonl"

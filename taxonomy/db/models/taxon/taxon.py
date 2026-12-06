@@ -1039,8 +1039,10 @@ class Taxon(BaseModel):
         rank: Rank | None = None,
         name: str | None = None,
         paper: Article | None = None,
+        *,
         page_described: int | str | None = None,
         status: Status = Status.valid,
+        before_edit: Callable[[], None] | None = None,
         **override_kwargs: Any,
     ) -> Taxon | None:
         if rank is None:
@@ -1078,6 +1080,8 @@ class Taxon(BaseModel):
             age=age,
         )
         result.base_name.s(**override_kwargs)
+        if before_edit is not None:
+            before_edit()
         if not result.base_name.fill_required_fields():
             result.base_name.edit()
         return result

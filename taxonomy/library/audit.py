@@ -28,6 +28,8 @@ def audit(
     deep_local: bool = False,
     progress: Callable[[str], None] | None = None,
 ) -> Iterable[Finding]:
+    from taxonomy.db.constants import ArticleKind
+
     if progress is not None:
         progress("Loading library catalog...")
     files = catalog.files()
@@ -63,6 +65,10 @@ def audit(
                 )
     seen: dict[int, Path] = {}
     settings = catalog.settings
+    columns = {
+        row[1] for row in catalog.connection.execute("PRAGMA table_info(article)")
+    }
+    kind_column = "kind" if "kind" in columns else "NULL"
     paths = sorted(
         progress_iter(launchers.rglob("*"), "Finding launcher paths", progress)
     )
@@ -79,14 +85,22 @@ def audit(
         except (ValueError, OSError, TypeError) as exc:
             yield Finding("invalid_launcher", str(path), str(exc))
             continue
+        row = catalog.connection.execute(
+            f"SELECT name,path,{kind_column} FROM article WHERE id=?",
+            (launcher.article_id,),
+        ).fetchone()
+        if row is not None and row[2] == ArticleKind.redirect:
+            yield Finding(
+                "redirect_launcher",
+                str(path),
+                f"Article {launcher.article_id} is a catalog redirect",
+            )
+            continue
         if launcher.article_id in seen:
             yield Finding(
                 "duplicate_launcher", str(path), str(seen[launcher.article_id])
             )
         seen[launcher.article_id] = path
-        row = catalog.connection.execute(
-            "SELECT name,path FROM article WHERE id=?", (launcher.article_id,)
-        ).fetchone()
         if row is None:
             yield Finding("unknown_article", str(path), str(launcher.article_id))
         elif path.relative_to(launchers) != Path(row[1] or "") / (row[0] + ".taxonomy"):
@@ -95,13 +109,8 @@ def audit(
                 str(path),
                 "Stable Article ID remains usable; review organizational path",
             )
-    columns = {
-        row[1] for row in catalog.connection.execute("PRAGMA table_info(article)")
-    }
     active = ""
     if "kind" in columns:
-        from taxonomy.db.constants import ArticleKind
-
         active = f" AND kind NOT IN ({ArticleKind.removed.value},{ArticleKind.redirect.value})"
     rows = catalog.connection.execute(
         "SELECT id,name,path FROM article WHERE (primary_file_id IS NOT NULL OR id IN (SELECT article_id FROM library_backing))"

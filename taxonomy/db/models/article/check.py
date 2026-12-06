@@ -5,7 +5,8 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -119,9 +120,14 @@ def _check_new_files(
 
 @CS.register
 def check(*, dry_run: bool = False) -> None:
-    """Audit receipts and launchers, reconcile folder moves, and report folder sizes."""
+    """Audit the library, reconcile moves, prune empty folders, and report folder sizes."""
     from taxonomy.library.audit import audit
-    from taxonomy.library.launchers import folder_moves, repair_launchers
+    from taxonomy.library.launchers import (
+        folder_moves,
+        remove_empty_folders,
+        repair_launchers,
+        retire_redirect_launchers,
+    )
     from taxonomy.library.service import configured_library
 
     def progress(message: str) -> None:
@@ -129,11 +135,21 @@ def check(*, dry_run: bool = False) -> None:
 
     options = config.get_options()
     started = time.monotonic()
+    projected_paths: dict[int, str | None] = {}
     with configured_library() as library:
         findings = []
         for finding in audit(library.catalog, options.launcher_path, progress=progress):
             findings.append(finding)
             progress(f"{finding.kind}: {finding.subject}: {finding.detail}")
+        retired_redirects = list(
+            retire_redirect_launchers(
+                library.catalog,
+                options.launcher_path,
+                findings,
+                dry_run=dry_run,
+                progress=progress,
+            )
+        )
         if not dry_run:
             progress("Reviewing launcher duplicates and names...")
             findings = repair_launchers(
@@ -143,21 +159,49 @@ def check(*, dry_run: bool = False) -> None:
                 confirm=lambda message: getinput.yes_no(message, default=False),
             )
             progress("Reconciling launcher folder moves...")
-            for identity, name, old_path, new_path in folder_moves(
-                library.catalog, options.launcher_path, findings
-            ):
-                article = Article.get(id=identity)
-                article.load()
-                if (article.name, article.path) != (name, old_path):
-                    print(
-                        f"Article {identity} changed during check; leaving folder unchanged"
-                    )
-                    continue
+        for identity, name, old_path, new_path in folder_moves(
+            library.catalog, options.launcher_path, findings
+        ):
+            article = Article.get(id=identity)
+            article.load()
+            if (article.name, article.path) != (name, old_path):
+                print(
+                    f"Article {identity} changed during check; leaving folder unchanged"
+                )
+                continue
+            if dry_run:
+                projected_paths[identity] = new_path
+            else:
                 article.path = new_path
                 print(
                     f"Updated Article {identity} folder: {old_path!r} -> {new_path!r}"
                 )
-    Article.rebuild_folder_cache()
+    tree = Article.rebuild_folder_cache()
+    folder_validator.clear_caches()
+    if projected_paths:
+        protected = (
+            tuple(path.split("/"))
+            for article in Article.select_valid()
+            if (path := projected_paths.get(article.id, article.path))
+            and path.partition("/")[0] != "NOFILE"
+        )
+    else:
+        protected = (
+            path for paths in tree.folder_name_occurrences.values() for path in paths
+        )
+    progress(
+        "Checking for empty launcher directories..."
+        if dry_run
+        else "Removing empty launcher directories..."
+    )
+    action = "Would remove" if dry_run else "Removed"
+    for directory in remove_empty_folders(
+        options.launcher_path,
+        protected=protected,
+        dry_run=dry_run,
+        preview_launcher_removals=retired_redirects,
+    ):
+        progress(f"{action} empty launcher directory: {directory}")
     oversized_folders(progress=progress)
     progress(f"Library check complete ({time.monotonic() - started:.0f}s)")
 
@@ -521,14 +565,36 @@ def oversized_folders(
     should_open: bool = False,
     progress: Callable[[str], None] | None = None,
 ) -> None:
-    """Count current launchers, including root entries and un-reconciled moves."""
-    root = _options.launcher_path
-    tree = CountTreeNode.from_launchers(root, progress=progress)
+    """Report sizes from catalog placements, including backed root Articles."""
+    if progress is not None:
+        progress("Checking catalog folder sizes...")
+    tree = Article.get_foldertree().count_tree
     oversized = tree.print_if_too_big(limit=limit)
     if should_open:
         for path in oversized:
-            full_path = root / "/".join(path)
+            full_path = _options.launcher_path.joinpath(*path)
             subprocess.check_call(["open", full_path])
+
+
+@CS.register
+def check_folder_structure() -> None:
+    """Report misplaced folders and list the files for each suggested new subfolder."""
+    for finding in folder_structure_findings():
+        print(finding)
+        if isinstance(finding, folder_validator.MissingChildFolder):
+            for article in finding.articles:
+                print(f"  {article.name}")
+
+
+def folder_structure_findings() -> Iterator[folder_validator.Finding]:
+    files: dict[folder_validator.Folder, list[Article]] = defaultdict(list)
+    for article in Article.iter_library_articles():
+        path = tuple(article.path_list()) if article.path else ()
+        files[path].append(article)
+    validator = folder_validator.FolderValidator.from_database(
+        files, geography_outside_inter_group=True
+    )
+    yield from validator.audit_structure(files)
 
 
 @CS.register

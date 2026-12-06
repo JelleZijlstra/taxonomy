@@ -11,6 +11,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from taxonomy.db.constants import ArticleKind
+
 from .references import (
     ConflictError,
     FileRef,
@@ -467,11 +469,13 @@ class Catalog:
         name: str,
         folder: str,
         reason: str,
+        expected_kind: ArticleKind,
     ) -> None:
-        """Install the first PDF and convert its reference Article in one transaction."""
-        from taxonomy.db.constants import ArticleKind
+        """Install the first PDF and convert its unfiled Article in one transaction."""
         from taxonomy.db.models.article import ArticleTag
 
+        if expected_kind not in (ArticleKind.reference, ArticleKind.no_copy):
+            raise ValueError("Expected an unfiled Article kind")
         with self.transaction():
             state = self.owner_state("article", article_id)
             current = self.primary("article", article_id)
@@ -487,10 +491,7 @@ class Catalog:
                 and current.identity() == reference.identity()
             ):
                 return
-            if (
-                state != {"name": name, "path": None, "kind": ArticleKind.reference}
-                or current
-            ):
+            if state != {"name": name, "path": None, "kind": expected_kind} or current:
                 raise ConflictError("Reference Article or primary file changed")
             (tags,) = self.connection.execute(
                 "SELECT tags FROM article WHERE id=?", (article_id,)

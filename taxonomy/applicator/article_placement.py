@@ -6,16 +6,20 @@ import datetime
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pymupdf
 
+from taxonomy import config
 from taxonomy.applicator import generic
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.constants import ArticleKind, ArticleType
 from taxonomy.db.models import Article, BaseModel
 from taxonomy.db.models.article.name_parser import get_name_parser
 from taxonomy.library.integration import review_local_path
+from taxonomy.library.launchers import Launcher, safe_path, write_article
 from taxonomy.library.references import LibraryError
+from taxonomy.library.service import configured_library
 
 ACTION = "relocate_article"
 
@@ -45,10 +49,32 @@ def _path(value: Any) -> None:
 
 def parse(data: Mapping[str, Any], label: str) -> tuple[dict[str, Any], dict[str, Any]]:
     match, values = data.get("match"), data.get("values")
-    if not isinstance(match, dict) or set(match) != {"name", "path", "kind"}:
+    required = {"name", "path", "kind"}
+    if not isinstance(match, dict) or not required <= match.keys() <= (
+        required | {"launcher"}
+    ):
         raise generic.RecommendationError(
-            "relocate_article match requires exactly name, path, kind"
+            "relocate_article match requires name, path, kind and optionally launcher"
         )
+    if "launcher" in match:
+        launcher = match["launcher"]
+        if not isinstance(launcher, dict) or set(launcher) != {
+            "folder",
+            "catalog_uuid",
+        }:
+            raise generic.RecommendationError(
+                "launcher guard requires folder and catalog_uuid"
+            )
+        _path(launcher["folder"])
+        catalog_uuid = launcher["catalog_uuid"]
+        try:
+            if (
+                not isinstance(catalog_uuid, str)
+                or str(UUID(catalog_uuid)) != catalog_uuid
+            ):
+                raise ValueError
+        except ValueError as exc:
+            raise generic.RecommendationError("invalid launcher catalog UUID") from exc
     if not isinstance(values, dict) or set(values) != {"name", "path"}:
         raise generic.RecommendationError(
             "relocate_article values requires exactly name, path"
@@ -161,6 +187,63 @@ def _find(name: str) -> list[BaseModel]:
     return list(Article.select().filter(Article.name == name))
 
 
+def _launcher_paths(
+    match: Mapping[str, Any], values: Mapping[str, Any]
+) -> tuple[Path, Path]:
+    source = match["launcher"]["folder"] if "launcher" in match else match["path"]
+    return (
+        Path(source or "") / (match["name"] + ".taxonomy"),
+        Path(values["path"] or "") / (values["name"] + ".taxonomy"),
+    )
+
+
+def _inspect_launchers(
+    match: Mapping[str, Any],
+    values: Mapping[str, Any],
+    article_id: int,
+    root: Path,
+    catalog_uuid: str,
+) -> set[Path]:
+    if match["launcher"]["catalog_uuid"] != catalog_uuid or root == Path():
+        raise generic.RecommendationError(
+            "launcher guard belongs to a different or unconfigured library"
+        )
+    launcher = Launcher(catalog_uuid, article_id)
+    found = set()
+    for relative in _launcher_paths(match, values):
+        try:
+            path = safe_path(root, relative)
+            if path.exists():
+                if not path.is_file() or Launcher.read(path, catalog_uuid) != launcher:
+                    raise ValueError(
+                        "launcher belongs to another Article or is not a file"
+                    )
+                found.add(relative)
+        except (OSError, ValueError, LibraryError) as exc:
+            raise generic.RecommendationError(f"{relative}: {exc}") from exc
+    if not found:
+        raise generic.RecommendationError(
+            f"Article {article_id} has no launcher at its guarded source or destination"
+        )
+    return found
+
+
+def stage_simulation_launchers(
+    rows: Iterable[tuple[int, Mapping[str, Any], Mapping[str, Any]]],
+    source_root: Path,
+    sandbox_root: Path,
+) -> None:
+    """Reproduce guarded launcher locations inside the simulation tree."""
+    with configured_library() as library:
+        catalog_uuid = library.catalog.settings["catalog_uuid"]
+    for article_id, match, values in rows:
+        found = _inspect_launchers(match, values, article_id, source_root, catalog_uuid)
+        for relative in found:
+            target = sandbox_root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(Launcher(catalog_uuid, article_id).encode())
+
+
 def _check(
     row: generic.Recommendation,
     article: Article,
@@ -199,6 +282,19 @@ def _check(
                 raise generic.RecommendationError(
                     f"Old Article name belongs to another object: {before[0]!r}"
                 )
+    if "launcher" in row.match:
+        with configured_library() as library:
+            catalog_uuid = library.catalog.settings["catalog_uuid"]
+        found = _inspect_launchers(
+            row.match,
+            row.values,
+            article.id,
+            config.get_options().launcher_path,
+            catalog_uuid,
+        )
+        _, target = _launcher_paths(row.match, row.values)
+        if found != {target}:
+            return False  # A retry still needs to reconcile the physical launcher.
     return current == after
 
 
@@ -258,14 +354,19 @@ def execute(
     if not article.is_virtual:
         article.load()
     _check(row, article, find)  # Recheck after review, immediately before any writes.
-    previous = Path(row.match["path"] or "") / (row.match["name"] + ".taxonomy")
+    previous, _ = _launcher_paths(row.match, row.values)
     original = article.name, article.path
     try:
         article.name = row.values["name"]
         article.path = row.values["path"]
         # This verifies launcher ownership and creates the destination folder.
         # Run on retries too: a crash can leave final metadata but an old launcher.
-        article.write_launcher(previous=previous)
+        if "launcher" in row.match:
+            # An existing guarded launcher can be moved even when its backing
+            # is currently unavailable.
+            write_article(article, previous=previous)
+        else:
+            article.write_launcher(previous=previous)
     except Exception:
         article.name, article.path = original
         raise

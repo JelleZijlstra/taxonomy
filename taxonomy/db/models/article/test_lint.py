@@ -27,6 +27,49 @@ from taxonomy.db.models.lint_types import LintIssue
 from taxonomy.db.models.person import AuthorTag, Person, VirtualPerson
 
 
+def test_part_backing_checks_kind_and_range() -> None:
+    parent = Article.virtual(kind=ArticleKind.electronic)
+    other = Article.virtual(kind=ArticleKind.electronic)
+    location = ArticleTag.PartLocation(other, 0, 4)
+    article = Article.virtual(
+        kind=ArticleKind.reference, parent=parent, tags=(location,)
+    )
+    assert [str(issue) for issue in lint.check_part_backing(article, LintConfig())] == [
+        "PartLocation is only used for part Articles [part_backing]"
+    ]
+    article.kind = ArticleKind.part
+    assert [str(issue) for issue in lint.check_part_backing(article, LintConfig())] == [
+        "PartLocation names a different Article than the bibliographic parent [part_backing]",
+        "PartLocation requires a positive, ordered PDF page range [part_backing]",
+    ]
+    article.tags = (ArticleTag.PartLocation(parent, 3, 4),)
+    assert list(lint.check_part_backing(article, LintConfig())) == []
+
+
+def test_part_backing_reports_legacy_chapter_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent = Article.virtual(kind=ArticleKind.electronic)
+    child = Article.virtual(
+        kind=ArticleKind.physical, type=ArticleType.CHAPTER, parent=parent
+    )
+    monkeypatch.setattr(Article, "has_pdf", lambda article: article == parent)
+    assert "whole parent PDF" in str(
+        next(iter(lint.check_part_backing(child, LintConfig())))
+    )
+    child.url = "https://example.com/independent-source"
+    assert list(lint.check_part_backing(child, LintConfig())) == []
+
+
+def test_redirect_without_active_placement() -> None:
+    article = Article.virtual(kind=ArticleKind.redirect, path="Legacy/Folder")
+    assert list(article.lint_invalid(LintConfig())) == [
+        "redirect Article has an unused library folder"
+    ]
+    article.path = "NOFILE"
+    assert list(article.lint_invalid(LintConfig())) == []
+
+
 def test_publication_date_calendar_serialization() -> None:
     legacy = ArticleTag.unserialize(
         [14, DateSource.internal.value, "1910-09", "source"]

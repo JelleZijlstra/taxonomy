@@ -7,7 +7,7 @@ import subprocess
 import time
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import (
     Any,
@@ -1637,6 +1637,10 @@ class Article(BaseModel):
     def lint(self, cfg: LintConfig) -> Iterable[LintResult]:
         yield from models.article.lint.LINT.run(self, cfg)
 
+    def lint_invalid(self, cfg: LintConfig) -> Iterable[LintResult]:
+        if self.kind is ArticleKind.redirect and self.path not in (None, "", "NOFILE"):
+            yield "redirect Article has an unused library folder"
+
     @classmethod
     def clear_lint_caches(cls) -> None:
         models.article.lint.LINT.clear_caches()
@@ -2114,8 +2118,18 @@ class Article(BaseModel):
         )
 
     @classmethod
+    def iter_library_articles(cls) -> Iterator[Article]:
+        """Read catalog placements, including backed Articles filed at the root."""
+        for article in cls.select_valid():
+            if article.path:
+                if article.path.partition("/")[0] != "NOFILE":
+                    yield article
+            elif article.kind.is_electronic() or article.has_pdf():
+                yield article
+
+    @classmethod
     def rebuild_folder_cache(cls) -> FolderTree:
-        cls.folder_tree = FolderTree(file for file in cls.select_valid() if file.path)
+        cls.folder_tree = FolderTree(cls.iter_library_articles())
         return cls.folder_tree
 
     @classmethod

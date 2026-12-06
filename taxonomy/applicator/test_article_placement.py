@@ -316,6 +316,66 @@ def test_retry_repairs_missing_redirect_and_rechecks_state(
     assert len(writes) == 2
 
 
+def test_guarded_move_uses_observed_launcher_and_creates_folder(
+    article: Article, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    article._clirm_virtual_values["id"] = 42
+    catalog_uuid = "11111111-1111-1111-1111-111111111111"
+    launcher = Launcher(catalog_uuid, article.id)
+    library = SimpleNamespace(
+        catalog=SimpleNamespace(settings={"catalog_uuid": catalog_uuid})
+    )
+    monkeypatch.setattr(
+        config, "get_options", lambda: SimpleNamespace(launcher_path=tmp_path)
+    )
+    monkeypatch.setattr(
+        article_placement, "configured_library", lambda: nullcontext(library)
+    )
+    monkeypatch.setattr(
+        "taxonomy.library.launchers.configured_library", lambda: nullcontext(library)
+    )
+    monkeypatch.setattr(
+        article_placement,
+        "write_article",
+        lambda art, *, previous: write_article(
+            SimpleNamespace(
+                id=art.id,
+                name=art.name,
+                kind=art.kind,
+                is_virtual=False,
+                relative_path=art.relative_path,
+            ),
+            previous=previous,
+        ),
+    )
+    data = row_data(article)
+    data["values"]["name"] = article.name
+    data["match"]["launcher"] = {"folder": "Observed", "catalog_uuid": catalog_uuid}
+    source = write(tmp_path, Path("Observed") / f"{article.name}.taxonomy", launcher)
+    target = tmp_path / data["values"]["path"] / source.name
+    row = generic.parse_recommendation(data, 1)
+    plan = build(data, article).actions[0]
+    article_placement.stage_simulation_launchers(
+        [(article.id, data["match"], data["values"])], tmp_path, tmp_path / "simulation"
+    )
+    assert (
+        Launcher.read(
+            tmp_path / "simulation" / source.relative_to(tmp_path), catalog_uuid
+        )
+        == launcher
+    )
+    assert not target.parent.exists()
+
+    article_placement.execute(plan, apply=True, find=lambda _: [article])
+    assert article.path == data["values"]["path"]
+    assert not source.exists() and Launcher.read(target, catalog_uuid) == launcher
+    assert article_placement.plan(row, article, lambda _: [article]).already_applied
+
+    write(tmp_path, source.relative_to(tmp_path), Launcher(catalog_uuid, 43))
+    with pytest.raises(generic.RecommendationError, match="another Article"):
+        article_placement.plan(row, article, lambda _: [article])
+
+
 def test_add_missing_pdf_extension_checks_content_and_rechecks_before_writes(
     article: Article, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

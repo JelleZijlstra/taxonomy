@@ -70,6 +70,7 @@ class ArticleFileSpec:
     path: str | None
     old_file: FileSpec | None = None
     destination_folder: str | None = None
+    attachment_kind: ArticleKind = ArticleKind.reference
 
     @property
     def pdf_name(self) -> str:
@@ -247,15 +248,27 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         article_id = _required_int(article_data, "id", line_number)
         path = article_data.get("path")
         name = _required_str(article_data, "name", line_number)
+        article_fields = set(article_data)
+        attachment_kind = ArticleKind.reference
+        if action == ATTACH_ARTICLE_FILE and "kind" in article_fields:
+            article_fields.remove("kind")
+            kind = _required_str(article_data, "kind", line_number)
+            if kind not in ("reference", "no_copy"):
+                raise RecommendationError(
+                    f"line {line_number}: article.kind must be 'reference' or 'no_copy'"
+                )
+            attachment_kind = ArticleKind[kind]
         if (
-            set(article_data) != {"id", "name", "path"}
+            article_fields != {"id", "name", "path"}
             or article_id <= 0
             or (path is not None and not isinstance(path, str))
         ):
             raise RecommendationError(
                 f"line {line_number}: invalid Article id, name or path guard"
             )
-        article_spec = ArticleFileSpec(article_id, name, path)
+        article_spec = ArticleFileSpec(
+            article_id, name, path, attachment_kind=attachment_kind
+        )
     if action == REPLACE_ARTICLE_FILE:
         assert article_spec is not None
         old_data = _object(
@@ -295,7 +308,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             or "\x00" in folder
         ):
             raise RecommendationError(
-                f"line {line_number}: expected an unfiled reference and a valid catalog folder"
+                f"line {line_number}: expected an unfiled Article and a valid catalog folder"
             )
         article_spec = replace(article_spec, destination_folder=folder)
     return Recommendation(
@@ -467,7 +480,7 @@ def _plan_attachment(
     valid = (
         _installed_pdf(file, row.file)
         if installed
-        else state == (spec.name, spec.path, ArticleKind.reference)
+        else state == (spec.name, spec.path, spec.attachment_kind)
         and file is None
         and not article.has_pdf()
         and not article.has_tag(ArticleTag.ItemFile)
@@ -582,6 +595,7 @@ def _execute_attachment(
                 name=spec.name,
                 folder=spec.destination_folder,
                 reason=row.reason,
+                expected_kind=spec.attachment_kind,
             )
             if library.cache.staging_path(file).exists():
                 library.record_staging_owner(file, "article", article.id)

@@ -69,6 +69,7 @@ from taxonomy.db.models.person.name_matching import (
     external_identity_matches_person,
     format_external_identity,
 )
+from taxonomy.library.integration import backing as library_backing
 from taxonomy.library.integration import source as library_source
 from taxonomy.library.references import NotAvailableOffline, PDFReference
 
@@ -249,6 +250,46 @@ def check_type_and_kind(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
                     "kind",
                     ArticleKind.reference,
                 )
+
+
+@LINT.add("part_backing")
+def check_part_backing(art: Article, cfg: LintConfig) -> Iterable[str]:
+    locations = tuple(art.get_tags(art.tags, ArticleTag.PartLocation))
+    if art.kind is ArticleKind.part:
+        if art.parent is None:
+            yield "part Article has no parent"
+        if len(locations) > 1:
+            yield "part Article has multiple PartLocation ranges"
+        for location in locations:
+            if location.parent != art.parent:
+                yield "PartLocation names a different Article than the bibliographic parent"
+            if not 1 <= location.start_page <= location.end_page:
+                yield "PartLocation requires a positive, ordered PDF page range"
+        if locations and art.has_tag(ArticleTag.ItemFile):
+            yield "ItemFile and PartLocation both select backing pages for this Article"
+        if art.primary_file is not None:
+            yield "part Article has its own primary file; use electronic kind for a separately filed part"
+        elif locations and library_backing(art) is not None:
+            yield "PartLocation is ignored because this Article has bound PDF pages"
+    elif locations:
+        yield "PartLocation is only used for part Articles"
+    elif (
+        art.kind in (ArticleKind.physical, ArticleKind.reference)
+        and art.type is ArticleType.CHAPTER
+        and art.parent is not None
+        and art.url is None
+        and not art.has_pdf()
+        and art.parent.has_pdf()
+    ):
+        yield "chapter can only open the whole parent PDF by fallback; review filing it as a backed part"
+
+
+@LINT.add("alternative_version_backing")
+def check_alternative_version_backing(art: Article, cfg: LintConfig) -> Iterable[str]:
+    if art.kind is ArticleKind.alternative_version and art.parent is not None:
+        file = art.primary_file
+        if file is not None and file == art.parent.primary_file:
+            yield "alternative version shares the parent's primary file; review whether separate metadata is needed"
 
 
 @LINT.add("article_number")

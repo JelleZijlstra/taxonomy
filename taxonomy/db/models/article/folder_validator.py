@@ -1,4 +1,4 @@
-"""Compare Article filenames and original descriptions with library folders.
+"""Compare Article filenames, original descriptions, and library folders.
 
 This module only reports findings. A discrepancy can require renaming an Article,
 moving its launcher, or correcting a taxonomic identification; none is automatic.
@@ -9,13 +9,13 @@ from __future__ import annotations
 import functools
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 
 import unidecode
 
 from taxonomy.db import helpers, models
-from taxonomy.db.constants import Group, Rank, TypeSpeciesDesignation
+from taxonomy.db.constants import Group, Rank, RegionKind, TypeSpeciesDesignation
 
 from .article import Article
 from .name_parser import get_name_parser
@@ -150,6 +150,7 @@ _REQUIRED_FOLDER_RANKS = {
     Rank.genus,
     Rank.species,
 }
+MIN_FILES_FOR_FOLDER = 3
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,13 @@ class Finding:
                 repr("/".join(path)) for path in self.suggestions
             )
         return message
+
+
+@dataclass(frozen=True, kw_only=True)
+class MissingChildFolder(Finding):
+    target: Folder
+    subject: models.Taxon | models.Region
+    articles: tuple[Article, ...]
 
 
 def suggested_folders(findings: Iterable[Finding]) -> list[Folder]:
@@ -308,12 +316,15 @@ class FolderValidator:
         regions: Iterable[models.Region],
         names: Iterable[models.Name],
         folders: Iterable[Folder],
+        *,
+        geography_outside_inter_group: bool = False,
     ) -> None:
         self.taxa: dict[str, list[models.Taxon]] = defaultdict(list)
         self.regions: dict[str, list[models.Region]] = defaultdict(list)
         self.ascii_regions: dict[str, list[models.Region]] = defaultdict(list)
         self.names: dict[str, list[models.Name]] = defaultdict(list)
         self.original_names: dict[int, list[models.Name]] = defaultdict(list)
+        self.geography_outside_inter_group = geography_outside_inter_group
         for taxon in taxa:
             self.taxa[taxon.valid_name].append(taxon)
         for region in regions:
@@ -346,6 +357,18 @@ class FolderValidator:
                 self.taxon_folders[scope.taxon].append(path)
             if scope.region is not None and regional_component:
                 self.region_folders[scope.region].append(path)
+
+    @classmethod
+    def from_database(
+        cls, folders: Iterable[Folder], *, geography_outside_inter_group: bool = False
+    ) -> FolderValidator:
+        return cls(
+            models.Taxon.select_valid(),
+            models.Region.select_valid(),
+            models.Name.select_valid(),
+            folders,
+            geography_outside_inter_group=geography_outside_inter_group,
+        )
 
     def folder_taxon(
         self, text: str, parent: models.Taxon | None = None
@@ -420,7 +443,7 @@ class FolderValidator:
         for index, component in enumerate(path):
             if component == "Inter-group":
                 regional = True
-            if regional and (
+            if (regional or self.geography_outside_inter_group) and (
                 component == "Voyages"
                 or path[max(0, index - 1) : index + 1] == ("Nomenclature", "Dating")
             ):
@@ -431,7 +454,15 @@ class FolderValidator:
                 continue
             # A recognized region inside Inter-group takes precedence over a
             # homonymous taxon (e.g. Arizona, the state and snake genus).
-            if regional and self.region_candidates(component):
+            # A structure audit also checks geographic groupings elsewhere,
+            # preserving plausible taxon names outside an established grouping.
+            if (
+                regional
+                or (
+                    self.geography_outside_inter_group
+                    and (region is not None or not self.taxa.get(component))
+                )
+            ) and self.region_candidates(component):
                 if (match_region := self.region(component, region)) is not None:
                     region = match_region
                     region_constraints.append(match_region)
@@ -483,6 +514,233 @@ class FolderValidator:
         )
         self.folder_scopes[path] = scope
         return scope
+
+    def audit_structure(
+        self, files: Mapping[Folder, Collection[Article]]
+    ) -> Iterator[Finding]:
+        child_ranks: dict[Folder, set[Rank]] = defaultdict(set)
+        child_kinds: dict[Folder, set[RegionKind]] = defaultdict(set)
+        for taxon, paths in self.taxon_folders.items():
+            for path in paths:
+                parent_taxon = self.folder_scope(path[:-1]).taxon_for(taxon)
+                location = "/".join(path)
+                if parent_taxon is not None and not taxon.is_child_of(parent_taxon):
+                    parents = self._taxonomic_parent_folders(taxon, path)
+                    message = f"{location!r} conflicts with the enclosing taxon {parent_taxon.valid_name!r}"
+                    if not parents:
+                        message += ", with no compatible ancestor directory found"
+                    yield Finding("taxon_nesting", message, parents)
+                else:
+                    if taxon != parent_taxon and not taxon.rank.is_uncomparable:
+                        child_ranks[path[:-1]].add(taxon.rank)
+                    if len(path) > 1 and (
+                        parents := self._taxonomic_parent_folders(
+                            taxon, path, within_current_parent=True
+                        )
+                    ):
+                        yield Finding(
+                            "taxon_nesting",
+                            f"{location!r} has a closer ancestor directory in this branch",
+                            parents,
+                        )
+        for region, paths in self.region_folders.items():
+            for path in paths:
+                parent_scope = self.folder_scope(path[:-1])
+                for outer in reversed(parent_scope.region_constraints):
+                    if not (
+                        self.geography.contains(region, outer)
+                        or self.geography.may_overlap(region, outer)
+                        or self.geography.accepts_folder_convention(region, outer)
+                    ):
+                        yield Finding(
+                            "region_nesting",
+                            f"{'/'.join(path)!r} is outside the coverage of {outer.name!r}",
+                        )
+                        break
+                else:
+                    if region != parent_scope.region:
+                        child_kinds[path[:-1]].add(region.kind)
+
+        for path, articles in files.items():
+            ranks = child_ranks.get(path, set())
+            kinds = child_kinds.get(path, set())
+            if len(articles) < MIN_FILES_FOR_FOLDER or not (ranks or kinds):
+                continue
+            yield from self._missing_children(
+                path, sorted(articles, key=lambda article: article.name), ranks, kinds
+            )
+
+    def _taxonomic_parent_folders(
+        self, taxon: models.Taxon, path: Folder, *, within_current_parent: bool = False
+    ) -> tuple[Folder, ...]:
+        current_parent = path[:-1]
+        current_scope = self.folder_scope(path)
+        current_taxon = self.folder_scope(current_parent).taxon_for(taxon)
+        ancestor = taxon.parent
+        while ancestor is not None:
+            if within_current_parent and ancestor == current_taxon:
+                break
+            paths = []
+            for candidate in self.taxon_folders.get(ancestor, ()):
+                if candidate[: len(path)] == path:
+                    continue  # The folder cannot move into its own subtree.
+                if within_current_parent and (
+                    len(candidate) <= len(current_parent)
+                    or candidate[: len(current_parent)] != current_parent
+                    or ("Inter-group" in candidate) != ("Inter-group" in path)
+                ):
+                    continue
+                candidate_scope = self.folder_scope(candidate)
+                if (
+                    candidate_scope.region_constraints
+                    != current_scope.region_constraints
+                    or candidate_scope.trace_fossils != current_scope.trace_fossils
+                    or candidate_scope.producer_taxon != current_scope.producer_taxon
+                ):
+                    continue
+                if any(
+                    not ancestor.is_child_of(enclosing)
+                    for depth in range(1, len(candidate))
+                    if (
+                        enclosing := self.folder_scope(candidate[:depth]).taxon_for(
+                            ancestor
+                        )
+                    )
+                    is not None
+                ):
+                    continue
+                paths.append(candidate)
+            # Prefer the closest taxonomic ancestor, then the paths sharing
+            # the longest prefix with the current branch.
+            if paths:
+                for depth in range(len(current_parent), -1, -1):
+                    preferred = tuple(
+                        p for p in paths if p[:depth] == current_parent[:depth]
+                    )
+                    if preferred:
+                        return preferred
+            ancestor = ancestor.parent
+        return ()
+
+    def _missing_children(
+        self,
+        path: Folder,
+        articles: Iterable[Article],
+        ranks: set[Rank],
+        kinds: set[RegionKind],
+    ) -> Iterator[Finding]:
+        folder = self.folder_scope(path)
+        taxon_files: dict[models.Taxon, list[Article]] = defaultdict(list)
+        region_files: dict[models.Region, list[Article]] = defaultdict(list)
+        for article in articles:
+            scope, _ = self.scope(article, path=path)
+            if scope is None:
+                continue
+            if ranks and scope.complete_taxa:
+                for taxon in self._child_taxa(scope, folder, ranks):
+                    taxon_files[taxon].append(article)
+            if kinds and scope.complete_regions and self.geography_fits(scope, path):
+                for region in self.geography.ancestors(scope.regions[0]):
+                    if (
+                        region.kind in kinds
+                        and region != folder.region
+                        and (
+                            folder.region is None
+                            or self.geography.contains(region, folder.region)
+                        )
+                        and all(
+                            self.geography.contains(r, region) for r in scope.regions
+                        )
+                    ):
+                        region_files[region].append(article)
+
+        candidates = [
+            (taxon.valid_name, taxon, papers, self.taxon_folders.get(taxon, ()))
+            for taxon, papers in taxon_files.items()
+        ] + [
+            (region.name, region, papers, self.region_folders.get(region, ()))
+            for region, papers in region_files.items()
+        ]
+        subjects = {subject for _, subject, _, _ in candidates}
+        ancestors = {
+            subject: subjects.intersection(self._folder_ancestors(subject))
+            for subject in subjects
+        }
+        support = {subject: set(papers) for _, subject, papers, _ in candidates}
+        existing_subjects = {
+            subject
+            for name, subject, _, existing in candidates
+            if (*path, name) in self.folders
+            or any(p[: len(path)] == path for p in existing)
+        }
+        reserved: dict[models.Taxon | models.Region, set[Article]] = defaultdict(set)
+        findings = []
+        location = "/".join(path) or "."
+        for name, subject, papers, _ in sorted(
+            candidates, key=lambda item: len(ancestors[item[1]]), reverse=True
+        ):
+            target = (*path, name)
+            already_exists = subject in existing_subjects
+            # When both folders are proposed for identical support, choose
+            # the broader one. An existing folder is not a competing proposal.
+            if not already_exists and any(
+                support[subject] == support[ancestor]
+                for ancestor in ancestors[subject] - existing_subjects
+            ):
+                continue
+            remaining = tuple(
+                paper for paper in papers if paper not in reserved[subject]
+            )
+            if not already_exists and len(remaining) < MIN_FILES_FOR_FOLDER:
+                continue
+            # Count papers toward the most specific existing or warranted folder.
+            # A broader folder needs enough papers of its own.
+            for ancestor in ancestors[subject]:
+                reserved[ancestor].update(remaining)
+            if already_exists:
+                continue
+            findings.append(
+                MissingChildFolder(
+                    "missing_child_folder",
+                    f"{len(remaining)} files directly in {location!r} fit {'/'.join(target)!r}",
+                    target=target,
+                    subject=subject,
+                    articles=remaining,
+                )
+            )
+        yield from sorted(
+            findings, key=lambda finding: (finding.target, len(finding.articles))
+        )
+
+    def _folder_ancestors(
+        self, subject: models.Taxon | models.Region
+    ) -> Iterable[models.Taxon | models.Region]:
+        if isinstance(subject, models.Region):
+            yield from self.geography.ancestors(subject) - {subject}
+        else:
+            parent = subject.parent
+            while parent is not None:
+                yield parent
+                parent = parent.parent
+
+    def _child_taxa(
+        self, scope: Scope, folder: FolderScope, ranks: set[Rank]
+    ) -> Iterator[models.Taxon]:
+        first_taxon = scope.subjects[0].taxon
+        if folder.trace_fossils != first_taxon.age.is_ichno() and (
+            folder.trace_fossils or folder.taxon is not None
+        ):
+            return
+        parent = folder.taxon_for(first_taxon)
+        if parent is not None and not first_taxon.is_child_of(parent):
+            return
+        taxon: models.Taxon | None = first_taxon
+        while taxon is not None and taxon != parent:
+            if taxon.rank in ranks and all(
+                subject.taxon.is_child_of(taxon) for subject in scope.subjects
+            ):
+                yield taxon
+            taxon = taxon.parent
 
     def subject(
         self,
@@ -1169,15 +1427,10 @@ class FolderValidator:
 
 @functools.cache
 def get_validator() -> FolderValidator:
-    return FolderValidator(
-        models.Taxon.select_valid(),
-        models.Region.select_valid(),
-        models.Name.select_valid(),
-        (
-            tuple(art.path_list())
-            for art in Article.select_valid()
-            if art.path and art.path != "NOFILE"
-        ),
+    return FolderValidator.from_database(
+        tuple(art.path_list())
+        for art in Article.select_valid()
+        if art.path and art.path != "NOFILE"
     )
 
 

@@ -190,12 +190,13 @@ class FolderTree:
         self.folder_name_occurrences = defaultdict(set)
 
     def add(self, article: Entry) -> None:
-        name_key = _get_name_key(article)
         path_key = _get_path_key(article)
-        if not any(path_key) or path_key[0] == "NOFILE":
-            # probably the path hasn't been set
+        if not any(path_key):
+            self.count_tree.entries.add(article.name)
             return
-        self.full_path_suggestions[name_key][path_key].add(article.name)
+        if path_key[0] == "NOFILE":
+            return
+        self.full_path_suggestions[_get_name_key(article)][path_key].add(article.name)
         tree = self.count_tree
         for i, part in enumerate((*path_key, "")):
             if not part:

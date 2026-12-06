@@ -36,7 +36,7 @@ class ParsedUrl:
     def __str__(self) -> str:
         raise NotImplementedError
 
-    def lint(self) -> Iterable[str]:
+    def lint(self, *, for_page_link: bool = False) -> Iterable[str]:
         yield from []
 
 
@@ -123,7 +123,7 @@ class GoogleBooksPage(GoogleBooksUrl):
 class GallicaUrl(ParsedUrl):
     volume_id: str
 
-    def lint(self) -> Iterable[str]:
+    def lint(self, *, for_page_link: bool = False) -> Iterable[str]:
         if not re.fullmatch(r"bpt6k\d+[a-z]?", self.volume_id):
             yield f"invalid volume ID {self.volume_id!r}"
 
@@ -132,8 +132,8 @@ class GallicaUrl(ParsedUrl):
 class GallicaVolume(GallicaUrl):
     suffixes: Sequence[str] = ()
 
-    def lint(self) -> Iterable[str]:
-        yield from super().lint()
+    def lint(self, *, for_page_link: bool = False) -> Iterable[str]:
+        yield from super().lint(for_page_link=for_page_link)
         if self.suffixes:
             yield f"unexpected suffixes {self.suffixes!r}"
 
@@ -147,8 +147,8 @@ class GallicaPage(GallicaUrl):
     page_number: str
     suffixes: Sequence[str] = ()
 
-    def lint(self) -> Iterable[str]:
-        yield from super().lint()
+    def lint(self, *, for_page_link: bool = False) -> Iterable[str]:
+        yield from super().lint(for_page_link=for_page_link)
         if len(self.suffixes) > 1:
             yield f"too many suffixes {self.suffixes!r}"
         elif self.suffixes:
@@ -233,7 +233,7 @@ class OtherUrl(ParsedUrl):
     def __str__(self) -> str:
         return urllib.parse.urlunsplit(self.split_url)
 
-    def lint(self) -> Iterable[str]:
+    def lint(self, *, for_page_link: bool = False) -> Iterable[str]:
         if self.split_url.scheme == "":
             yield "URL has no scheme"
         elif self.split_url.scheme not in {"http", "https"}:
@@ -244,11 +244,18 @@ class OtherUrl(ParsedUrl):
             yield f"URL has invalid netloc {self.split_url.netloc!r}"
         if self.split_url.netloc in BHL_DOMAINS:
             yield "invalid BHL URL"
-        if self.split_url.netloc in SHOULD_HAVE_DOI_DOMAINS:
+        # A DOI identifies the publication as a whole and loses the PDF page locator.
+        is_pdf_page_link = (
+            for_page_link
+            and self.split_url.path.lower().endswith(".pdf")
+            and re.search(r"(?:^|&)page=0*[1-9][0-9]*(?:&|$)", self.split_url.fragment)
+            is not None
+        )
+        if not is_pdf_page_link and (
+            self.split_url.netloc in SHOULD_HAVE_DOI_DOMAINS
+            or self.split_url.netloc.endswith(tuple(SHOULD_HAVE_DOI_TOPLEVEL))
+        ):
             yield "URL should be replaced with a DOI"
-        for toplevel in SHOULD_HAVE_DOI_TOPLEVEL:
-            if self.split_url.netloc.endswith(toplevel):
-                yield "URL should be replaced with a DOI"
         if self.split_url.netloc in DEPRECATED_DOMAINS:
             yield f"URL uses deprecated domain {self.split_url.netloc}"
         for toplevel in DEPRECATED_TOPLEVEL:

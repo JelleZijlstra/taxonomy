@@ -131,8 +131,9 @@ def _replacement(
     return options, article, old, new, row
 
 
+@pytest.mark.parametrize("kind", [ArticleKind.reference, ArticleKind.no_copy])
 def test_attach_article_file_with_interrupted_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: ArticleKind
 ) -> None:
     options = _options(tmp_path)._replace(
         db_filename=tmp_path / "test.db",
@@ -152,9 +153,7 @@ def test_attach_article_file_with_interrupted_index(
         monkeypatch.setattr(Article.clirm, "_read_only_from_environment", False)
         monkeypatch.setattr(Article.clirm, "_query_only_restore", None)
         name = "Kansas Saw Rock (Hibbard 1953)"
-        article = Article.make(
-            name, kind=ArticleKind.reference, type=ArticleType.JOURNAL
-        )
+        article = Article.make(name, kind=kind, type=ArticleType.JOURNAL)
         Article.make("Neighbour.pdf", kind=ArticleKind.electronic, path="Kansas")
         source = options.downloads_path / "source.pdf"
         with pymupdf.open() as pdf:
@@ -166,6 +165,14 @@ def test_attach_article_file_with_interrupted_index(
             "article": {"id": article.id, "name": article.name, "path": None},
             "destination_folder": "Kansas",
         }
+        if kind is ArticleKind.no_copy:
+            with pytest.raises(
+                recommendations.RecommendationError, match="Article placement"
+            ):
+                recommendations.build_plan(
+                    (recommendations.parse_recommendation(row, 1),), options=options
+                )
+            row["article"]["kind"] = kind.name
         with pytest.raises(
             recommendations.RecommendationError, match="valid catalog folder"
         ):

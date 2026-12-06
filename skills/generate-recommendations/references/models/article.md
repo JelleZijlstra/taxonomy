@@ -32,7 +32,11 @@ avoids intermediate placements. For example:
 
 Both `match` and `values` require the name and path, even when only one changes. Paths
 may be null for unfiled Articles; otherwise they must be relative folder paths. The kind
-guard is an `ArticleKind` member name. The action rejects stale state, unsafe paths,
+guard is an `ArticleKind` member name. For a verified launcher, add `match.launcher`
+with its `catalog_uuid` and its actual `folder` (null for the root). The catalog path
+and launcher folder may differ after a Finder move. The guarded action checks launcher
+identity at the source and destination, then reconciles the catalog path and the
+observed launcher in the same action. The action rejects stale state, unsafe paths,
 invalid new filenames, changes to existing file extensions, conflicting names, and
 interacting placement mutations of the same Article. An electronic Article missing an
 extension may gain `.pdf` (with the same basename) after its local content is verified
@@ -48,9 +52,9 @@ directories as necessary, and preserves the old Article name as a redirect. It d
 move or replace immutable document content. Launcher ownership conflicts fail without
 overwriting another Article's launcher. On launcher failure, the original metadata is
 restored; a retry reconciles any same-ID launcher left by an interruption. Retries also
-repair a missing old-name redirect after metadata has reached its final state. Review
-and dry-run do not read or write library launchers. Snapshot simulation uses private
-database and launcher paths.
+repair a missing old-name redirect after metadata has reached its final state. Static
+review uses the manifest alone. Dry-run verifies guarded launchers read-only. Snapshot
+simulation uses private database and launcher paths.
 
 Use `--review --review-manual --simulate-apply --dry-run` to validate a complete
 manifest before separately choosing to apply it. Prefer this action over generic
@@ -135,6 +139,23 @@ retried. Application installs the backing and updates the launcher and search in
 Record gaps in a separate manual-review row when a scan lacks material that can be
 independently documented.
 
+## Filing an existing chapter against its parent's PDF
+
+Use the schema-version-2 `file_article_part` action for an existing, unfiled `physical`
+or `reference` chapter. Review the exact opening and closing pages in the parent's
+preferred PDF and choose an existing subject folder. The action converts the chapter to
+kind `part`, binds the selected pages to that exact PDF, and writes the chapter's own
+`.taxonomy` launcher. The chapter keeps its Article ID, name, and bibliographic
+metadata. No new PDF is needed.
+
+Set `object` to the existing Article ID and exact current name. The `match` fields are
+`kind`, `parent_id`, `parent_name`, and `parent_sha256`. The `values` fields are `path`,
+`start_page`, and `end_page`. Use a safe relative folder and one-based, inclusive
+physical PDF positions. Put the printed-to-PDF mapping and any excluded blank or divider
+pages in `evidence`. The action guards against existing chapter backing, a changed
+preferred parent PDF, and destination launcher collisions. The single bound range
+supplies PDF access. Adding a separate `PartLocation` would duplicate it.
+
 ## Creation
 
 `create_article` (schema version 1) creates an Article, optionally creates its ordinary
@@ -157,9 +178,11 @@ an inferred folder uses its stored path.
 
 ## Attaching the first PDF to a reference Article
 
-Use schema-version 1 `attach_article_file` for an existing, unfiled reference Article
-with a verified standalone PDF. It checks the Article ID and its exact extensionless
-name, the absence of PDF backing, and the staged file's checksum, size and readability.
+Use schema-version 1 `attach_article_file` for an existing, unfiled reference or no-copy
+Article with a verified standalone PDF. It checks the Article ID and its exact
+extensionless name and kind, the absence of PDF backing, and the staged file's checksum,
+size and readability. For a no-copy Article, set `article.kind` to `"no_copy"`. If
+omitted, the kind guard defaults to `"reference"`.
 
 ```json
 {

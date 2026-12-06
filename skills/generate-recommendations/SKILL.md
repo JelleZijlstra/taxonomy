@@ -31,6 +31,9 @@ General model semantics and conventions remain in `docs/`.
 | [Name](references/models/name.md)             | Enriching Names, retaining source evidence, or changing type localities.                                                                                                                                  |
 | [Taxon](references/models/taxon.md)           | Synonymizing taxa through the model's merge semantics.                                                                                                                                                    |
 
+For empty folders in the launcher library, use
+[library folder recommendations](references/library-folders.md).
+
 Read [manifest format](references/manifest-format.md) when writing generic actions,
 values, refs, or guards. Follow
 [lint review and resolution](references/review-and-validation.md#resolve-lint-findings)

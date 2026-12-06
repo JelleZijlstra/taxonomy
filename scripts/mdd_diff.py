@@ -330,13 +330,14 @@ def get_mdd_style_authority_for_single_person(
             return person.get_full_name()
         case _:
             family_name = person.get_transliterated_family_name()
+            include_initials = family_name in need_initials
             if person.tussenvoegsel is not None:
                 if person.naming_convention is NamingConvention.dutch:
                     tsv = person.tussenvoegsel[0].upper() + person.tussenvoegsel[1:]
                     family_name = f"{tsv} {family_name}"
                 else:
                     family_name = f"{person.tussenvoegsel} {family_name}"
-            if person.family_name not in need_initials:
+            if not include_initials:
                 return family_name
             initials = person.get_transliterated_initials()
             if initials is None:

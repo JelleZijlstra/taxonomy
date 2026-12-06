@@ -7,6 +7,7 @@ from taxonomy.db.constants import (
     ArticleType,
     Group,
     Rank,
+    RegionKind,
     TypeSpeciesDesignation,
 )
 from taxonomy.db.models.article import Article, folder_validator, lint
@@ -108,6 +109,182 @@ def validator() -> folder_validator.FolderValidator:
 
 def article(name: str, path: str | None, *, title: str | None = None) -> Article:
     return Article.virtual(name=name, path=path, title=title)
+
+
+def test_audit_taxon_nesting(validator: folder_validator.FolderValidator) -> None:
+    sciuridae = models.Taxon.virtual(
+        valid_name="Sciuridae",
+        age=AgeClass.extant,
+        rank=Rank.family,
+        parent=validator.taxa["Rodentia"][0],
+    )
+    folders = [
+        ("Mammalia",),
+        ("Rodentia", "Sciuridae"),
+        ("Mammalia", "Sciuridae"),  # Intermediate ranks may be skipped.
+        ("Chiroptera", "Topics", "Sciuridae"),
+    ]
+    audit = folder_validator.FolderValidator(
+        [sciuridae, *(t for taxa in validator.taxa.values() for t in taxa)],
+        [],
+        [],
+        folders,
+    )
+    findings = list(audit.audit_structure({}))
+    assert [finding.code for finding in findings] == ["taxon_nesting"]
+    assert "Chiroptera/Topics/Sciuridae" in findings[0].message
+    assert findings[0].suggestions == (("Rodentia",),)
+
+
+@pytest.mark.parametrize(
+    ("child_path", "expected_parent"),
+    [
+        ("Amniota/Sauropterygia/Thalattosauria", "Amniota"),
+        ("Amniota/Plesiosauria", "Amniota/Sauropterygia"),
+        ("Amniota/Sauropterygia/Plesiosauria", None),
+        ("Plesiosauria", None),
+    ],
+)
+def test_audit_nesting_suggests_existing_ancestor_directory(
+    child_path: str, expected_parent: str | None
+) -> None:
+    taxa: dict[str, models.Taxon] = {}
+    for name, parent in (
+        ("Amniota", None),
+        ("Neodiapsida", "Amniota"),
+        ("Sauropterygia", "Neodiapsida"),
+        ("Plesiosauria", "Sauropterygia"),
+        ("Thalattosauria", "Neodiapsida"),
+    ):
+        taxa[name] = models.Taxon.virtual(
+            valid_name=name,
+            age=AgeClass.fossil,
+            rank=Rank.unranked,
+            parent=taxa[parent] if parent is not None else None,
+        )
+    audit = folder_validator.FolderValidator(
+        taxa.values(),
+        [],
+        [],
+        [
+            ("Amniota", "Sauropterygia"),
+            ("Reptilia", "Sauropterygia"),
+            tuple(child_path.split("/")),
+        ],
+    )
+    findings = list(audit.audit_structure({}))
+    if expected_parent is None:
+        assert findings == []
+    else:
+        assert [finding.code for finding in findings] == ["taxon_nesting"]
+        assert child_path in findings[0].message
+        assert findings[0].suggestions == (tuple(expected_parent.split("/")),)
+
+
+def test_audit_geographic_folders() -> None:
+    europe = models.Region.virtual(
+        name="Europe", kind=RegionKind.continent, parent=None
+    )
+    france = models.Region.virtual(
+        name="France", kind=RegionKind.country, parent=europe
+    )
+    uk = models.Region.virtual(
+        name="United Kingdom", kind=RegionKind.country, parent=europe
+    )
+    germany = models.Region.virtual(
+        name="Germany", kind=RegionKind.country, parent=europe
+    )
+    africa = models.Region.virtual(
+        name="Africa", kind=RegionKind.continent, parent=None
+    )
+    kenya = models.Region.virtual(name="Kenya", kind=RegionKind.country, parent=africa)
+    articles = {
+        name: article(name, None)
+        for name in (
+            "Germany-1.pdf",
+            "Germany-2.pdf",
+            "Germany-3.pdf",
+            "Germany, France-review.pdf",
+            "France-1.pdf",
+            "France-2.pdf",
+            "France-3.pdf",
+        )
+    }
+    folders = {
+        ("Europe",): articles.values(),
+        ("Europe", "UK"): (),
+        ("Europe", "Kenya"): (),
+        ("Europe", "Maps", "France"): (),
+        ("Inter-group", "Voyages", "Africa", "Europe"): (),
+    }
+    audit = folder_validator.FolderValidator(
+        [],
+        [europe, france, uk, germany, africa, kenya],
+        [],
+        folders,
+        geography_outside_inter_group=True,
+    )
+    findings = list(audit.audit_structure(folders))
+    assert [str(finding) for finding in findings] == [
+        "region_nesting: 'Europe/Kenya' is outside the coverage of 'Europe'",
+        "missing_child_folder: 3 files directly in 'Europe' fit 'Europe/Germany'",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("narrow_papers", "broad_papers", "existing_child"),
+    [(3, 0, None), (3, 2, "Sciurus"), (3, 3, None), (2, 1, None), (3, 0, "Sciuridae")],
+)
+def test_missing_folders_use_broader_taxon_for_identical_support(
+    validator: folder_validator.FolderValidator,
+    narrow_papers: int,
+    broad_papers: int,
+    existing_child: str | None,
+) -> None:
+    rodentia = validator.taxa["Rodentia"][0]
+    muridae = models.Taxon.virtual(
+        valid_name="Muridae", age=AgeClass.extant, rank=Rank.family, parent=rodentia
+    )
+    sciuridae = models.Taxon.virtual(
+        valid_name="Sciuridae", age=AgeClass.extant, rank=Rank.family, parent=rodentia
+    )
+    sciurus = models.Taxon.virtual(
+        valid_name="Sciurus", age=AgeClass.extant, rank=Rank.genus, parent=sciuridae
+    )
+    parent = ("Rodentia",)
+    narrow_names = [f"Sciurus-{index}.pdf" for index in range(narrow_papers)]
+    broad_names = [f"Sciuridae-{index}.pdf" for index in range(broad_papers)]
+    articles = {name: article(name, None) for name in [*narrow_names, *broad_names]}
+    folders = {
+        parent: articles.values(),
+        (*parent, "Mus"): (),
+        (*parent, "Muridae"): (),
+    }
+    if existing_child:
+        folders[(*parent, existing_child)] = ()
+    audit = folder_validator.FolderValidator(
+        [rodentia, validator.taxa["Mus"][0], muridae, sciuridae, sciurus],
+        [],
+        [],
+        folders,
+    )
+    missing = {
+        finding.target[-1]: [art.name for art in finding.articles]
+        for finding in audit.audit_structure(folders)
+        if isinstance(finding, folder_validator.MissingChildFolder)
+    }
+    expected = {}
+    if (
+        existing_child != "Sciurus"
+        and narrow_papers >= 3
+        and (broad_papers or existing_child == "Sciuridae")
+    ):
+        expected["Sciurus"] = narrow_names
+    if narrow_papers < 3 or (existing_child is None and not broad_papers):
+        broad_names.extend(narrow_names)
+    if existing_child != "Sciuridae" and len(broad_names) >= 3:
+        expected["Sciuridae"] = sorted(broad_names)
+    assert missing == expected
 
 
 def test_ascii_region_name_resolution() -> None:

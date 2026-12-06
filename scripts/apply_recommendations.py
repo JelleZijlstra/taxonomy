@@ -73,6 +73,7 @@ from taxonomy.applicator import article_pdf_backing
 from taxonomy.applicator import coverage as coverage_recommendations
 from taxonomy.applicator import generic as generic_recommendations
 from taxonomy.applicator import item_file as item_file_recommendations
+from taxonomy.applicator import library_folder as library_folder_recommendations
 from taxonomy.applicator import location as location_recommendations
 from taxonomy.applicator import proposals as virtual_proposals
 from taxonomy.applicator import staged_file as staged_file_recommendations
@@ -133,6 +134,11 @@ ACTION_HANDLERS = (
         "staged_file",
         frozenset(staged_file_recommendations.ALLOWED_ACTIONS),
         staged_file_recommendations.parse_recommendation,
+    ),
+    RegisteredActionHandler(
+        "library_folder",
+        frozenset(library_folder_recommendations.ALLOWED_ACTIONS),
+        library_folder_recommendations.parse_recommendation,
     ),
     RegisteredActionHandler(
         "generic",
@@ -601,6 +607,7 @@ class Recommendations:
     coverage_rows: tuple[coverage_recommendations.Recommendation, ...] = ()
     item_file_rows: tuple[item_file_recommendations.Recommendation, ...] = ()
     staged_file_rows: tuple[staged_file_recommendations.Recommendation, ...] = ()
+    library_folder_rows: tuple[library_folder_recommendations.Recommendation, ...] = ()
 
     @property
     def count(self) -> int:
@@ -613,6 +620,7 @@ class Recommendations:
             + len(self.coverage_rows)
             + len(self.item_file_rows)
             + len(self.staged_file_rows)
+            + len(self.library_folder_rows)
         )
 
 
@@ -628,6 +636,7 @@ Recommendation = (
     article_recommendations.Recommendation
     | item_file_recommendations.Recommendation
     | staged_file_recommendations.Recommendation
+    | library_folder_recommendations.Recommendation
     | generic_recommendations.Recommendation
     | location_recommendations.Recommendation
     | type_recommendations.Recommendation
@@ -654,6 +663,7 @@ class UnifiedRecommendationPlan:
     coverage: coverage_recommendations.RecommendationPlan
     proposals: tuple[virtual_proposals.ProposedModel, ...]
     references: Mapping[str, BaseModel]
+    library_folders: tuple[library_folder_recommendations.PlannedFolder, ...] = ()
 
 
 AnyRecommendationPlans = RecommendationPlans | UnifiedRecommendationPlan
@@ -667,6 +677,7 @@ class IndividualReviewItem:
         "article",
         "item_file",
         "staged_file",
+        "library_folder",
         "generic",
         "location",
         "type_locality",
@@ -795,6 +806,7 @@ def read_recommendations(path: Path) -> Recommendations:
     article_rows: list[article_recommendations.Recommendation] = []
     item_file_rows: list[item_file_recommendations.Recommendation] = []
     staged_file_rows: list[staged_file_recommendations.Recommendation] = []
+    library_folder_rows: list[library_folder_recommendations.Recommendation] = []
     generic_rows: list[generic_recommendations.Recommendation] = []
     location_rows: list[location_recommendations.Recommendation] = []
     type_rows: list[type_recommendations.Recommendation] = []
@@ -834,6 +846,7 @@ def read_recommendations(path: Path) -> Recommendations:
                 "article": article_rows,
                 "item_file": item_file_rows,
                 "staged_file": staged_file_rows,
+                "library_folder": library_folder_rows,
                 "generic": generic_rows,
                 "location": location_rows,
                 "type_locality": type_rows,
@@ -862,6 +875,7 @@ def read_recommendations(path: Path) -> Recommendations:
             coverage_rows,
             item_file_rows,
             staged_file_rows,
+            library_folder_rows,
         )
     ):
         raise RecommendationError("recommendation file contains no rows")
@@ -876,6 +890,7 @@ def read_recommendations(path: Path) -> Recommendations:
         tuple(coverage_rows),
         tuple(item_file_rows),
         tuple(staged_file_rows),
+        tuple(library_folder_rows),
     )
 
 
@@ -920,6 +935,11 @@ def print_review(
     coverage_rows = tuple(
         row
         for row in recommendations.coverage_rows
+        if actions is None or row.action in actions
+    )
+    library_folder_rows = tuple(
+        row
+        for row in recommendations.library_folder_rows
         if actions is None or row.action in actions
     )
     if article_rows:
@@ -974,6 +994,22 @@ def print_review(
             print()
         print("COVERAGE ASSERTIONS")
         coverage_recommendations.print_review_table(coverage_rows)
+    if library_folder_rows:
+        if any(
+            (
+                article_rows,
+                item_file_rows,
+                staged_file_rows,
+                generic_rows,
+                location_rows,
+                type_rows,
+                taxon_rows,
+                coverage_rows,
+            )
+        ):
+            print()
+        print("LIBRARY FOLDER RECOMMENDATIONS")
+        library_folder_recommendations.print_review_table(library_folder_rows)
     if not any(
         (
             article_rows,
@@ -984,6 +1020,7 @@ def print_review(
             type_rows,
             taxon_rows,
             coverage_rows,
+            library_folder_rows,
         )
     ):
         print("No recommendations match the requested actions.")
@@ -1453,6 +1490,7 @@ def _all_recommendation_rows(
             "article",
             "item_file",
             "staged_file",
+            "library_folder",
             "generic",
             "location",
             "type_locality",
@@ -1469,6 +1507,7 @@ def _all_recommendation_rows(
                 "article",
                 "item_file",
                 "staged_file",
+                "library_folder",
                 "generic",
                 "location",
                 "type_locality",
@@ -1481,6 +1520,7 @@ def _all_recommendation_rows(
         *(("article", row) for row in recommendations.article_rows),
         *(("item_file", row) for row in recommendations.item_file_rows),
         *(("staged_file", row) for row in recommendations.staged_file_rows),
+        *(("library_folder", row) for row in recommendations.library_folder_rows),
         *(("generic", row) for row in recommendations.generic_rows),
         *(("location", row) for row in recommendations.location_rows),
         *(("type_locality", row) for row in recommendations.type_locality_rows),
@@ -1523,6 +1563,9 @@ def _already_applied_lines(plans: AnyRecommendationPlans) -> set[int]:
     else:
         families = plans
     states: dict[int, list[bool]] = {}
+    if isinstance(plans, UnifiedRecommendationPlan):
+        for action in plans.library_folders:
+            states[action.recommendation.line_number] = [action.already_applied]
     for plan in families:
         if isinstance(plan, type_recommendations.RecommendationPlan) and (
             plan.location_tag_updates or plan.serialized_location_tag_updates
@@ -1628,6 +1671,9 @@ def _print_individual_recommendation(
     elif item.family == "staged_file":
         assert isinstance(row, staged_file_recommendations.Recommendation)
         staged_file_recommendations.print_review_table((row,))
+    elif item.family == "library_folder":
+        assert isinstance(row, library_folder_recommendations.Recommendation)
+        library_folder_recommendations.print_review_table((row,))
     elif item.family == "generic":
         assert isinstance(row, generic_recommendations.Recommendation)
         generic_recommendations.print_review_table((row,))
@@ -1836,6 +1882,11 @@ def _filter_recommendations(
             for row in recommendations.staged_file_rows
             if row.line_number in selected_lines
         ),
+        tuple(
+            row
+            for row in recommendations.library_folder_rows
+            if row.line_number in selected_lines
+        ),
     )
 
 
@@ -1901,6 +1952,7 @@ def _uses_unified_plan(recommendations: Recommendations) -> bool:
     return bool(
         recommendations.item_file_rows
         or recommendations.staged_file_rows
+        or recommendations.library_folder_rows
         or recommendations.taxon_rows
         or recommendations.coverage_rows
         or any(
@@ -2007,6 +2059,9 @@ def build_plans(
 ) -> AnyRecommendationPlans:
     # Validate every family before any executor is allowed to write.
     try:
+        library_folder_plan = library_folder_recommendations.build_plan(
+            recommendations.library_folder_rows
+        )
         relocations = [
             row
             for row in recommendations.generic_rows
@@ -2048,6 +2103,12 @@ def build_plans(
             }
             if model == "Article"
         }
+        for part_row in recommendations.generic_rows:
+            if part_row.action == generic_recommendations.FILE_ARTICLE_PART:
+                assert part_row.match is not None
+                pdf_backing_ids.update(
+                    (part_row.object.object_id, part_row.match["parent_id"])
+                )
         if any(
             old.article_id in pdf_backing_ids
             for row in recommendations.article_rows
@@ -2237,6 +2298,7 @@ def build_plans(
                 coverage_plan,
                 proposals,
                 references,
+                library_folder_plan,
             )
     except (
         generic_recommendations.RecommendationError,
@@ -2410,6 +2472,11 @@ def execute_plans(plans: AnyRecommendationPlans, *, apply: bool) -> ExecutionRes
         if isinstance(plans, UnifiedRecommendationPlan):
             replacements: dict[int, BaseModel] = {}
             created_citation_groups: dict[str, CitationGroup] = {}
+            if plans.library_folders:
+                print("LIBRARY FOLDER PLAN")
+                library_folder_recommendations.execute_plan(
+                    plans.library_folders, apply=apply
+                )
             if plans.item_file.action_counts:
                 print("ITEM FILE PLAN")
                 item_outputs = item_file_recommendations.execute_plan(
@@ -2872,6 +2939,7 @@ def main() -> None:
             | article_recommendations.ALLOWED_ACTIONS
             | item_file_recommendations.ALLOWED_ACTIONS
             | staged_file_recommendations.ALLOWED_ACTIONS
+            | library_folder_recommendations.ALLOWED_ACTIONS
             | location_recommendations.ALLOWED_ACTIONS
             | type_recommendations.ALLOWED_ACTIONS
             | taxon_recommendations.ALLOWED_ACTIONS

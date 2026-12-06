@@ -166,7 +166,7 @@ def check_page_link(
         ),
     ):
         yield f"invalid authority page link {url!r}"
-    for message in url.lint():
+    for message in url.lint(for_page_link=True):
         yield f"page link {tag_url}: {message}"
     if page_described is not None and tag_page != "NA":
         allowed_pages = get_unique_page_text(page_described)

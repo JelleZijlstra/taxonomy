@@ -1,5 +1,7 @@
+import errno
 import json
 import os
+import stat
 import tempfile
 import unicodedata
 import uuid
@@ -101,6 +103,99 @@ def safe_path(root: Path, relative: Path) -> Path:
     return target
 
 
+def remove_empty_folders(
+    root: Path,
+    *,
+    protected: Iterable[tuple[str, ...]] = (),
+    dry_run: bool = False,
+    preview_launcher_removals: Iterable[Path] = (),
+) -> Iterator[Path]:
+    """List or prune empty launcher directories, ignoring regular .DS_Store files."""
+    if root == Path():
+        raise ValueError("Configure launcher_path to clean up folders")
+
+    def folder_key(path: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(unicodedata.normalize("NFC", part).casefold() for part in path)
+
+    keep: set[tuple[str, ...]] = set()
+    for path in protected:
+        key = folder_key(path)
+        keep.update(key[:depth] for depth in range(1, len(key) + 1))
+    would_remove = (
+        {path.parts for path in preview_launcher_removals} if dry_run else set()
+    )
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root_fd = os.open(root, directory_flags)
+    except OSError as exc:
+        if exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}:
+            return
+        raise
+    try:
+        root_device = os.fstat(root_fd).st_dev
+
+        def visit(parent_fd: int, path: tuple[str, ...]) -> Iterator[Path]:
+            with os.scandir(parent_fd) as entries:
+                children = sorted(
+                    entry.name
+                    for entry in entries
+                    if not entry.name.startswith(".")
+                    and entry.is_dir(follow_symlinks=False)
+                )
+            for name in children:
+                child_path = (*path, name)
+                try:
+                    child_fd = os.open(name, directory_flags, dir_fd=parent_fd)
+                    try:
+                        opened = os.fstat(child_fd)
+                        if opened.st_dev != root_device:
+                            continue
+                        yield from visit(child_fd, child_path)
+                        if folder_key(child_path) in keep or not os.path.samestat(
+                            opened,
+                            os.stat(name, dir_fd=parent_fd, follow_symlinks=False),
+                        ):
+                            continue
+                        remaining = os.listdir(child_fd)  # noqa: PTH208
+                        if would_remove:
+                            # Previewed children are still present on disk.
+                            remaining = [
+                                entry
+                                for entry in remaining
+                                if (*child_path, entry) not in would_remove
+                            ]
+                        if remaining == [".DS_Store"]:
+                            metadata = os.stat(
+                                ".DS_Store", dir_fd=child_fd, follow_symlinks=False
+                            )
+                            if not stat.S_ISREG(metadata.st_mode):
+                                continue
+                            if not dry_run:
+                                os.unlink(".DS_Store", dir_fd=child_fd)
+                        elif remaining:
+                            continue
+                        if dry_run:
+                            would_remove.add(child_path)
+                        else:
+                            os.rmdir(name, dir_fd=parent_fd)
+                        yield Path(*child_path)
+                    finally:
+                        os.close(child_fd)
+                except OSError as exc:
+                    if exc.errno not in {
+                        errno.ENOENT,
+                        errno.ENOTDIR,
+                        errno.ELOOP,
+                        errno.ENOTEMPTY,
+                        errno.EEXIST,
+                    }:
+                        raise
+
+        yield from visit(root_fd, ())
+    finally:
+        os.close(root_fd)
+
+
 def write(root: Path, relative: Path, launcher: Launcher) -> Path:
     target = safe_path(root, relative)
     if target.exists() and Launcher.read(target, launcher.catalog_uuid) != launcher:
@@ -161,6 +256,73 @@ def remove_duplicate(root: Path, old: Path, keep: Path, launcher: Launcher) -> N
             raise ConflictError(f"Launcher changed during repair: {path}")
     if old != keep:
         old.unlink()
+
+
+def _redirect_target(catalog: Catalog, identity: int) -> tuple[int, Path]:
+    from taxonomy.db.constants import ArticleKind
+
+    seen: set[int] = set()
+    origin = identity
+    while identity not in seen:
+        seen.add(identity)
+        row = catalog.connection.execute(
+            "SELECT name,path,kind,parent_id FROM article WHERE id=?", (identity,)
+        ).fetchone()
+        if row is None or row[2] == ArticleKind.removed:
+            break
+        name, folder, kind, parent = row
+        if kind != ArticleKind.redirect:
+            if identity == origin:
+                raise ConflictError(f"Article {origin} is no longer a redirect")
+            return identity, Path(folder or "") / (name + ".taxonomy")
+        if parent is None:
+            break
+        identity = parent
+    raise ConflictError(f"Article {origin} has no active redirect target")
+
+
+def retire_redirect_launchers(
+    catalog: Catalog,
+    root: Path,
+    findings: Iterable[Finding],
+    *,
+    dry_run: bool,
+    progress: Callable[[str], None],
+) -> Iterator[Path]:
+    """Retire redirect launchers only when the active Article has its own launcher."""
+    catalog_uuid = catalog.settings["catalog_uuid"]
+    for finding in findings:
+        if finding.kind != "redirect_launcher":
+            continue
+        source = Path(finding.subject)
+        try:
+            relative = source.relative_to(root)
+            source = safe_path(root, relative)
+            if not source.is_file():
+                raise ConflictError("launcher is no longer a file")
+            original = Launcher.read(source, catalog_uuid)
+            identity, destination = _redirect_target(catalog, original.article_id)
+            canonical = safe_path(root, destination)
+            if not canonical.is_file():
+                raise ConflictError(f"canonical launcher is missing: {destination}")
+            if Launcher.read(canonical, catalog_uuid) != Launcher(
+                catalog_uuid, identity
+            ):
+                raise ConflictError(
+                    f"canonical launcher belongs to another Article: {destination}"
+                )
+            if not dry_run:
+                if Launcher.read(source, catalog_uuid) != original:
+                    raise ConflictError("launcher changed during check")
+                source.unlink()
+        except (OSError, ValueError, ConflictError) as exc:
+            progress(f"Retained redirect launcher {source}: {exc}")
+            continue
+        action = "Would remove" if dry_run else "Removed"
+        progress(
+            f"{action} redirect launcher: {relative} (canonical launcher: {destination})"
+        )
+        yield relative
 
 
 def repair_launchers(
