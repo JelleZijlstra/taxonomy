@@ -122,20 +122,16 @@ def test_get_json_text_does_not_hide_other_conflicts(
 def test_search_orcids_by_doi_reads_expiring_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cached = json.dumps(
-        {
-            "expanded-result": [
-                {
-                    "orcid-id": "0000-0002-1694-233X",
-                    "given-names": "Josiah",
-                    "family-names": "Carberry",
-                    "credit-name": "J. Carberry",
-                    "other-name": ["J. S. Carberry"],
-                    "institution-name": ["Brown University"],
-                }
-            ]
-        }
-    )
+    cached = json.dumps({
+        "expanded-result": [{
+            "orcid-id": "0000-0002-1694-233X",
+            "given-names": "Josiah",
+            "family-names": "Carberry",
+            "credit-name": "J. Carberry",
+            "other-name": ["J. S. Carberry"],
+            "institution-name": ["Brown University"],
+        }]
+    })
     get_cached = Mock(return_value=cached)
     monkeypatch.setattr(orcid, "get_expiring_cached_value", get_cached)
     request = Mock()
@@ -268,40 +264,34 @@ def test_parse_orcid_record_reads_public_names_and_self_dois() -> None:
         },
         "activities-summary": {
             "works": {
-                "group": [
-                    {
-                        "work-summary": [
-                            {
-                                "title": {
-                                    "title": {"value": "A useful paper"},
-                                    "translated-title": {
-                                        "value": "Un article utile",
-                                        "language-code": "fr",
-                                    },
+                "group": [{
+                    "work-summary": [{
+                        "title": {
+                            "title": {"value": "A useful paper"},
+                            "translated-title": {
+                                "value": "Un article utile",
+                                "language-code": "fr",
+                            },
+                        },
+                        "journal-title": {"value": "Journal of Examples"},
+                        "publication-date": {"year": {"value": "2024"}},
+                        "source": {"source-name": {"value": "Crossref"}},
+                        "external-ids": {
+                            "external-id": [
+                                {
+                                    "external-id-type": "doi",
+                                    "external-id-value": "https://doi.org/10.1/EXAMPLE",
+                                    "external-id-relationship": "self",
                                 },
-                                "journal-title": {"value": "Journal of Examples"},
-                                "publication-date": {"year": {"value": "2024"}},
-                                "source": {"source-name": {"value": "Crossref"}},
-                                "external-ids": {
-                                    "external-id": [
-                                        {
-                                            "external-id-type": "doi",
-                                            "external-id-value": (
-                                                "https://doi.org/10.1/EXAMPLE"
-                                            ),
-                                            "external-id-relationship": "self",
-                                        },
-                                        {
-                                            "external-id-type": "doi",
-                                            "external-id-value": "10.2/container",
-                                            "external-id-relationship": "part-of",
-                                        },
-                                    ]
+                                {
+                                    "external-id-type": "doi",
+                                    "external-id-value": "10.2/container",
+                                    "external-id-relationship": "part-of",
                                 },
-                            }
-                        ]
-                    }
-                ]
+                            ]
+                        },
+                    }]
+                }]
             }
         },
     }

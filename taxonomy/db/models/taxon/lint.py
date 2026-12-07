@@ -369,19 +369,17 @@ def _switch_basename_issue(
     old_base_name = taxon.base_name
     return LintIssue(
         message,
-        fix=LintFix(
-            (
-                SwitchBaseName(
-                    taxon,
-                    old_base_name,
-                    new_base_name,
-                    taxon.valid_name,
-                    old_base_name.status,
-                    new_base_name.status,
-                    old_base_name.taxon == taxon,
-                ),
-            )
-        ),
+        fix=LintFix((
+            SwitchBaseName(
+                taxon,
+                old_base_name,
+                new_base_name,
+                taxon.valid_name,
+                old_base_name.status,
+                new_base_name.status,
+                old_base_name.taxon == taxon,
+            ),
+        )),
     )
 
 

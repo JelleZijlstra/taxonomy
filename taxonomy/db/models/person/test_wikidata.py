@@ -15,24 +15,22 @@ from taxonomy.db.models.person import wikidata as evidence
 
 
 def person(**kwargs: Any) -> Person:
-    return Person.virtual(
-        **{
-            "family_name": "Smith",
-            "given_names": "Jane",
-            "initials": None,
-            "suffix": None,
-            "tussenvoegsel": None,
-            "birth": None,
-            "death": None,
-            "type": PersonType.checked,
-            "target": None,
-            "bio": None,
-            "ol_id": None,
-            "naming_convention": NamingConvention.english,
-            "tags": (),
-            **kwargs,
-        }
-    )
+    return Person.virtual(**{
+        "family_name": "Smith",
+        "given_names": "Jane",
+        "initials": None,
+        "suffix": None,
+        "tussenvoegsel": None,
+        "birth": None,
+        "death": None,
+        "type": PersonType.checked,
+        "target": None,
+        "bio": None,
+        "ol_id": None,
+        "naming_convention": NamingConvention.english,
+        "tags": (),
+        **kwargs,
+    })
 
 
 def claim(value: Any, **kwargs: Any) -> dict[str, Any]:
@@ -40,14 +38,12 @@ def claim(value: Any, **kwargs: Any) -> dict[str, Any]:
         "id": "Q42$statement",
         "rank": "normal",
         "mainsnak": {"snaktype": "value", "datavalue": {"value": value}},
-        "references": [
-            {
-                "hash": "source",
-                "snaks": {
-                    "P854": [{"datavalue": {"value": "https://example.org/biography"}}]
-                },
-            }
-        ],
+        "references": [{
+            "hash": "source",
+            "snaks": {
+                "P854": [{"datavalue": {"value": "https://example.org/biography"}}]
+            },
+        }],
         **kwargs,
     }
 
@@ -55,14 +51,12 @@ def claim(value: Any, **kwargs: Any) -> dict[str, Any]:
 def date_claim(
     time: str = "+1900-01-01T00:00:00Z", precision: int = 9, **kwargs: Any
 ) -> dict[str, Any]:
-    return claim(
-        {
-            "time": time,
-            "precision": precision,
-            "calendarmodel": evidence.GREGORIAN,
-            **kwargs,
-        }
-    )
+    return claim({
+        "time": time,
+        "precision": precision,
+        "calendarmodel": evidence.GREGORIAN,
+        **kwargs,
+    })
 
 
 def item(qid: str = "Q42", claims: dict[str, Any] | None = None) -> api.Item:
@@ -349,15 +343,11 @@ def test_network_errors_are_not_missing_data(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(
         api, "resolve_wikipedia", Mock(side_effect=httpx.ConnectError("offline"))
     )
-    row = evidence.report_people(
-        [
-            person(
-                tags=(
-                    models.tags.PersonTag.Wiki("https://en.wikipedia.org/wiki/Smith"),
-                )
-            )
-        ]
-    )[0]
+    row = evidence.report_people([
+        person(
+            tags=(models.tags.PersonTag.Wiki("https://en.wikipedia.org/wiki/Smith"),)
+        )
+    ])[0]
     assert row["status"] == "error"
     assert row["candidate_qid"] is None
     assert "offline" in row["errors"][0]
@@ -424,16 +414,14 @@ def test_nonhuman_item_does_not_propose_dates(monkeypatch: pytest.MonkeyPatch) -
 def test_conflicting_links_preserve_both_items(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(api, "get_item", Mock(side_effect=item))
     monkeypatch.setattr(api, "resolve_wikipedia", Mock(return_value=link("Q43")))
-    row = evidence.report_people(
-        [
-            person(
-                tags=(
-                    models.tags.PersonTag.Wikidata("Q42"),
-                    models.tags.PersonTag.Wiki("https://en.wikipedia.org/wiki/Smith"),
-                )
+    row = evidence.report_people([
+        person(
+            tags=(
+                models.tags.PersonTag.Wikidata("Q42"),
+                models.tags.PersonTag.Wiki("https://en.wikipedia.org/wiki/Smith"),
             )
-        ]
-    )[0]
+        )
+    ])[0]
     assert row["status"] == "review"
     assert len(row["items"]) == 2
     assert row["candidate_qid"] is None

@@ -103,15 +103,13 @@ def test_wikipedia_redirect_and_unicode_title(api_get: Mock) -> None:
     payload = {
         "query": {
             "redirects": [{"from": "René Smith", "to": "René Smith (naturalist)"}],
-            "pages": [
-                {
-                    "pageid": 5,
-                    "ns": 0,
-                    "title": "René Smith (naturalist)",
-                    "lastrevid": 12,
-                    "pageprops": {"wikibase_item": "Q42"},
-                }
-            ],
+            "pages": [{
+                "pageid": 5,
+                "ns": 0,
+                "title": "René Smith (naturalist)",
+                "lastrevid": 12,
+                "pageprops": {"wikibase_item": "Q42"},
+            }],
         }
     }
     api_get.return_value.json.return_value = payload

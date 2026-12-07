@@ -323,13 +323,11 @@ def _points_svg(points: Sequence[MapPoint], projection: _Projection) -> str:
         label = "; ".join(dict.fromkeys(labels))
         full_label = f"{label} ({latitude:.6g}, {longitude:.6g})"
         escaped_label = escape(full_label)
-        pieces.extend(
-            [
-                f'<g class="point" aria-label="{escaped_label}">',
-                f"<title>{escaped_label}</title>",
-                f'<circle class="point-marker" cx="{x:.2f}" cy="{y:.2f}" r="5"/>',
-                "</g>\n",
-            ]
-        )
+        pieces.extend([
+            f'<g class="point" aria-label="{escaped_label}">',
+            f"<title>{escaped_label}</title>",
+            f'<circle class="point-marker" cx="{x:.2f}" cy="{y:.2f}" r="5"/>',
+            "</g>\n",
+        ])
     pieces.append("</g>\n")
     return "".join(pieces)

@@ -420,14 +420,12 @@ def test_classification_review_overlays_plan_on_existing_hierarchy(
             "reason": "Attach the existing source heading to its source parent.",
             "evidence": [{"kind": "source", "text": "Nested under Exampleidae."}],
             "object": genus_id,
-            "changes": [
-                {
-                    "operation": "set",
-                    "field": "parent",
-                    "old_value": None,
-                    "new_value": family_ref,
-                }
-            ],
+            "changes": [{
+                "operation": "set",
+                "field": "parent",
+                "old_value": None,
+                "new_value": family_ref,
+            }],
         },
         2,
     )
@@ -728,12 +726,10 @@ def test_rejects_cross_family_proposed_location_name_collision() -> None:
         apply_recommendations.RecommendationError,
         match="proposed Location name 'Mount Cameroon' is not unique",
     ):
-        apply_recommendations._validate_proposed_location_name_uniqueness(
-            (
-                ProposedModel(created, ("type-locality manifest line 1",)),
-                ProposedModel(renamed, ("Location manifest line 2",)),
-            )
-        )
+        apply_recommendations._validate_proposed_location_name_uniqueness((
+            ProposedModel(created, ("type-locality manifest line 1",)),
+            ProposedModel(renamed, ("Location manifest line 2",)),
+        ))
 
 
 def test_deduplicate_objects_excludes_unresolved_virtual_proposals() -> None:
@@ -829,19 +825,17 @@ def test_reads_generic_recommendation(tmp_path: Path) -> None:
     path = tmp_path / "recommendations.jsonl"
     _write(
         path,
-        [
-            {
-                "schema_version": 1,
-                "action": "set_field",
-                "confidence": "high",
-                "reason": "Correct a reviewed value.",
-                "evidence": [{"kind": "source", "text": "The source gives the value."}],
-                "object": {"model": "Location", "id": 1, "label": "Example"},
-                "field": "name",
-                "old_value": "Example",
-                "new_value": "Example locality",
-            }
-        ],
+        [{
+            "schema_version": 1,
+            "action": "set_field",
+            "confidence": "high",
+            "reason": "Correct a reviewed value.",
+            "evidence": [{"kind": "source", "text": "The source gives the value."}],
+            "object": {"model": "Location", "id": 1, "label": "Example"},
+            "field": "name",
+            "old_value": "Example",
+            "new_value": "Example locality",
+        }],
     )
 
     recommendations = apply_recommendations.read_recommendations(path)
@@ -868,36 +862,30 @@ def test_manual_review_prints_complete_manual_and_actionable_notes(
     path = tmp_path / "recommendations.jsonl"
     manual = _type_row()
     manual["reason"] = "A complete reason that must not be shortened or omitted."
-    manual["evidence"] = [
-        {
-            "source_id": 5,
-            "source_name": "Source",
-            "text": "Complete evidence text that must remain visible in full.",
-        }
-    ]
+    manual["evidence"] = [{
+        "source_id": 5,
+        "source_name": "Source",
+        "text": "Complete evidence text that must remain visible in full.",
+    }]
     actionable = _type_row()
-    actionable.update(
-        {
-            "name_id": 6,
-            "name": "Actionable name",
-            "action": "create_location",
-            "reason": "Create the precise site while retaining its broad period.",
-            "review_note": (
-                "The historical Pliocene assignment requires chronology review."
-            ),
-            "target": {
-                "location_id": None,
-                "location_name": "Precise site",
-                "region_id": 7,
-                "region_name": "Region",
-                "latitude": None,
-                "longitude": None,
-                "coordinate_source": None,
-                "coordinate_note": None,
-                "location_tags": [],
-            },
-        }
-    )
+    actionable.update({
+        "name_id": 6,
+        "name": "Actionable name",
+        "action": "create_location",
+        "reason": "Create the precise site while retaining its broad period.",
+        "review_note": "The historical Pliocene assignment requires chronology review.",
+        "target": {
+            "location_id": None,
+            "location_name": "Precise site",
+            "region_id": 7,
+            "region_name": "Region",
+            "latitude": None,
+            "longitude": None,
+            "coordinate_source": None,
+            "coordinate_note": None,
+            "location_tags": [],
+        },
+    })
     location = _location_row()
     location["review_note"] = "The Location coordinate is only a regional proxy."
     _write(path, [_generic_manual_row(), location, manual, actionable])
@@ -1180,14 +1168,12 @@ def test_review_each_replans_only_current_row_and_applies_each_immediately(
     def build_plans(
         recommendations: apply_recommendations.Recommendations, **kwargs: Any
     ) -> tuple[object, object, object]:
-        build_calls.append(
-            [
-                row.line_number
-                for _, row in apply_recommendations._all_recommendation_rows(
-                    recommendations
-                )
-            ]
-        )
+        build_calls.append([
+            row.line_number
+            for _, row in apply_recommendations._all_recommendation_rows(
+                recommendations
+            )
+        ])
         return fake_plans
 
     monkeypatch.setattr(apply_recommendations, "build_plans", build_plans)
@@ -1613,10 +1599,10 @@ def test_build_plans_skipping_invalid_retries_line_attributable_rows(
     assert calls == [[1, 2, 3], [1, 3], [1]]
     assert plans is fake_plans
     assert [row.line_number for row in filtered.generic_rows] == [1]
-    assert [(item.line_number, item.reason) for item in skipped] == [
-        (2, "stale second row"),
-        (3, "stale third row"),
-    ]
+    assert (
+        [(item.line_number, item.reason) for item in skipped]
+        == [(2, "stale second row"), (3, "stale third row")]
+    )
 
 
 def test_build_plans_skipping_invalid_rejects_unattributed_failure(

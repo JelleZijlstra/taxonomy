@@ -216,25 +216,23 @@ REGEX_REPLACEMENTS = {
 
 def clean_text(text: str) -> str:
     # comments ended up in synonyms
-    if text.startswith(
-        (
-            "The largest, darkest, and longest-tailed species of <i>Calomyscus</i>",
-            "Subgenus <i>Microtus</i> , <i>socialis</i> species group",
-            "Subgenus <i>Lophuromys</i> , <i>L. aquilus</i> species group",
-            "<i>Sylvaemus</i>  group. A close relative of <i>A. mystacinus</i>",
-            "2n = 62, FNa = 74-76 (Volobouev et al., 2002<i>a</i> ).",
-            "Member of the <i>D. incomtus</i>  species complex",
-            "Samples from the range of <i>D. cabrali</i>  were originally",
-            "This species occurs with <i>M. natalensis</i>  and <i>M",
-            "Although usually listed as a subspecies or synonym of <i>M</i> . ",
-            "Subgenus <i>Mus</i> . Known by 21 specimens collected in dry",
-            "A very distinctive species restricted to montane forest",
-            "A distinctive species with golden brown upperparts, white",
-            "Recognized as a species by Emmons and Feer (1990) but not by",
-            "IUCN – Lower Risk (nt)",
-            "Reviewed by Reeves and Leatherwood",
-        )
-    ):
+    if text.startswith((
+        "The largest, darkest, and longest-tailed species of <i>Calomyscus</i>",
+        "Subgenus <i>Microtus</i> , <i>socialis</i> species group",
+        "Subgenus <i>Lophuromys</i> , <i>L. aquilus</i> species group",
+        "<i>Sylvaemus</i>  group. A close relative of <i>A. mystacinus</i>",
+        "2n = 62, FNa = 74-76 (Volobouev et al., 2002<i>a</i> ).",
+        "Member of the <i>D. incomtus</i>  species complex",
+        "Samples from the range of <i>D. cabrali</i>  were originally",
+        "This species occurs with <i>M. natalensis</i>  and <i>M",
+        "Although usually listed as a subspecies or synonym of <i>M</i> . ",
+        "Subgenus <i>Mus</i> . Known by 21 specimens collected in dry",
+        "A very distinctive species restricted to montane forest",
+        "A distinctive species with golden brown upperparts, white",
+        "Recognized as a species by Emmons and Feer (1990) but not by",
+        "IUCN – Lower Risk (nt)",
+        "Reviewed by Reeves and Leatherwood",
+    )):
         return ""
     if (
         text
@@ -645,8 +643,8 @@ def main(argv: list[str]) -> None:
         if ce.rank is Rank.synonym:
             continue
         if (ce.name, ce.rank) in valid_name_to_ce:
-            print("Duplicate", ce, valid_name_to_ce[(ce.name, ce.rank)])
-        valid_name_to_ce[(ce.name, ce.rank)] = ce
+            print("Duplicate", ce, valid_name_to_ce[ce.name, ce.rank])
+        valid_name_to_ce[ce.name, ce.rank] = ce
     name_to_ces: dict[str, list[ClassificationEntry]] = defaultdict(list)
     for ce in ces:
         assert ce.raw_data is not None
@@ -657,7 +655,7 @@ def main(argv: list[str]) -> None:
         if row.get("parent") is None:
             parent = None
         else:
-            parent = valid_name_to_ce[(row["parent"], row["parent_rank"])]
+            parent = valid_name_to_ce[row["parent"], row["parent_rank"]]
         possible_names = name_to_ces[row["name"]]
         if row.get("comment"):
             comment = helpers.clean_string(row["comment"])

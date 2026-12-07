@@ -13,33 +13,24 @@ from taxonomy.db.url_cache import CacheDomain
 
 def test_search_requests_address_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     get_data = Mock(
-        return_value=json.dumps(
-            [
-                {
-                    "lat": "38.0615885",
-                    "lon": "-122.6985975",
-                    "name": "Nicasio",
-                    "display_name": "Nicasio, Marin County, California, United States",
-                    "category": "place",
-                    "type": "hamlet",
-                    "addresstype": "village",
-                    "osm_type": "relation",
-                    "osm_id": 1234,
-                    "boundingbox": [
-                        "38.0415885",
-                        "38.0815885",
-                        "-122.7185975",
-                        "-122.6785975",
-                    ],
-                    "address": {
-                        "hamlet": "Nicasio",
-                        "county": "Marin County",
-                        "state": "California",
-                        "country": "United States",
-                    },
-                }
-            ]
-        )
+        return_value=json.dumps([{
+            "lat": "38.0615885",
+            "lon": "-122.6985975",
+            "name": "Nicasio",
+            "display_name": "Nicasio, Marin County, California, United States",
+            "category": "place",
+            "type": "hamlet",
+            "addresstype": "village",
+            "osm_type": "relation",
+            "osm_id": 1234,
+            "boundingbox": ["38.0415885", "38.0815885", "-122.7185975", "-122.6785975"],
+            "address": {
+                "hamlet": "Nicasio",
+                "county": "Marin County",
+                "state": "California",
+                "country": "United States",
+            },
+        }])
     )
     monkeypatch.setattr(nominatim, "get_nominatim_data", get_data)
 
@@ -100,31 +91,27 @@ def test_geocodejson_search_returns_normalized_administrative_hierarchy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     get_data = Mock(
-        return_value=json.dumps(
-            {
-                "type": "FeatureCollection",
-                "features": [
-                    {
-                        "type": "Feature",
-                        "properties": {
-                            "geocoding": {
-                                "osm_type": "relation",
-                                "osm_id": 113722,
-                                "osm_key": "boundary",
-                                "osm_value": "administrative",
-                                "type": "state",
-                                "label": "Pichincha, Ecuador",
-                                "name": "Pichincha",
-                                "state": "Pichincha",
-                                "country": "Ecuador",
-                                "country_code": "ec",
-                                "admin": {"level4": "Pichincha"},
-                            }
-                        },
+        return_value=json.dumps({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "geocoding": {
+                        "osm_type": "relation",
+                        "osm_id": 113722,
+                        "osm_key": "boundary",
+                        "osm_value": "administrative",
+                        "type": "state",
+                        "label": "Pichincha, Ecuador",
+                        "name": "Pichincha",
+                        "state": "Pichincha",
+                        "country": "Ecuador",
+                        "country_code": "ec",
+                        "admin": {"level4": "Pichincha"},
                     }
-                ],
-            }
-        )
+                },
+            }],
+        })
     )
     monkeypatch.setattr(nominatim, "get_nominatim_data", get_data)
 
@@ -187,22 +174,18 @@ def test_lookup_uses_stable_osm_object_identifier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     get_data = Mock(
-        return_value=json.dumps(
-            [
-                {
-                    "lat": "38.0615885",
-                    "lon": "-122.6985975",
-                    "name": "Nicasio",
-                    "display_name": "Nicasio, California, United States",
-                    "category": "place",
-                    "type": "hamlet",
-                    "osm_type": "relation",
-                    "osm_id": 1234,
-                    "address": {"country": "United States"},
-                    "namedetails": {"name": "Nicasio", "name:es": "Nicasio"},
-                }
-            ]
-        )
+        return_value=json.dumps([{
+            "lat": "38.0615885",
+            "lon": "-122.6985975",
+            "name": "Nicasio",
+            "display_name": "Nicasio, California, United States",
+            "category": "place",
+            "type": "hamlet",
+            "osm_type": "relation",
+            "osm_id": 1234,
+            "address": {"country": "United States"},
+            "namedetails": {"name": "Nicasio", "name:es": "Nicasio"},
+        }])
     )
     monkeypatch.setattr(nominatim, "get_nominatim_data", get_data)
 
@@ -250,31 +233,27 @@ def test_lookup_many_batches_and_returns_metadata(
     def get_data(url: str) -> str:
         calls.append(url)
         references = parse_qs(urlparse(url).query)["osm_ids"][0].split(",")
-        return json.dumps(
-            [
-                {
-                    "lat": "0",
-                    "lon": "0",
+        return json.dumps([
+            {
+                "lat": "0",
+                "lon": "0",
+                "name": f"Region {reference[1:]}",
+                "display_name": f"Region {reference[1:]}, Example",
+                "category": "boundary",
+                "type": "administrative",
+                "osm_type": "relation",
+                "osm_id": int(reference[1:]),
+                "address": {"country": "Example"},
+                "namedetails": {
                     "name": f"Region {reference[1:]}",
-                    "display_name": f"Region {reference[1:]}, Example",
-                    "category": "boundary",
-                    "type": "administrative",
-                    "osm_type": "relation",
-                    "osm_id": int(reference[1:]),
-                    "address": {"country": "Example"},
-                    "namedetails": {
-                        "name": f"Region {reference[1:]}",
-                        "name:en": f"English {reference[1:]}",
-                    },
-                    "extratags": (
-                        None
-                        if reference == "R51"
-                        else {"wikidata": f"Q{reference[1:]}"}
-                    ),
-                }
-                for reference in references
-            ]
-        )
+                    "name:en": f"English {reference[1:]}",
+                },
+                "extratags": (
+                    None if reference == "R51" else {"wikidata": f"Q{reference[1:]}"}
+                ),
+            }
+            for reference in references
+        ])
 
     monkeypatch.setattr(nominatim, "get_nominatim_data", get_data)
     references = [("relation", osm_id) for osm_id in range(1, 52)]
@@ -291,9 +270,9 @@ def test_lookup_many_batches_and_returns_metadata(
         "namedetails": ["1"],
         "accept-language": ["en"],
     }
-    assert results[("relation", 51)].names["name:en"] == "English 51"
-    assert results[("relation", 50)].extra["wikidata"] == "Q50"
-    assert results[("relation", 51)].extra == {}
+    assert results["relation", 51].names["name:en"] == "English 51"
+    assert results["relation", 50].extra["wikidata"] == "Q50"
+    assert results["relation", 51].extra == {}
 
 
 def test_lookup_many_rejects_invalid_reference() -> None:
@@ -307,26 +286,22 @@ def test_lookup_boundary_uses_cached_hole_aware_geometry_offline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cached = Mock(
-        return_value=json.dumps(
-            [
-                {
-                    "name": "Example",
-                    "display_name": "Example, Country",
-                    "category": "boundary",
-                    "type": "administrative",
-                    "osm_type": "relation",
-                    "osm_id": 123,
-                    "namedetails": {"name": "Example", "name:en": "Example"},
-                    "geojson": {
-                        "type": "Polygon",
-                        "coordinates": [
-                            [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
-                            [[4, 4], [6, 4], [6, 6], [4, 6], [4, 4]],
-                        ],
-                    },
-                }
-            ]
-        )
+        return_value=json.dumps([{
+            "name": "Example",
+            "display_name": "Example, Country",
+            "category": "boundary",
+            "type": "administrative",
+            "osm_type": "relation",
+            "osm_id": 123,
+            "namedetails": {"name": "Example", "name:en": "Example"},
+            "geojson": {
+                "type": "Polygon",
+                "coordinates": [
+                    [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+                    [[4, 4], [6, 4], [6, 6], [4, 6], [4, 4]],
+                ],
+            },
+        }])
     )
     fetch = Mock()
     monkeypatch.setattr(nominatim, "get_cached_value", cached)
@@ -366,30 +341,26 @@ def test_reverse_requests_administrative_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     get_data = Mock(
-        return_value=json.dumps(
-            {
-                "type": "FeatureCollection",
-                "features": [
-                    {
-                        "type": "Feature",
-                        "properties": {
-                            "geocoding": {
-                                "osm_type": "relation",
-                                "osm_id": "1234",
-                                "label": "Carson City, Nevada, United States",
-                                "name": "Carson City",
-                                "type": "city",
-                                "city": "Carson City",
-                                "state": "Nevada",
-                                "country": "United States",
-                                "country_code": "us",
-                                "admin": {"level6": "Carson City", "level4": "Nevada"},
-                            }
-                        },
+        return_value=json.dumps({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "geocoding": {
+                        "osm_type": "relation",
+                        "osm_id": "1234",
+                        "label": "Carson City, Nevada, United States",
+                        "name": "Carson City",
+                        "type": "city",
+                        "city": "Carson City",
+                        "state": "Nevada",
+                        "country": "United States",
+                        "country_code": "us",
+                        "admin": {"level6": "Carson City", "level4": "Nevada"},
                     }
-                ],
-            }
-        )
+                },
+            }],
+        })
     )
     monkeypatch.setattr(nominatim, "get_nominatim_data", get_data)
 

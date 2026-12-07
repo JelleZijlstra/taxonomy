@@ -1113,36 +1113,34 @@ def main(argv: list[str]) -> int:
         unmatched_path.parent.mkdir(parents=True, exist_ok=True)
         with unmatched_path.open("w", newline="", encoding="utf-8") as f:
             cw = csv.writer(f)
-            cw.writerow(
-                [
-                    "ref_raw",
-                    "ref_year",
-                    "ref_title",
-                    "ref_journal",
-                    "ref_doi",
-                    "best1_reason",
-                    "best1_article_id",
-                    "best1_title",
-                    "best1_year",
-                    "best1_doi",
-                    "best1_score",
-                    "best1_citation",
-                    "best2_reason",
-                    "best2_article_id",
-                    "best2_title",
-                    "best2_year",
-                    "best2_doi",
-                    "best2_score",
-                    "best2_citation",
-                    "best3_reason",
-                    "best3_article_id",
-                    "best3_title",
-                    "best3_year",
-                    "best3_doi",
-                    "best3_score",
-                    "best3_citation",
-                ]
-            )
+            cw.writerow([
+                "ref_raw",
+                "ref_year",
+                "ref_title",
+                "ref_journal",
+                "ref_doi",
+                "best1_reason",
+                "best1_article_id",
+                "best1_title",
+                "best1_year",
+                "best1_doi",
+                "best1_score",
+                "best1_citation",
+                "best2_reason",
+                "best2_article_id",
+                "best2_title",
+                "best2_year",
+                "best2_doi",
+                "best2_score",
+                "best2_citation",
+                "best3_reason",
+                "best3_article_id",
+                "best3_title",
+                "best3_year",
+                "best3_doi",
+                "best3_score",
+                "best3_citation",
+            ])
             for r in unmatched:
                 sugg = suggest_candidates(
                     r,
@@ -1218,26 +1216,24 @@ def main(argv: list[str]) -> int:
         csv_path.parent.mkdir(parents=True, exist_ok=True)
         with csv_path.open("w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
-            writer.writerow(
-                [
-                    "ref_raw",
-                    "ref_year",
-                    "ref_title",
-                    "ref_journal",
-                    "ref_doi",
-                    "reason",
-                    "candidate_rank",
-                    "article_id",
-                    "article_title",
-                    "article_year",
-                    "article_doi",
-                    "match_year",
-                    "title_distance",
-                    "match_journal",
-                    "match_doi",
-                    "article_citation",
-                ]
-            )
+            writer.writerow([
+                "ref_raw",
+                "ref_year",
+                "ref_title",
+                "ref_journal",
+                "ref_doi",
+                "reason",
+                "candidate_rank",
+                "article_id",
+                "article_title",
+                "article_year",
+                "article_doi",
+                "match_year",
+                "title_distance",
+                "match_journal",
+                "match_doi",
+                "article_citation",
+            ])
             for r, reason, arts in matches:
                 for idx, ai in enumerate(arts, start=1):
                     citation = ""
@@ -1285,26 +1281,24 @@ def main(argv: list[str]) -> int:
                                 doi_match = "1"
                     except Exception:
                         citation = ""
-                    writer.writerow(
-                        [
-                            r.raw,
-                            r.year or "",
-                            r.title or "",
-                            r.journal or "",
-                            r.doi or "",
-                            reason,
-                            idx,
-                            ai.id,
-                            ai.title or "",
-                            ai.year or "",
-                            ai.doi or "",
-                            year_match,
-                            title_distance,
-                            journal_match,
-                            doi_match,
-                            citation,
-                        ]
-                    )
+                    writer.writerow([
+                        r.raw,
+                        r.year or "",
+                        r.title or "",
+                        r.journal or "",
+                        r.doi or "",
+                        reason,
+                        idx,
+                        ai.id,
+                        ai.title or "",
+                        ai.year or "",
+                        ai.doi or "",
+                        year_match,
+                        title_distance,
+                        journal_match,
+                        doi_match,
+                        citation,
+                    ])
         print(
             f"Wrote matches CSV: {csv_path} ({sum(len(a) for _,_,a in matches)} rows)"
         )

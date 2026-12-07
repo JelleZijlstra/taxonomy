@@ -160,7 +160,7 @@ def extract(article: models.Article) -> Iterable[lib.CEDict]:
             }
             stack[depth] = ce
             entries.append(ce)
-            by_name_rank[(name, rank)] = ce
+            by_name_rank[name, rank] = ce
             continue
 
         if "Laventan Eutatini" in raw:
@@ -175,7 +175,7 @@ def extract(article: models.Article) -> Iterable[lib.CEDict]:
                 parent=parent,
             )
             entries.append(ce)
-            by_name_rank[(ce["name"], ce["rank"])] = ce
+            by_name_rank[ce["name"], ce["rank"]] = ce
             continue
 
         italic_names: list[str] = []

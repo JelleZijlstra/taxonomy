@@ -256,18 +256,16 @@ class ArticleDraft(AbstractContextManager["ArticleDraft"]):
                 arguments["parent_taxon_id"] = materialize_parent_taxon_id
             lowered_tags.append({"tag": "Materialize", "arguments": arguments})
         if materialize_parent is not None:
-            lowered_tags.append(
-                {
-                    "tag": "MaterializeParent",
-                    "arguments": {
-                        "ce": {
-                            "model": "ClassificationEntry",
-                            "ref": materialize_parent.ref,
-                            "label": materialize_parent.name,
-                        }
-                    },
-                }
-            )
+            lowered_tags.append({
+                "tag": "MaterializeParent",
+                "arguments": {
+                    "ce": {
+                        "model": "ClassificationEntry",
+                        "ref": materialize_parent.ref,
+                        "label": materialize_parent.name,
+                    }
+                },
+            })
         if etymology_detail_quote is not None:
             add_tag("EtymologyDetail", text=etymology_detail_quote)
         if original_citation:
@@ -288,12 +286,10 @@ class ArticleDraft(AbstractContextManager["ArticleDraft"]):
                         "materialize_base_name.authors must be a nonempty list"
                     )
                 for order, person in enumerate(authors, start=1):
-                    lowered_tags.append(
-                        {
-                            "tag": "MaterializeBaseNameAuthor",
-                            "arguments": {"person": person, "order": order},
-                        }
-                    )
+                    lowered_tags.append({
+                        "tag": "MaterializeBaseNameAuthor",
+                        "arguments": {"person": person, "order": order},
+                    })
         for label, text in sorted((structured_data or {}).items()):
             add_tag("StructuredData", label=label, text=text)
         draft = ClassificationDraft(
@@ -563,22 +559,20 @@ class ClassificationBundleBuilder:
         self.validate()
         rows: list[dict[str, Any]] = []
         for location in self.locations.values():
-            rows.append(
-                {
-                    "schema_version": 2,
-                    "action": "create_object",
-                    "object": {
-                        "model": "Location",
-                        "ref": location.ref,
-                        "label": location.label,
-                    },
-                    "match": location.match,
-                    "values": location.values,
-                    "confidence": location.confidence,
-                    "reason": location.reason,
-                    "evidence": [item.as_json() for item in location.evidence],
-                }
-            )
+            rows.append({
+                "schema_version": 2,
+                "action": "create_object",
+                "object": {
+                    "model": "Location",
+                    "ref": location.ref,
+                    "label": location.label,
+                },
+                "match": location.match,
+                "values": location.values,
+                "confidence": location.confidence,
+                "reason": location.reason,
+                "evidence": [item.as_json() for item in location.evidence],
+            })
         entries_by_article: dict[str, dict[str, ClassificationDraft]] = {}
         for article in self.articles:
             entries_by_article[article.key] = {
@@ -616,25 +610,22 @@ class ClassificationBundleBuilder:
                     "page": entry.page,
                     "parent": parent_value,
                 }
-                rows.append(
-                    {
-                        "schema_version": 2,
-                        "action": "create_object",
-                        "object": {
-                            "model": "ClassificationEntry",
-                            "ref": entry.ref,
-                            "label": entry.name,
-                        },
-                        "match": match,
-                        "values": values,
-                        "confidence": "high",
-                        "reason": "Transcribed from the source classification.",
-                        "evidence": [
-                            item.as_json()
-                            for item in (*article.evidence, *entry.evidence)
-                        ],
-                    }
-                )
+                rows.append({
+                    "schema_version": 2,
+                    "action": "create_object",
+                    "object": {
+                        "model": "ClassificationEntry",
+                        "ref": entry.ref,
+                        "label": entry.name,
+                    },
+                    "match": match,
+                    "values": values,
+                    "confidence": "high",
+                    "reason": "Transcribed from the source classification.",
+                    "evidence": [
+                        item.as_json() for item in (*article.evidence, *entry.evidence)
+                    ],
+                })
                 for index, occurrence in enumerate(entry.occurrences, start=1):
                     occurrence_key = occurrence.key or f"{entry.key}:{index}"
                     page = occurrence.page or entry.page
@@ -650,34 +641,32 @@ class ClassificationBundleBuilder:
                         "tags": occurrence.tags,
                         "status": "valid",
                     }
-                    rows.append(
-                        {
-                            "schema_version": 2,
-                            "action": "create_object",
-                            "object": {
-                                "model": "OccurrenceRecord",
-                                "ref": f"occurrence:{article.key}:{occurrence_key}",
-                                "label": occurrence.locality,
-                            },
-                            "match": {
-                                "classification_entry": ce_value,
-                                "locality_text": occurrence.locality,
-                                "page": page,
-                                "basis": occurrence.basis.name,
-                            },
-                            "values": occurrence_values,
-                            "confidence": "high",
-                            "reason": "Occurrence explicitly recorded by the source.",
-                            "evidence": [
-                                item.as_json()
-                                for item in (
-                                    *article.evidence,
-                                    *entry.evidence,
-                                    *occurrence.evidence,
-                                )
-                            ],
-                        }
-                    )
+                    rows.append({
+                        "schema_version": 2,
+                        "action": "create_object",
+                        "object": {
+                            "model": "OccurrenceRecord",
+                            "ref": f"occurrence:{article.key}:{occurrence_key}",
+                            "label": occurrence.locality,
+                        },
+                        "match": {
+                            "classification_entry": ce_value,
+                            "locality_text": occurrence.locality,
+                            "page": page,
+                            "basis": occurrence.basis.name,
+                        },
+                        "values": occurrence_values,
+                        "confidence": "high",
+                        "reason": "Occurrence explicitly recorded by the source.",
+                        "evidence": [
+                            item.as_json()
+                            for item in (
+                                *article.evidence,
+                                *entry.evidence,
+                                *occurrence.evidence,
+                            )
+                        ],
+                    })
         for coverage in self.coverage:
             article = next(
                 item for item in self.articles if item.key == coverage.article_key
@@ -688,25 +677,23 @@ class ClassificationBundleBuilder:
                     "model": "ClassificationEntry",
                     "ref": f"ce:{coverage.article_key}:{coverage.parent_key}",
                 }
-            rows.append(
-                {
-                    "schema_version": 2,
-                    "action": "check_coverage",
-                    "scope": {"model": "ClassificationEntry", "where": where},
-                    "completeness": coverage.completeness,
-                    "covered_objects": [
-                        {
-                            "model": "ClassificationEntry",
-                            "ref": f"ce:{coverage.article_key}:{key}",
-                        }
-                        for key in coverage.covered_keys
-                    ],
-                    "unexpected": coverage.unexpected,
-                    "confidence": "high",
-                    "reason": coverage.reason,
-                    "evidence": [item.as_json() for item in coverage.evidence],
-                }
-            )
+            rows.append({
+                "schema_version": 2,
+                "action": "check_coverage",
+                "scope": {"model": "ClassificationEntry", "where": where},
+                "completeness": coverage.completeness,
+                "covered_objects": [
+                    {
+                        "model": "ClassificationEntry",
+                        "ref": f"ce:{coverage.article_key}:{key}",
+                    }
+                    for key in coverage.covered_keys
+                ],
+                "unexpected": coverage.unexpected,
+                "confidence": "high",
+                "reason": coverage.reason,
+                "evidence": [item.as_json() for item in coverage.evidence],
+            })
         return rows
 
     def write_jsonl(

@@ -61,13 +61,10 @@ def test_compare_classifies_material_changes_and_identifier_replacements() -> No
         "added": 1,
         "authority_changed": 1,
     }
-    assert [row["change_type"] for row in comparison.rows] == [
-        "renamed",
-        "taxonomy_changed",
-        "id_changed_same_name",
-        "removed",
-        "added",
-    ]
+    assert (
+        [row["change_type"] for row in comparison.rows]
+        == ["renamed", "taxonomy_changed", "id_changed_same_name", "removed", "added"]
+    )
     renamed = comparison.rows[0]
     assert renamed["changed_fields"] == "scientificName|genusName|authority"
     removed = comparison.rows[3]

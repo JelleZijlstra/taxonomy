@@ -24,9 +24,7 @@ from taxonomy import config
 from taxonomy.applicator import citation_group as citation_group_recommendations
 from taxonomy.applicator import generic as generic_recommendations
 from taxonomy.applicator.citation_group import CitationGroupSpec as CitationGroupSpec
-from taxonomy.applicator.citation_group import (
-    PlannedCitationGroup as PlannedCitationGroup,
-)
+from taxonomy.applicator.citation_group import PlannedCitationGroup as PlannedCitationGroup
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.constants import ArticleKind, ArticleType, NamingConvention, PersonType
 from taxonomy.db.helpers import trimdoi

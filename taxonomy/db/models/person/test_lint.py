@@ -157,10 +157,8 @@ def test_naming_convention_exact_matches_and_ignored_warning(
     cfg = LintConfig(autofix=False, interactive=False)
 
     assert list(lint.naming_convention.linter(person, cfg)) == [
-        (
-            "naming convention is unspecified, but family name 'Li' is also used "
-            "with naming conventions: chinese, pinyin"
-        )
+        "naming convention is unspecified, but family name 'Li' is also used "
+        "with naming conventions: chinese, pinyin"
     ]
     assert not list(lint.naming_convention(person, cfg))
     for family_name in ("Liu", "li", "Lí", "Smith"):
@@ -349,10 +347,8 @@ def test_orcid_profile_warns_on_public_name_mismatch(
     assert list(
         lint.orcid_profile.linter(person, LintConfig(autofix=False, interactive=False))
     ) == [
-        (
-            "ORCID 0000-0002-1694-233X public name 'John Jones' does not match "
-            "Person 'Jane Smith'"
-        )
+        "ORCID 0000-0002-1694-233X public name 'John Jones' does not match "
+        "Person 'Jane Smith'"
     ]
 
 
@@ -485,10 +481,8 @@ def test_orcid_works_warns_when_known_article_does_not_list_person(
     assert list(
         lint.orcid_works.linter(person, LintConfig(autofix=False, interactive=False))
     ) == [
-        (
-            "ORCID 0000-0002-1694-233X lists DOI 10.1234/example, but 'Jane Smith' "
-            "is not an author of Article 'example-paper'"
-        )
+        "ORCID 0000-0002-1694-233X lists DOI 10.1234/example, but 'Jane Smith' "
+        "is not an author of Article 'example-paper'"
     ]
 
 
@@ -612,11 +606,9 @@ def test_orcid_works_suggests_article_author_with_same_orcid(
     assert list(
         lint.orcid_works.linter(person, LintConfig(autofix=False, interactive=False))
     ) == [
-        (
-            "ORCID 0000-0001-9748-2947 lists DOI 10.1234/example, but "
-            "'N.C. Bennett' is not an author of Article 'example-paper'; article "
-            "author with the same ORCID: 'Nigel C. Bennett'"
-        )
+        "ORCID 0000-0001-9748-2947 lists DOI 10.1234/example, but "
+        "'N.C. Bennett' is not an author of Article 'example-paper'; article "
+        "author with the same ORCID: 'Nigel C. Bennett'"
     ]
 
 
@@ -661,11 +653,9 @@ def test_orcid_works_suggests_article_author_matching_public_name(
     assert list(
         lint.orcid_works.linter(person, LintConfig(autofix=False, interactive=False))
     ) == [
-        (
-            "ORCID 0000-0001-9748-2947 lists DOI 10.1234/example, but "
-            "'N.C. Bennett' is not an author of Article 'example-paper'; ORCID "
-            "public name matches article author: 'Nigel C. Bennett'"
-        )
+        "ORCID 0000-0001-9748-2947 lists DOI 10.1234/example, but "
+        "'N.C. Bennett' is not an author of Article 'example-paper'; ORCID "
+        "public name matches article author: 'Nigel C. Bennett'"
     ]
 
 

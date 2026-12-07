@@ -24,71 +24,67 @@ def _row(
     admin3_code: str = "",
     admin4_code: str = "",
 ) -> str:
-    return "\t".join(
-        (
-            str(geoname_id),
-            name,
-            ascii_name or name,
-            alternate_names,
-            str(latitude),
-            str(longitude),
-            feature_class,
-            feature_code,
-            country_code,
-            "",
-            admin1_code,
-            admin2_code,
-            admin3_code,
-            admin4_code,
-            str(population),
-            "",
-            "100",
-            "Europe/Paris",
-            "2026-01-01",
-        )
-    )
+    return "\t".join((
+        str(geoname_id),
+        name,
+        ascii_name or name,
+        alternate_names,
+        str(latitude),
+        str(longitude),
+        feature_class,
+        feature_code,
+        country_code,
+        "",
+        admin1_code,
+        admin2_code,
+        admin3_code,
+        admin4_code,
+        str(population),
+        "",
+        "100",
+        "Europe/Paris",
+        "2026-01-01",
+    ))
 
 
 @pytest.fixture
 def geonames_db(tmp_path: Path) -> Path:
     source = tmp_path / "allCountries.txt"
     source.write_text(
-        "\n".join(
-            (
-                _row(
-                    1,
-                    "Collobrières",
-                    43.2374,
-                    6.3089533,
-                    ascii_name="Collobrieres",
-                    alternate_names="Collobrières,Collobrieres",
-                    population=1967,
-                ),
-                _row(
-                    2,
-                    "Roc Meler",
-                    42.58765,
-                    1.7418,
-                    alternate_names="Roc Mele,Roc Mélé",
-                    country_code="AD",
-                    feature_class="T",
-                    feature_code="PK",
-                ),
-                _row(3, "Dateline East", 0, 179.99, country_code="FJ"),
-                _row(4, "Dateline West", 0, -179.99, country_code="FJ"),
-                _row(5, "Far Away", 45, 10),
-                _row(
-                    6,
-                    "Provence-Alpes-Côte d'Azur",
-                    44,
-                    6,
-                    feature_class="A",
-                    feature_code="ADM1",
-                    admin2_code="",
-                ),
-                _row(7, "Var", 43.4, 6.3, feature_class="A", feature_code="ADM2"),
-            )
-        )
+        "\n".join((
+            _row(
+                1,
+                "Collobrières",
+                43.2374,
+                6.3089533,
+                ascii_name="Collobrieres",
+                alternate_names="Collobrières,Collobrieres",
+                population=1967,
+            ),
+            _row(
+                2,
+                "Roc Meler",
+                42.58765,
+                1.7418,
+                alternate_names="Roc Mele,Roc Mélé",
+                country_code="AD",
+                feature_class="T",
+                feature_code="PK",
+            ),
+            _row(3, "Dateline East", 0, 179.99, country_code="FJ"),
+            _row(4, "Dateline West", 0, -179.99, country_code="FJ"),
+            _row(5, "Far Away", 45, 10),
+            _row(
+                6,
+                "Provence-Alpes-Côte d'Azur",
+                44,
+                6,
+                feature_class="A",
+                feature_code="ADM1",
+                admin2_code="",
+            ),
+            _row(7, "Var", 43.4, 6.3, feature_class="A", feature_code="ADM2"),
+        ))
         + "\n"
     )
     output = tmp_path / "geonames.sqlite"
@@ -129,15 +125,18 @@ def test_search_name_matches_primary_ascii_and_alternate(geonames_db: Path) -> N
     )
     alternate = geonames.search_name("Roc Mélé", country_code="AD", db_path=geonames_db)
 
-    assert [(match.record.geoname_id, match.match_kind) for match in primary] == [
-        (1, "name")
-    ]
-    assert [(match.record.geoname_id, match.match_kind) for match in ascii_matches] == [
-        (1, "name")
-    ]
-    assert [(match.record.geoname_id, match.match_kind) for match in alternate] == [
-        (2, "alternate_name")
-    ]
+    assert (
+        [(match.record.geoname_id, match.match_kind) for match in primary]
+        == [(1, "name")]
+    )
+    assert (
+        [(match.record.geoname_id, match.match_kind) for match in ascii_matches]
+        == [(1, "name")]
+    )
+    assert (
+        [(match.record.geoname_id, match.match_kind) for match in alternate]
+        == [(2, "alternate_name")]
+    )
 
 
 def test_search_name_applies_feature_filters(geonames_db: Path) -> None:
@@ -171,10 +170,10 @@ def test_get_administrative_hierarchy(geonames_db: Path) -> None:
 
     hierarchy = geonames.get_administrative_hierarchy(record, db_path=geonames_db)
 
-    assert [(item.feature_code, item.name) for item in hierarchy] == [
-        ("ADM1", "Provence-Alpes-Côte d'Azur"),
-        ("ADM2", "Var"),
-    ]
+    assert (
+        [(item.feature_code, item.name) for item in hierarchy]
+        == [("ADM1", "Provence-Alpes-Côte d'Azur"), ("ADM2", "Var")]
+    )
 
 
 def test_find_nearby_orders_and_filters_results(geonames_db: Path) -> None:

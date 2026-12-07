@@ -160,12 +160,10 @@ def match_country_features(
             candidates.extend(features_by_name.get(normalize_name(name), []))
         unique_candidates = {id(feature): feature for feature in candidates}
         if len(unique_candidates) != 1:
-            unmatched_regions.append(
-                (
-                    region.name,
-                    sorted({feature["properties"]["name"] for feature in candidates}),
-                )
-            )
+            unmatched_regions.append((
+                region.name,
+                sorted({feature["properties"]["name"] for feature in candidates}),
+            ))
             continue
         feature = next(iter(unique_candidates.values()))
         if id(feature) in used_feature_ids:
@@ -216,19 +214,17 @@ def make_feature_collection(feature: dict[str, Any]) -> dict[str, Any]:
     props = feature["properties"]
     return {
         "type": "FeatureCollection",
-        "features": [
-            {
-                "type": "Feature",
-                "geometry": feature["geometry"],
-                "properties": {
-                    "source": SOURCE_NAME,
-                    "name": props.get("name"),
-                    "name_en": props.get("name_en"),
-                    "iso_3166_2": props.get("iso_3166_2"),
-                    "natural_earth_adm1_code": props.get("adm1_code"),
-                },
-            }
-        ],
+        "features": [{
+            "type": "Feature",
+            "geometry": feature["geometry"],
+            "properties": {
+                "source": SOURCE_NAME,
+                "name": props.get("name"),
+                "name_en": props.get("name_en"),
+                "iso_3166_2": props.get("iso_3166_2"),
+                "natural_earth_adm1_code": props.get("adm1_code"),
+            },
+        }],
     }
 
 

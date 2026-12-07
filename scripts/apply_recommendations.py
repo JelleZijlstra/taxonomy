@@ -725,18 +725,16 @@ def read_recommendations(path: Path) -> Recommendations:
             staged_file_recommendations.RecommendationError,
         ) as exc:
             raise RecommendationError(str(exc)) from exc
-    if not any(
-        (
-            article_rows,
-            generic_rows,
-            location_rows,
-            type_rows,
-            taxon_rows,
-            coverage_rows,
-            item_file_rows,
-            staged_file_rows,
-        )
-    ):
+    if not any((
+        article_rows,
+        generic_rows,
+        location_rows,
+        type_rows,
+        taxon_rows,
+        coverage_rows,
+        item_file_rows,
+        staged_file_rows,
+    )):
         raise RecommendationError("recommendation file contains no rows")
     _validate_location_rows(location_rows)
     _validate_type_locality_rows(type_rows)
@@ -847,18 +845,16 @@ def print_review(
             print()
         print("COVERAGE ASSERTIONS")
         coverage_recommendations.print_review_table(coverage_rows)
-    if not any(
-        (
-            article_rows,
-            item_file_rows,
-            staged_file_rows,
-            generic_rows,
-            location_rows,
-            type_rows,
-            taxon_rows,
-            coverage_rows,
-        )
-    ):
+    if not any((
+        article_rows,
+        item_file_rows,
+        staged_file_rows,
+        generic_rows,
+        location_rows,
+        type_rows,
+        taxon_rows,
+        coverage_rows,
+    )):
         print("No recommendations match the requested actions.")
 
 
@@ -2253,18 +2249,16 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         begin_output()
         print_manual_reviews(recommendations)
 
-    run_dry_run = args.dry_run or not any(
-        (
-            args.review,
-            args.review_manual,
-            args.review_classification,
-            args.review_reconciliation,
-            args.apply,
-            args.review_each,
-            args.edit_manual,
-            args.virtual_lint_issues_only,
-        )
-    )
+    run_dry_run = args.dry_run or not any((
+        args.review,
+        args.review_manual,
+        args.review_classification,
+        args.review_reconciliation,
+        args.apply,
+        args.review_each,
+        args.edit_manual,
+        args.virtual_lint_issues_only,
+    ))
     needs_complete_plan = bool(
         run_dry_run
         or args.apply

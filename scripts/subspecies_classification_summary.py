@@ -415,27 +415,27 @@ def collect_other_treatments(
         if species is None or epithet is None:
             continue
         if ce.rank is Rank.species:
-            species_names[(species, article)].add(epithet)
+            species_names[species, article].add(epithet)
         else:
-            subspecies[(species, article)].add(epithet)
+            subspecies[species, article].add(epithet)
 
     by_species: dict[Taxon, list[OtherTreatment]] = defaultdict(list)
     all_keys = subspecies.keys() | species_names.keys()
     for species, article in all_keys:
-        species_epithets = species_names[(species, article)]
+        species_epithets = species_names[species, article]
         current_non_nominotypical = {
             epithet
             for epithet in current_subspecies_for_species(species)
             if epithet != species.valid_name.split()[-1]
         }
-        if not subspecies[(species, article)] and not (
+        if not subspecies[species, article] and not (
             species_epithets & current_non_nominotypical
         ):
             continue
         by_species[species].append(
             OtherTreatment(
                 article=article,
-                subspecies=tuple(subspecies[(species, article)]),
+                subspecies=tuple(subspecies[species, article]),
                 species=tuple(species_epithets),
             )
         )
@@ -489,24 +489,22 @@ def build_rows(other_min_year: int) -> list[dict[str, str]]:
         unresolved_issue = find_unresolved_issue(
             species=taxon, current=current, classifications=classifications, other=other
         )
-        rows.append(
-            {
-                "species_name": taxon.valid_name,
-                "order": taxon.parent_of_rank(Rank.order).valid_name,
-                "family": taxon.parent_of_rank(Rank.family).valid_name,
-                "unresolved_issue": unresolved_issue,
-                "current_subspecies": format_epithets(current),
-                "msw3_subspecies": format_epithets(msw3),
-                "hmw_subspecies": format_epithets(hmw),
-                "batnames_subspecies": format_epithets(batnames),
-                "other_subspecies": "; ".join(
-                    treatment.format_summary() for treatment in other
-                ),
-                "other_refs": "\n".join(
-                    treatment.format_reference() for treatment in other
-                ),
-            }
-        )
+        rows.append({
+            "species_name": taxon.valid_name,
+            "order": taxon.parent_of_rank(Rank.order).valid_name,
+            "family": taxon.parent_of_rank(Rank.family).valid_name,
+            "unresolved_issue": unresolved_issue,
+            "current_subspecies": format_epithets(current),
+            "msw3_subspecies": format_epithets(msw3),
+            "hmw_subspecies": format_epithets(hmw),
+            "batnames_subspecies": format_epithets(batnames),
+            "other_subspecies": "; ".join(
+                treatment.format_summary() for treatment in other
+            ),
+            "other_refs": "\n".join(
+                treatment.format_reference() for treatment in other
+            ),
+        })
     return rows
 
 

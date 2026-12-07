@@ -218,18 +218,16 @@ def test_get_distance_to_line_segment() -> None:
 
 
 def test_geojson_polygon_holes_and_multipolygons() -> None:
-    geometry = coordinates.parse_geojson_geometry(
-        {
-            "type": "MultiPolygon",
-            "coordinates": [
-                [
-                    [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
-                    [[4, 4], [6, 4], [6, 6], [4, 6], [4, 4]],
-                ],
-                [[[20, 20], [22, 20], [22, 22], [20, 22], [20, 20]]],
+    geometry = coordinates.parse_geojson_geometry({
+        "type": "MultiPolygon",
+        "coordinates": [
+            [
+                [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+                [[4, 4], [6, 4], [6, 6], [4, 6], [4, 4]],
             ],
-        }
-    )
+            [[[20, 20], [22, 20], [22, 22], [20, 22], [20, 20]]],
+        ],
+    })
 
     assert coordinates.is_in_geometry(coordinates.Point(2, 2), geometry)
     assert not coordinates.is_in_geometry(coordinates.Point(5, 5), geometry)
@@ -244,12 +242,10 @@ def test_geojson_polygon_holes_and_multipolygons() -> None:
 
 
 def test_geojson_polygon_crossing_antimeridian() -> None:
-    geometry = coordinates.parse_geojson_geometry(
-        {
-            "type": "Polygon",
-            "coordinates": [[[179, -1], [-179, -1], [-179, 1], [179, 1], [179, -1]]],
-        }
-    )
+    geometry = coordinates.parse_geojson_geometry({
+        "type": "Polygon",
+        "coordinates": [[[179, -1], [-179, -1], [-179, 1], [179, 1], [179, -1]]],
+    })
 
     assert coordinates.is_in_geometry(coordinates.Point(179.5, 0), geometry)
     assert coordinates.is_in_geometry(coordinates.Point(-179.5, 0), geometry)
@@ -263,12 +259,10 @@ def test_geometry_is_within_geometry_uses_metric_tolerance() -> None:
     inside = coordinates.parse_geojson_geometry(
         {"type": "Polygon", "coordinates": [[[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]]]}
     )
-    near_boundary = coordinates.parse_geojson_geometry(
-        {
-            "type": "Polygon",
-            "coordinates": [[[3, 1], [4.004, 1], [4.004, 2], [3, 2], [3, 1]]],
-        }
-    )
+    near_boundary = coordinates.parse_geojson_geometry({
+        "type": "Polygon",
+        "coordinates": [[[3, 1], [4.004, 1], [4.004, 2], [3, 2], [3, 1]]],
+    })
     outside = coordinates.parse_geojson_geometry(
         {"type": "Polygon", "coordinates": [[[5, 1], [6, 1], [6, 2], [5, 2], [5, 1]]]}
     )
@@ -282,37 +276,27 @@ def test_geometry_is_within_geometry_uses_metric_tolerance() -> None:
 
 
 def test_geometry_is_within_geometry_preserves_holes_and_antimeridian() -> None:
-    outer_with_hole = coordinates.parse_geojson_geometry(
-        {
-            "type": "Polygon",
-            "coordinates": [
-                [[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]],
-                [[1, 1], [3, 1], [3, 3], [1, 3], [1, 1]],
-            ],
-        }
-    )
-    inside_hole = coordinates.parse_geojson_geometry(
-        {
-            "type": "Polygon",
-            "coordinates": [
-                [[1.5, 1.5], [2.5, 1.5], [2.5, 2.5], [1.5, 2.5], [1.5, 1.5]]
-            ],
-        }
-    )
-    across_antimeridian = coordinates.parse_geojson_geometry(
-        {
-            "type": "Polygon",
-            "coordinates": [[[179, -2], [-179, -2], [-179, 2], [179, 2], [179, -2]]],
-        }
-    )
-    inside_across_antimeridian = coordinates.parse_geojson_geometry(
-        {
-            "type": "Polygon",
-            "coordinates": [
-                [[179.5, -1], [-179.5, -1], [-179.5, 1], [179.5, 1], [179.5, -1]]
-            ],
-        }
-    )
+    outer_with_hole = coordinates.parse_geojson_geometry({
+        "type": "Polygon",
+        "coordinates": [
+            [[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]],
+            [[1, 1], [3, 1], [3, 3], [1, 3], [1, 1]],
+        ],
+    })
+    inside_hole = coordinates.parse_geojson_geometry({
+        "type": "Polygon",
+        "coordinates": [[[1.5, 1.5], [2.5, 1.5], [2.5, 2.5], [1.5, 2.5], [1.5, 1.5]]],
+    })
+    across_antimeridian = coordinates.parse_geojson_geometry({
+        "type": "Polygon",
+        "coordinates": [[[179, -2], [-179, -2], [-179, 2], [179, 2], [179, -2]]],
+    })
+    inside_across_antimeridian = coordinates.parse_geojson_geometry({
+        "type": "Polygon",
+        "coordinates": [
+            [[179.5, -1], [-179.5, -1], [-179.5, 1], [179.5, 1], [179.5, -1]]
+        ],
+    })
 
     assert not coordinates.geometry_is_within_geometry(inside_hole, outer_with_hole)
     assert coordinates.geometry_is_within_geometry(
@@ -321,15 +305,13 @@ def test_geometry_is_within_geometry_preserves_holes_and_antimeridian() -> None:
 
 
 def test_geometry_does_not_contain_box_spanning_disconnected_parts() -> None:
-    geometry = coordinates.parse_geojson_geometry(
-        {
-            "type": "MultiPolygon",
-            "coordinates": [
-                [[[0, 0], [4, 0], [4, 10], [0, 10], [0, 0]]],
-                [[[6, 0], [10, 0], [10, 10], [6, 10], [6, 0]]],
-            ],
-        }
-    )
+    geometry = coordinates.parse_geojson_geometry({
+        "type": "MultiPolygon",
+        "coordinates": [
+            [[[0, 0], [4, 0], [4, 10], [0, 10], [0, 0]]],
+            [[[6, 0], [10, 0], [10, 10], [6, 10], [6, 0]]],
+        ],
+    })
 
     assert not coordinates.geometry_contains_box(
         geometry,
@@ -462,8 +444,6 @@ def test_check_extent_in_region_overlap_and_full_containment(
             extent, expected, require_full_containment=True
         )
     ) == [
-        (
-            "coordinate extent CoordinateExtent(latitude=3°N-5°N, "
-            "longitude=3°E-5°E) extends outside Expected State"
-        )
+        "coordinate extent CoordinateExtent(latitude=3°N-5°N, "
+        "longitude=3°E-5°E) extends outside Expected State"
     ]

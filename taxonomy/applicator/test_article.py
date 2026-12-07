@@ -826,10 +826,10 @@ def test_execute_creates_volume_before_chapter_and_only_installs_chapter_pdf(
 
     volume_action, chapter_action = plan.actions
     volume = created[0][2]
-    assert [name for name, _values, _article in created] == [
-        volume_action.recommendation.name,
-        chapter_action.recommendation.name,
-    ]
+    assert (
+        [name for name, _values, _article in created]
+        == [volume_action.recommendation.name, chapter_action.recommendation.name]
+    )
     assert created[0][1]["kind"] is ArticleKind.no_copy
     assert created[0][1]["path"] is None
     assert created[1][1]["parent"] is volume
@@ -896,10 +896,10 @@ def test_build_plan_orders_forward_typed_parent_reference(tmp_path: Path) -> Non
         expand_doi=lambda _doi: {},
     )
 
-    assert [action.recommendation.ref for action in plan.actions] == [
-        "volume",
-        "chapter",
-    ]
+    assert (
+        [action.recommendation.ref for action in plan.actions]
+        == ["volume", "chapter"]
+    )
 
 
 def test_author_refs_share_article_people_in_proposals_and_execution(

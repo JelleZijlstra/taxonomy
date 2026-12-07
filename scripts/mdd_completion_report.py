@@ -181,53 +181,41 @@ def print_species_stats(species: Data) -> None:
     print("\nMDD species sheet")
     print(f"{len(species)} total species")
     print("Type data (denominator: all species)")
-    print_coverage(
-        [
-            coverage(
-                "Type locality", species, lambda row: has_any(row, "typeLocality")
-            ),
-            *coordinate_coverage(
-                species, "typeLocalityLatitude", "typeLocalityLongitude"
-            ),
-            coverage("Type voucher", species, lambda row: has_any(row, "typeVoucher")),
-            coverage("Type kind", species, lambda row: has_any(row, "typeKind")),
-            coverage(
-                "Type voucher URI", species, lambda row: has_any(row, "typeVoucherURIs")
-            ),
-        ]
-    )
+    print_coverage([
+        coverage("Type locality", species, lambda row: has_any(row, "typeLocality")),
+        *coordinate_coverage(species, "typeLocalityLatitude", "typeLocalityLongitude"),
+        coverage("Type voucher", species, lambda row: has_any(row, "typeVoucher")),
+        coverage("Type kind", species, lambda row: has_any(row, "typeKind")),
+        coverage(
+            "Type voucher URI", species, lambda row: has_any(row, "typeVoucherURIs")
+        ),
+    ])
     print("Other nomenclatural data (denominator: all species)")
-    print_coverage(
-        [
-            coverage(
-                "Original name combination",
-                species,
-                lambda row: has_any(row, "originalNameCombination"),
-            ),
-            coverage(
-                "Authority citation",
-                species,
-                lambda row: has_any(row, "authoritySpeciesCitation"),
-            ),
-            coverage(
-                "Authority link",
-                species,
-                lambda row: has_any(row, "authoritySpeciesLink"),
-            ),
-        ]
-    )
+    print_coverage([
+        coverage(
+            "Original name combination",
+            species,
+            lambda row: has_any(row, "originalNameCombination"),
+        ),
+        coverage(
+            "Authority citation",
+            species,
+            lambda row: has_any(row, "authoritySpeciesCitation"),
+        ),
+        coverage(
+            "Authority link", species, lambda row: has_any(row, "authoritySpeciesLink")
+        ),
+    ])
 
 
 def print_names_stats(names: Data) -> None:
     need_types = [row for row in names if needs_type_data(row)]
-    unknown_statuses = sorted(
-        {
-            status
-            for row in names
-            for status in get_nomenclature_statuses(row)
-            if status not in NomenclatureStatus.__members__
-        }
-    )
+    unknown_statuses = sorted({
+        status
+        for row in names
+        for status in get_nomenclature_statuses(row)
+        if status not in NomenclatureStatus.__members__
+    })
 
     print("\nMDD names sheet")
     print(f"{len(names)} total names")
@@ -240,72 +228,62 @@ def print_names_stats(names: Data) -> None:
         )
 
     print("Type data (denominator: names that establish type data)")
-    print_coverage(
-        [
-            coverage(
-                "Any type locality text",
-                need_types,
-                lambda row: has_any(
-                    row,
-                    "MDD_original_type_locality",
-                    "MDD_unchecked_type_locality",
-                    "MDD_emended_type_locality",
-                ),
+    print_coverage([
+        coverage(
+            "Any type locality text",
+            need_types,
+            lambda row: has_any(
+                row,
+                "MDD_original_type_locality",
+                "MDD_unchecked_type_locality",
+                "MDD_emended_type_locality",
             ),
-            coverage(
-                "Original type locality",
-                need_types,
-                lambda row: has_any(row, "MDD_original_type_locality"),
-            ),
-            *coordinate_coverage(need_types, "MDD_type_latitude", "MDD_type_longitude"),
-            coverage(
-                "Type country", need_types, lambda row: has_any(row, "MDD_type_country")
-            ),
-            coverage(
-                "Type specimen", need_types, lambda row: has_any(row, "MDD_holotype")
-            ),
-            coverage(
-                "Type kind", need_types, lambda row: has_any(row, "MDD_type_kind")
-            ),
-            coverage(
-                "Type specimen link",
-                need_types,
-                lambda row: has_any(row, "MDD_type_specimen_link"),
-            ),
-        ]
-    )
+        ),
+        coverage(
+            "Original type locality",
+            need_types,
+            lambda row: has_any(row, "MDD_original_type_locality"),
+        ),
+        *coordinate_coverage(need_types, "MDD_type_latitude", "MDD_type_longitude"),
+        coverage(
+            "Type country", need_types, lambda row: has_any(row, "MDD_type_country")
+        ),
+        coverage("Type specimen", need_types, lambda row: has_any(row, "MDD_holotype")),
+        coverage("Type kind", need_types, lambda row: has_any(row, "MDD_type_kind")),
+        coverage(
+            "Type specimen link",
+            need_types,
+            lambda row: has_any(row, "MDD_type_specimen_link"),
+        ),
+    ])
     print("Other nomenclatural data (denominator: all names)")
-    print_coverage(
-        [
-            coverage(
-                "Nomenclature status",
-                names,
-                lambda row: has_any(row, "MDD_nomenclature_status"),
+    print_coverage([
+        coverage(
+            "Nomenclature status",
+            names,
+            lambda row: has_any(row, "MDD_nomenclature_status"),
+        ),
+        coverage(
+            "Original name combination",
+            names,
+            lambda row: has_any(row, "MDD_original_combination"),
+        ),
+        coverage(
+            "Authority citation (checked or unchecked)",
+            names,
+            lambda row: has_any(
+                row, "MDD_authority_citation", "MDD_unchecked_authority_citation"
             ),
-            coverage(
-                "Original name combination",
-                names,
-                lambda row: has_any(row, "MDD_original_combination"),
-            ),
-            coverage(
-                "Authority citation (checked or unchecked)",
-                names,
-                lambda row: has_any(
-                    row, "MDD_authority_citation", "MDD_unchecked_authority_citation"
-                ),
-            ),
-            coverage(
-                "Authority page", names, lambda row: has_any(row, "MDD_authority_page")
-            ),
-            coverage(
-                "Authority link",
-                names,
-                lambda row: has_any(
-                    row, "MDD_authority_link", "MDD_authority_page_link"
-                ),
-            ),
-        ]
-    )
+        ),
+        coverage(
+            "Authority page", names, lambda row: has_any(row, "MDD_authority_page")
+        ),
+        coverage(
+            "Authority link",
+            names,
+            lambda row: has_any(row, "MDD_authority_link", "MDD_authority_page_link"),
+        ),
+    ])
 
 
 def print_percentage(column: str | list[str], names: Data) -> None:

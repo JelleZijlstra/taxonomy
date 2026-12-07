@@ -443,15 +443,13 @@ def _classify_pdf_with_gpt_via_responses(pdf_path: Path, *, api_key: str) -> _Ve
     )
     body = {
         "model": "gpt-5.2",
-        "input": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "input_text", "text": system_instructions},
-                    {"type": "input_file", "file_id": file_id},
-                ],
-            }
-        ],
+        "input": [{
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": system_instructions},
+                {"type": "input_file", "file_id": file_id},
+            ],
+        }],
         "max_output_tokens": 500,
     }
     r2 = httpx.post(

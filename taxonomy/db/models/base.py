@@ -1322,7 +1322,7 @@ class BaseModel(Model):
             for attribute, typ in tag._attributes.items():
                 if isinstance(typ, type) and issubclass(typ, BaseModel):
                     completer = get_completer(typ, None)
-                    completers[(tag, attribute)] = completer
+                    completers[tag, attribute] = completer
         return completers
 
     @classmethod

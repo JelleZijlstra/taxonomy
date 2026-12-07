@@ -90,34 +90,30 @@ def get_name_variants(result: SearchResult | BoundaryResult) -> set[str]:
     }
 
 
-_GEOCODEJSON_ADDRESS_FIELDS = frozenset(
-    {
-        "housenumber",
-        "street",
-        "locality",
-        "district",
-        "postcode",
-        "city",
-        "county",
-        "state",
-        "country",
-        "country_code",
-    }
-)
+_GEOCODEJSON_ADDRESS_FIELDS = frozenset({
+    "housenumber",
+    "street",
+    "locality",
+    "district",
+    "postcode",
+    "city",
+    "county",
+    "state",
+    "country",
+    "country_code",
+})
 
 
 def _search_url(query: str, *, limit: int) -> str:
     return str(
         httpx.URL(f"{BASE_URL}/search").copy_with(
-            params=httpx.QueryParams(
-                {
-                    "q": query,
-                    "format": "jsonv2",
-                    "addressdetails": "1",
-                    "limit": str(limit),
-                    "accept-language": "en",
-                }
-            )
+            params=httpx.QueryParams({
+                "q": query,
+                "format": "jsonv2",
+                "addressdetails": "1",
+                "limit": str(limit),
+                "accept-language": "en",
+            })
         )
     )
 
@@ -164,15 +160,13 @@ def _search_geocodejson(
 ) -> list[GeocodeResult]:
     url = str(
         httpx.URL(f"{BASE_URL}/search").copy_with(
-            params=httpx.QueryParams(
-                {
-                    **search_params,
-                    "format": "geocodejson",
-                    "addressdetails": "1",
-                    "limit": str(limit),
-                    "accept-language": "en",
-                }
-            )
+            params=httpx.QueryParams({
+                **search_params,
+                "format": "geocodejson",
+                "addressdetails": "1",
+                "limit": str(limit),
+                "accept-language": "en",
+            })
         )
     )
     data = json.loads(get_nominatim_data(url))
@@ -190,15 +184,13 @@ def _lookup_url(osm_type: str, osm_id: int) -> str | None:
         return None
     return str(
         httpx.URL(f"{BASE_URL}/lookup").copy_with(
-            params=httpx.QueryParams(
-                {
-                    "osm_ids": f"{type_code}{osm_id}",
-                    "format": "jsonv2",
-                    "addressdetails": "1",
-                    "namedetails": "1",
-                    "accept-language": "en",
-                }
-            )
+            params=httpx.QueryParams({
+                "osm_ids": f"{type_code}{osm_id}",
+                "format": "jsonv2",
+                "addressdetails": "1",
+                "namedetails": "1",
+                "accept-language": "en",
+            })
         )
     )
 
@@ -234,13 +226,11 @@ def lookup_many(
 ) -> dict[tuple[str, int], SearchResult]:
     """Look up OSM objects in batches supported by Nominatim's lookup API."""
     references = tuple(dict.fromkeys(osm_references))
-    invalid_types = sorted(
-        {
-            osm_type
-            for osm_type, _ in references
-            if osm_type not in {"node", "way", "relation"}
-        }
-    )
+    invalid_types = sorted({
+        osm_type
+        for osm_type, _ in references
+        if osm_type not in {"node", "way", "relation"}
+    })
     if invalid_types:
         raise ValueError(f"unsupported OSM object types: {invalid_types}")
     if any(osm_id <= 0 for _, osm_id in references):
@@ -252,19 +242,16 @@ def lookup_many(
         chunk = references[start : start + 50]
         url = str(
             httpx.URL(f"{BASE_URL}/lookup").copy_with(
-                params=httpx.QueryParams(
-                    {
-                        "osm_ids": ",".join(
-                            f"{type_codes[osm_type]}{osm_id}"
-                            for osm_type, osm_id in chunk
-                        ),
-                        "format": "jsonv2",
-                        "addressdetails": "1",
-                        "extratags": "1",
-                        "namedetails": "1",
-                        "accept-language": "en",
-                    }
-                )
+                params=httpx.QueryParams({
+                    "osm_ids": ",".join(
+                        f"{type_codes[osm_type]}{osm_id}" for osm_type, osm_id in chunk
+                    ),
+                    "format": "jsonv2",
+                    "addressdetails": "1",
+                    "extratags": "1",
+                    "namedetails": "1",
+                    "accept-language": "en",
+                })
             )
         )
         data = json.loads(get_nominatim_data(url))
@@ -298,17 +285,15 @@ def lookup_boundary(
         return None
     url = str(
         httpx.URL(f"{BASE_URL}/lookup").copy_with(
-            params=httpx.QueryParams(
-                {
-                    "osm_ids": f"{type_code}{osm_id}",
-                    "format": "jsonv2",
-                    "addressdetails": "0",
-                    "namedetails": "1",
-                    "polygon_geojson": "1",
-                    "polygon_threshold": str(polygon_threshold),
-                    "accept-language": "en",
-                }
-            )
+            params=httpx.QueryParams({
+                "osm_ids": f"{type_code}{osm_id}",
+                "format": "jsonv2",
+                "addressdetails": "0",
+                "namedetails": "1",
+                "polygon_geojson": "1",
+                "polygon_threshold": str(polygon_threshold),
+                "accept-language": "en",
+            })
         )
     )
     content = get_cached_value(CacheDomain.nominatim, url)
@@ -367,17 +352,15 @@ def reverse(point: coordinates.Point, *, zoom: int = 5) -> ReverseResult | None:
     """Return the nearest Nominatim address for a coordinate."""
     url = str(
         httpx.URL(f"{BASE_URL}/reverse").copy_with(
-            params=httpx.QueryParams(
-                {
-                    "lat": str(point.latitude),
-                    "lon": str(point.longitude),
-                    "format": "geocodejson",
-                    "addressdetails": "1",
-                    "layer": "address",
-                    "zoom": str(zoom),
-                    "accept-language": "en",
-                }
-            )
+            params=httpx.QueryParams({
+                "lat": str(point.latitude),
+                "lon": str(point.longitude),
+                "format": "geocodejson",
+                "addressdetails": "1",
+                "layer": "address",
+                "zoom": str(zoom),
+                "accept-language": "en",
+            })
         )
     )
     data = json.loads(get_nominatim_data(url))
