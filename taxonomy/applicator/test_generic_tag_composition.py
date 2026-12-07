@@ -40,24 +40,14 @@ def test_tag_edits_preserve_other_family_tags(
             },
         ]
     else:
-        data = [
-            {
-                **common,
-                "action": "update_object",
-                "changes": [
-                    {
-                        "operation": "remove",
-                        "field": "type_tags",
-                        "value": old.serialize(),
-                    },
-                    {
-                        "operation": "add",
-                        "field": "type_tags",
-                        "value": new.serialize(),
-                    },
-                ],
-            }
-        ]
+        data = [{
+            **common,
+            "action": "update_object",
+            "changes": [
+                {"operation": "remove", "field": "type_tags", "value": old.serialize()},
+                {"operation": "add", "field": "type_tags", "value": new.serialize()},
+            ],
+        }]
     plan = generic.build_plan(
         [generic.parse_recommendation(row, i) for i, row in enumerate(data, 1)],
         model_registry={"Name": Name},

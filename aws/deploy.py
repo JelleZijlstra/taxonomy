@@ -44,19 +44,17 @@ def run_rsync(options: Options, local_path: Path, remote_path: str) -> None:
 
     The destination must not be a live file: an interrupted upload leaves it partial.
     """
-    ssh_command = shlex.join(
-        [
-            "ssh",
-            "-i",
-            str(options.pem_file),
-            "-o",
-            "ConnectTimeout=30",
-            "-o",
-            "ServerAliveInterval=30",
-            "-o",
-            "ServerAliveCountMax=3",
-        ]
-    )
+    ssh_command = shlex.join([
+        "ssh",
+        "-i",
+        str(options.pem_file),
+        "-o",
+        "ConnectTimeout=30",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=3",
+    ])
     command = [
         "rsync",
         "--times",

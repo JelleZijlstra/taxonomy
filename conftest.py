@@ -34,12 +34,10 @@ def _isolated_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for model in BaseModel.call_sign_to_model.values():
         if not model.clirm_fields:
             continue
-        columns = ", ".join(
-            [
-                '"id" INTEGER PRIMARY KEY',
-                *(f'"{field.name}"' for field in model.clirm_fields.values()),
-            ]
-        )
+        columns = ", ".join([
+            '"id" INTEGER PRIMARY KEY',
+            *(f'"{field.name}"' for field in model.clirm_fields.values()),
+        ])
         connection.execute(f'CREATE TABLE "{model.clirm_table_name}" ({columns})')
     connection.execute("PRAGMA query_only = ON")
     monkeypatch.setattr(BaseModel.clirm, "_conn", connection)

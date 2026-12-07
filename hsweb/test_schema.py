@@ -103,10 +103,8 @@ def test_location_plss_map_uses_coordinate_extent(
         assert parsed.path == "/apps/mapviewer/index.html"
         assert parse_qs(parsed.query) == {
             "url": [
-                (
-                    "https://gis.blm.gov/arcgis/rest/services/Cadastral/"
-                    "BLM_Natl_PLSS_CadNSDI/MapServer"
-                )
+                "https://gis.blm.gov/arcgis/rest/services/Cadastral/"
+                "BLM_Natl_PLSS_CadNSDI/MapServer"
             ],
             "mapOnly": ["true"],
             **expected_view,
@@ -229,11 +227,9 @@ def test_model_lookup_handles_valid_deleted_and_redirected_locations(
         assert result.data == {"byCallSign": []}
     else:
         assert result.data == {
-            "byCallSign": [
-                {
-                    "oid": 1,
-                    "pageTitle": "Sibube",
-                    "redirectUrl": "/l/2" if status is LocationStatus.alias else None,
-                }
-            ]
+            "byCallSign": [{
+                "oid": 1,
+                "pageTitle": "Sibube",
+                "redirectUrl": "/l/2" if status is LocationStatus.alias else None,
+            }]
         }

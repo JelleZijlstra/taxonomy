@@ -374,12 +374,10 @@ def test_infer_author_orcids_from_orcid_warns_on_unmatched_profile(
     )
 
     assert issues == [
-        (
-            "ORCID DOI author does not match an article author: "
-            "John Jones (0000-0002-1694-233X; given names 'John'; family name "
-            "'Jones'); closest article author: 'Jane Smith' (given names 'Jane'; "
-            "family name 'Smith')"
-        )
+        "ORCID DOI author does not match an article author: "
+        "John Jones (0000-0002-1694-233X; given names 'John'; family name "
+        "'Jones'); closest article author: 'Jane Smith' (given names 'Jane'; "
+        "family name 'Smith')"
     ]
 
 
@@ -678,10 +676,8 @@ def test_infer_author_orcids_warns_on_author_sequence_mismatch(
     )
 
     assert issues == [
-        (
-            "DOI author mismatch blocks ORCID inference: position 1: "
-            "DOI 'Jane Jones', article 'Jane Smith'"
-        )
+        "DOI author mismatch blocks ORCID inference: position 1: "
+        "DOI 'Jane Jones', article 'Jane Smith'"
     ]
 
 

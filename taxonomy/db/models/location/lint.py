@@ -44,26 +44,24 @@ _OSM_CATEGORY_PRIORITY = {
 }
 _POSSIBLE_GENERAL_NOMINATIM_FEATURES = {
     "boundary": frozenset({"protected_area"}),
-    "natural": frozenset(
-        {
-            "bay",
-            "fell",
-            "glacier",
-            "grassland",
-            "heath",
-            "mountain_range",
-            "peninsula",
-            "plateau",
-            "reef",
-            "ridge",
-            "scrub",
-            "strait",
-            "valley",
-            "water",
-            "wetland",
-            "wood",
-        }
-    ),
+    "natural": frozenset({
+        "bay",
+        "fell",
+        "glacier",
+        "grassland",
+        "heath",
+        "mountain_range",
+        "peninsula",
+        "plateau",
+        "reef",
+        "ridge",
+        "scrub",
+        "strait",
+        "valley",
+        "water",
+        "wetland",
+        "wood",
+    }),
     "place": frozenset({"archipelago", "atoll", "island", "islet", "region"}),
     "water": frozenset({"lake"}),
     "waterway": frozenset({"flowline", "river", "stream", "tidal_channel"}),
@@ -71,62 +69,56 @@ _POSSIBLE_GENERAL_NOMINATIM_FEATURES = {
 _POSSIBLE_GENERAL_ADMINISTRATIVE_FEATURES = frozenset(
     {"administrative", "historic:administrative", "political"}
 )
-_POSSIBLE_GENERAL_GEOGRAPHIC_NAME_WORDS = frozenset(
-    {
-        "archipelago",
-        "atoll",
-        "basin",
-        "bay",
-        "coast",
-        "desert",
-        "forest",
-        "gulf",
-        "highlands",
-        "island",
-        "islands",
-        "lake",
-        "lowlands",
-        "mountains",
-        "peninsula",
-        "plain",
-        "plains",
-        "plateau",
-        "range",
-        "ridge",
-        "river",
-        "stream",
-        "valley",
-        "watershed",
-    }
-)
-_POSSIBLE_GENERAL_ADMINISTRATIVE_NAME_WORDS = frozenset(
-    {
-        "canton",
-        "county",
-        "department",
-        "district",
-        "municipality",
-        "oblast",
-        "parish",
-        "prefecture",
-        "province",
-        "region",
-        "state",
-        "territory",
-    }
-)
-_NOMINATIM_SETTLEMENT_FEATURES = frozenset(
-    {
-        "city",
-        "hamlet",
-        "locality",
-        "neighbourhood",
-        "quarter",
-        "suburb",
-        "town",
-        "village",
-    }
-)
+_POSSIBLE_GENERAL_GEOGRAPHIC_NAME_WORDS = frozenset({
+    "archipelago",
+    "atoll",
+    "basin",
+    "bay",
+    "coast",
+    "desert",
+    "forest",
+    "gulf",
+    "highlands",
+    "island",
+    "islands",
+    "lake",
+    "lowlands",
+    "mountains",
+    "peninsula",
+    "plain",
+    "plains",
+    "plateau",
+    "range",
+    "ridge",
+    "river",
+    "stream",
+    "valley",
+    "watershed",
+})
+_POSSIBLE_GENERAL_ADMINISTRATIVE_NAME_WORDS = frozenset({
+    "canton",
+    "county",
+    "department",
+    "district",
+    "municipality",
+    "oblast",
+    "parish",
+    "prefecture",
+    "province",
+    "region",
+    "state",
+    "territory",
+})
+_NOMINATIM_SETTLEMENT_FEATURES = frozenset({
+    "city",
+    "hamlet",
+    "locality",
+    "neighbourhood",
+    "quarter",
+    "suburb",
+    "town",
+    "village",
+})
 _POSSIBLE_GENERAL_MINIMUM_RADIUS_KM = 10
 _GEONAMES_COUNTRY_FEATURE_CODES = {"PCLI", "PCLD", "PCLF", "PCLIX", "PCLS", "TERR"}
 _GEONAMES_ADMIN_FEATURE_CODES = {"ADM1", "ADM2", "ADM3", "ADM4"}
@@ -136,52 +128,50 @@ _GEONAMES_SEARCH_LIMIT = 100
 # or challenge a Location point. Other matches remain visible as coordinate
 # evidence. See https://download.geonames.org/export/dump/featureCodes_en.txt.
 _GEONAMES_POINT_FEATURE_CLASSES = frozenset({"P", "S"})
-_GEONAMES_POINT_FEATURE_CODES = frozenset(
-    {
-        # Hydrographic points.
-        ("H", "CNFL"),
-        ("H", "FLLS"),
-        ("H", "GYSR"),
-        ("H", "SPNG"),
-        ("H", "SPNS"),
-        ("H", "SPNT"),
-        ("H", "STMB"),
-        ("H", "STMM"),
-        ("H", "WADB"),
-        ("H", "WADJ"),
-        ("H", "WADM"),
-        ("H", "WHRL"),
-        ("H", "WLL"),
-        ("H", "WLLQ"),
-        ("H", "WTRH"),
-        # Road and railroad junctions or bends.
-        ("R", "RDB"),
-        ("R", "RDJCT"),
-        ("R", "RJCT"),
-        # Landform points with a reasonably well-defined center, summit, or tip.
-        ("T", "BLHL"),
-        ("T", "BUTE"),
-        ("T", "CAPE"),
-        ("T", "CONE"),
-        ("T", "CRTR"),
-        ("T", "FORD"),
-        ("T", "GAP"),
-        ("T", "HDLD"),
-        ("T", "HLL"),
-        ("T", "HMCK"),
-        ("T", "MESA"),
-        ("T", "MND"),
-        ("T", "MT"),
-        ("T", "NTK"),
-        ("T", "PASS"),
-        ("T", "PK"),
-        ("T", "PROM"),
-        ("T", "PT"),
-        ("T", "RK"),
-        ("T", "SINK"),
-        ("T", "VLC"),
-    }
-)
+_GEONAMES_POINT_FEATURE_CODES = frozenset({
+    # Hydrographic points.
+    ("H", "CNFL"),
+    ("H", "FLLS"),
+    ("H", "GYSR"),
+    ("H", "SPNG"),
+    ("H", "SPNS"),
+    ("H", "SPNT"),
+    ("H", "STMB"),
+    ("H", "STMM"),
+    ("H", "WADB"),
+    ("H", "WADJ"),
+    ("H", "WADM"),
+    ("H", "WHRL"),
+    ("H", "WLL"),
+    ("H", "WLLQ"),
+    ("H", "WTRH"),
+    # Road and railroad junctions or bends.
+    ("R", "RDB"),
+    ("R", "RDJCT"),
+    ("R", "RJCT"),
+    # Landform points with a reasonably well-defined center, summit, or tip.
+    ("T", "BLHL"),
+    ("T", "BUTE"),
+    ("T", "CAPE"),
+    ("T", "CONE"),
+    ("T", "CRTR"),
+    ("T", "FORD"),
+    ("T", "GAP"),
+    ("T", "HDLD"),
+    ("T", "HLL"),
+    ("T", "HMCK"),
+    ("T", "MESA"),
+    ("T", "MND"),
+    ("T", "MT"),
+    ("T", "NTK"),
+    ("T", "PASS"),
+    ("T", "PK"),
+    ("T", "PROM"),
+    ("T", "PT"),
+    ("T", "RK"),
+    ("T", "SINK"),
+    ("T", "VLC"),
+})
 _ADDRESS_REGION_KINDS = {
     RegionKind.country,
     RegionKind.subnational,
@@ -1050,18 +1040,16 @@ def check_plss(location: Location, cfg: LintConfig) -> Iterable[LintResult]:
                 coordinate_message = f"coordinate bounds could be {bounds_text}, inferred from the {resolved_geometry.level} polygon for {expected.text!r}"
                 latitude, longitude = bounds_text.split(", ", maxsplit=1)
                 message = f"{message}; {coordinate_message}"
-                fixes.extend(
-                    (
-                        field_fix(location, "latitude", latitude),
-                        field_fix(location, "longitude", longitude),
-                        add_tag_fix(
-                            location,
-                            models.tags.LocationTag.CoordinatesFromPLSS(
-                                most_specific_township.plss_id
-                            ),
+                fixes.extend((
+                    field_fix(location, "latitude", latitude),
+                    field_fix(location, "longitude", longitude),
+                    add_tag_fix(
+                        location,
+                        models.tags.LocationTag.CoordinatesFromPLSS(
+                            most_specific_township.plss_id
                         ),
-                    )
-                )
+                    ),
+                ))
             elif cfg.verbose:
                 yield f"BLM has no {resolved_geometry.level} polygon for {expected.text!r}"
     yield fixes_issue(message, *fixes)

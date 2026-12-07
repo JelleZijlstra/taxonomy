@@ -436,16 +436,14 @@ def _check_verbatim_coordinates(
                 normalized_tag.latitude, normalized_tag.longitude
             )
             if normalized_extent is not None:
-                distances.append(
-                    (
-                        coordinate_lint.extent_distance_km(
-                            expected_extent, normalized_extent
-                        ),
-                        index,
-                        normalized_tag,
-                        normalized_extent,
-                    )
-                )
+                distances.append((
+                    coordinate_lint.extent_distance_km(
+                        expected_extent, normalized_extent
+                    ),
+                    index,
+                    normalized_tag,
+                    normalized_extent,
+                ))
         if not distances:
             yield f"{tag} parses as {expected}, inconsistent with {normalized}"
             continue

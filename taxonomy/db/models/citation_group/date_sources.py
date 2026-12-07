@@ -6,15 +6,13 @@ from taxonomy.db.constants import DateSource
 
 from .cg import CitationGroup, CitationGroupTag
 
-MACHINE_DATE_SOURCES = frozenset(
-    {
-        DateSource.doi_published,
-        DateSource.doi_published_print,
-        DateSource.doi_published_online,
-        DateSource.doi_published_other,
-        DateSource.jstor,
-    }
-)
+MACHINE_DATE_SOURCES = frozenset({
+    DateSource.doi_published,
+    DateSource.doi_published_print,
+    DateSource.doi_published_online,
+    DateSource.doi_published_other,
+    DateSource.jstor,
+})
 
 
 def get_unreliable_date_sources(

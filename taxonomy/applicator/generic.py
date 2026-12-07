@@ -1873,10 +1873,8 @@ def build_plan(
                     final_target_tags = tuple(
                         sorted({*final_target_tags, models.tags.PersonTag.ORCID(orcid)})
                     )
-                planned_values[("Person", source_identity, "tags")] = (
-                    expected_source_tags
-                )
-                planned_values[("Person", target_identity, "tags")] = final_target_tags
+                planned_values["Person", source_identity, "tags"] = expected_source_tags
+                planned_values["Person", target_identity, "tags"] = final_target_tags
                 actions.append(
                     PlannedAction(
                         row,
@@ -2165,31 +2163,27 @@ def build_plan(
                     for tag in final_target_tags
                 ):
                     final_target_tags = tuple(
-                        sorted(
-                            {
-                                *final_target_tags,
-                                models.tags.PersonTag.IgnoreLint(
-                                    "multiple_orcids",
-                                    comment=(
-                                        "Person records with independently matching "
-                                        "public ORCID identities were merged."
-                                    ),
+                        sorted({
+                            *final_target_tags,
+                            models.tags.PersonTag.IgnoreLint(
+                                "multiple_orcids",
+                                comment=(
+                                    "Person records with independently matching "
+                                    "public ORCID identities were merged."
                                 ),
-                            }
-                        )
+                            ),
+                        })
                     )
                 target_values["tags"] = final_target_tags
                 planned_values[target_tags_key] = final_target_tags
 
-                planned_values[("Person", source_identity, "type")] = (
+                planned_values["Person", source_identity, "type"] = (
                     constants.PersonType.hard_redirect
                 )
-                planned_values[("Person", source_identity, "target")] = target
-                planned_values[("Person", source_identity, "tags")] = (
-                    planned_source_tags
-                )
+                planned_values["Person", source_identity, "target"] = target
+                planned_values["Person", source_identity, "tags"] = planned_source_tags
                 for field_name in _PERSON_MERGE_TRANSFER_FIELDS:
-                    planned_values[("Person", source_identity, field_name)] = None
+                    planned_values["Person", source_identity, field_name] = None
                 actions.append(
                     PlannedAction(
                         row,

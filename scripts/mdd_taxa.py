@@ -2446,26 +2446,24 @@ def export_cited_references_csv(
     for aid, sci_names in sorted(cited.items(), key=lambda kv: kv[0]):
         art = Article(aid)
         cg_name = art.citation_group.get_citable_name() if art.citation_group else ""
-        rows.append(
-            [
-                str(art.id),
-                art.cite("paper"),
-                "|".join(sorted(sci_names)),
-                art.title or "",
-                art.year or "",
-                art.doi or "",
-                cg_name or "",
-                art.volume or "",
-                art.issue or "",
-                art.start_page or "",
-                art.end_page or "",
-                art.article_number or "",
-                art.type.name if art.type is not None else "",
-                art.kind.name,
-                art.url or "",
-                art.publisher or "",
-            ]
-        )
+        rows.append([
+            str(art.id),
+            art.cite("paper"),
+            "|".join(sorted(sci_names)),
+            art.title or "",
+            art.year or "",
+            art.doi or "",
+            cg_name or "",
+            art.volume or "",
+            art.issue or "",
+            art.start_page or "",
+            art.end_page or "",
+            art.article_number or "",
+            art.type.name if art.type is not None else "",
+            art.kind.name,
+            art.url or "",
+            art.publisher or "",
+        ])
 
     out_path = (
         Path(output_path) if output_path else Path("notes/mdd/mdd_cited_refs.csv")
@@ -2511,12 +2509,10 @@ def maybe_add_rows(
                     should_add = True
         if should_add:
             assert issue.suggested_row is not None
-            rows_to_add.append(
-                [
-                    process_value_for_sheets(issue.suggested_row.get(heading, ""))
-                    for heading in headings
-                ]
-            )
+            rows_to_add.append([
+                process_value_for_sheets(issue.suggested_row.get(heading, ""))
+                for heading in headings
+            ])
 
     if dry_run:
         print("Add rows:", rows_to_add)
@@ -2881,16 +2877,14 @@ def write_grouped_differences(backup_path: Path, issues: list[Issue]) -> None:
         grouped.setdefault(key, []).append(issue.sci_name)
     with (backup_path / "grouped_differences.csv").open("w") as f:
         writer = csv.writer(f)
-        writer.writerow(
-            [
-                "column",
-                "MDD_value",
-                "Hesp_value",
-                "species",
-                "comment_Jelle",
-                "comment_Connor",
-            ]
-        )
+        writer.writerow([
+            "column",
+            "MDD_value",
+            "Hesp_value",
+            "species",
+            "comment_Jelle",
+            "comment_Connor",
+        ])
         for (column, value, suggested_change, _), species_list in grouped.items():
             writer.writerow(
                 [column, value or "", suggested_change or "", ", ".join(species_list)]
@@ -3001,12 +2995,9 @@ def run(
             diff_writer = csv.DictWriter(f, issue_headings)
             diff_writer.writeheader()
             for issue in issues:
-                diff_writer.writerow(
-                    {
-                        heading: getattr(issue, heading) or ""
-                        for heading in issue_headings
-                    }
-                )
+                diff_writer.writerow({
+                    heading: getattr(issue, heading) or "" for heading in issue_headings
+                })
         write_grouped_differences(backup_path, issues)
 
         maybe_fix_issues(issues, column_to_idx, sheet_headings, dry_run=dry_run)

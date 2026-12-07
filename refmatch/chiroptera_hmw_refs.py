@@ -348,7 +348,7 @@ def extract_formatted_lines(xml_text_content: str) -> list[TextLine]:
     segments_by_line: dict[tuple[int, int, int], list[TextSegment]] = defaultdict(list)
     for segment in iter_text_segments(xml_text_content):
         column = get_column(segment.left, FORMATTED_COLUMN_LEFTS, 7)
-        segments_by_line[(segment.page, column, round(segment.top))].append(segment)
+        segments_by_line[segment.page, column, round(segment.top)].append(segment)
 
     lines = []
     for (page, column, _top), segments in segments_by_line.items():
@@ -629,13 +629,11 @@ def write_csv(references: Iterable[Reference], output: Path) -> None:
         writer = csv.DictWriter(f, ["section", "reference", "formatted_reference"])
         writer.writeheader()
         for reference in references:
-            writer.writerow(
-                {
-                    "section": reference.section,
-                    "reference": reference.text,
-                    "formatted_reference": reference.formatted_text,
-                }
-            )
+            writer.writerow({
+                "section": reference.section,
+                "reference": reference.text,
+                "formatted_reference": reference.formatted_text,
+            })
 
 
 PARSED_FIELDS = refparse.STAGE2_FIELDS

@@ -361,15 +361,13 @@ def extract_date_from_structured_quotes(
     if not nam.original_citation:
         return
     for comment in nam.comments.filter(
-        NameComment.source.is_in(
-            (
-                34056,  # {Mammalia-USNM types (Fisher & Ludwig 2015).pdf}
-                33916,  # {Anomaluromorpha, Hystricomorpha, Myomorpha-USNM types.pdf}
-                29833,  # {Ferungulata-USNM types.pdf}
-                15513,  # {Castorimorpha, Sciuromorpha-USNM types.pdf}
-                9585,  # Mammalia-AMNH types (Lawrence 1993).pdf
-            )
-        ),
+        NameComment.source.is_in((
+            34056,  # {Mammalia-USNM types (Fisher & Ludwig 2015).pdf}
+            33916,  # {Anomaluromorpha, Hystricomorpha, Myomorpha-USNM types.pdf}
+            29833,  # {Ferungulata-USNM types.pdf}
+            15513,  # {Castorimorpha, Sciuromorpha-USNM types.pdf}
+            9585,  # Mammalia-AMNH types (Lawrence 1993).pdf
+        )),
         NameComment.kind == CommentKind.structured_quote,
     ):
         if any(

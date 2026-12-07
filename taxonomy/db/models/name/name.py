@@ -935,7 +935,7 @@ class Name(BaseModel):
                     for attribute, typ in tag._attributes.items():
                         if typ is str and attribute in ("lectotype", "neotype"):
                             completer = get_str_completer(Name, "type_specimen")
-                            completers[(tag, attribute)] = completer
+                            completers[tag, attribute] = completer
         return completers
 
     def get_empty_required_fields(self) -> Iterable[str]:
@@ -1862,9 +1862,10 @@ class Name(BaseModel):
                 data["data"] = self.data
 
             spacing = " " * ((depth + 2) * 4)
-            lines = [result] + [
-                f"{spacing}{key}: {value}\n" for key, value in data.items() if value
-            ]
+            lines = (
+                [result]
+                + [f"{spacing}{key}: {value}\n" for key, value in data.items() if value]
+            )
             if only_tags is not None:
                 lines.extend(
                     getinput.display_tags(

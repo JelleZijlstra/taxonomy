@@ -533,15 +533,13 @@ def get_townships(
 ) -> tuple[Township, ...]:
     """Return all BLM township polygons matching the state and township/range."""
     state_code = state_code.upper()
-    where = " AND ".join(
-        (
-            f"STATEABBR={_sql_string(state_code)}",
-            f"TWNSHPNO={_sql_string(f'{description.township:03d}')}",
-            f"TWNSHPDIR={_sql_string(description.township_direction)}",
-            f"RANGENO={_sql_string(f'{description.range:03d}')}",
-            f"RANGEDIR={_sql_string(description.range_direction)}",
-        )
-    )
+    where = " AND ".join((
+        f"STATEABBR={_sql_string(state_code)}",
+        f"TWNSHPNO={_sql_string(f'{description.township:03d}')}",
+        f"TWNSHPDIR={_sql_string(description.township_direction)}",
+        f"RANGENO={_sql_string(f'{description.range:03d}')}",
+        f"RANGEDIR={_sql_string(description.range_direction)}",
+    ))
     features = _get_features(
         f"{BLM_BASE_URL}/1",
         {

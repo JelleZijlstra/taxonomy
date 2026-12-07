@@ -399,19 +399,17 @@ def run(*, dry_run: bool = True, taxon: Taxon) -> None:
                                     value=process_value_for_sheets(diff.hesp_value),
                                 )
                             )
-                    dict_writer.writerow(
-                        {
-                            "row_idx": diff.row_idx,
-                            "col_idx": diff.col_idx,
-                            "explanation": diff.explanation,
-                            "column": diff.column,
-                            "hesp_value": diff.hesp_value,
-                            "mdd_value": diff.mdd_value,
-                            "hesp_id": diff.hesp_row["Hesp_cg_id"],
-                            "name": diff.hesp_row["MDD_citation_group"],
-                            "applied": str(int(should_add)),
-                        }
-                    )
+                    dict_writer.writerow({
+                        "row_idx": diff.row_idx,
+                        "col_idx": diff.col_idx,
+                        "explanation": diff.explanation,
+                        "column": diff.column,
+                        "hesp_value": diff.hesp_value,
+                        "mdd_value": diff.mdd_value,
+                        "hesp_id": diff.hesp_row["Hesp_cg_id"],
+                        "name": diff.hesp_row["MDD_citation_group"],
+                        "applied": str(int(should_add)),
+                    })
 
                 if dry_run:
                     print("Make change:", updates_to_make)

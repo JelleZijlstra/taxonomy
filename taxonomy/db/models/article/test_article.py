@@ -234,10 +234,8 @@ def test_infer_lsid_from_pdf_self_identification() -> None:
             get_tags=_get_tags,
             get_all_pdf_pages=Mock(
                 return_value=[
-                    (
-                        "The LSID for this publication is: "
-                        f"urn:lsid:zoobank.org:pub:{lsid}"
-                    )
+                    "The LSID for this publication is: "
+                    f"urn:lsid:zoobank.org:pub:{lsid}"
                 ]
             ),
         ),
@@ -268,10 +266,8 @@ def test_pdf_lsid_conflict_with_existing_lsid_is_not_autofixed() -> None:
             get_tags=_get_tags,
             get_all_pdf_pages=Mock(
                 return_value=[
-                    (
-                        "The LSID for this publication is: "
-                        f"urn:lsid:zoobank.org:pub:{printed_lsid}"
-                    )
+                    "The LSID for this publication is: "
+                    f"urn:lsid:zoobank.org:pub:{printed_lsid}"
                 ]
             ),
         ),
@@ -284,10 +280,8 @@ def test_pdf_lsid_conflict_with_existing_lsid_is_not_autofixed() -> None:
     )
 
     assert issues == [
-        (
-            f"PDF-identified LSID {printed_lsid} conflicts with existing LSID(s): "
-            f"{existing_lsid} (absent)"
-        )
+        f"PDF-identified LSID {printed_lsid} conflicts with existing LSID(s): "
+        f"{existing_lsid} (absent)"
     ]
     assert article.tags == (ArticleTag.LSID(existing_lsid, PresenceStatus.absent),)
 
@@ -303,10 +297,8 @@ def test_pdf_lsid_marks_same_inferred_lsid_as_present() -> None:
             get_tags=_get_tags,
             get_all_pdf_pages=Mock(
                 return_value=[
-                    (
-                        "The LSID for this publication is: "
-                        f"urn:lsid:zoobank.org:pub:{lsid}"
-                    )
+                    "The LSID for this publication is: "
+                    f"urn:lsid:zoobank.org:pub:{lsid}"
                 ]
             ),
         ),
@@ -395,10 +387,8 @@ def test_identifier_data_stops_at_doi_mismatch(
     )
 
     assert list(linter(article, LintConfig())) == [
-        (
-            f"DOI mismatch: 10.1093/jmammal/gyy181 ({source}) vs. "
-            "10.1093/jmammal/gyv133 (article)"
-        )
+        f"DOI mismatch: 10.1093/jmammal/gyy181 ({source}) vs. "
+        "10.1093/jmammal/gyv133 (article)"
     ]
 
 

@@ -12,13 +12,11 @@ def test_parse_stage1_csv_fills_defaults(tmp_path: Path) -> None:
     with input_path.open("w", newline="") as f:
         writer = csv.DictWriter(f, ["section", "reference", "formatted_reference"])
         writer.writeheader()
-        writer.writerow(
-            {
-                "section": "References",
-                "reference": "Smith, J. 2001. A title.",
-                "formatted_reference": "<i>Smith</i>, J. 2001. A title.",
-            }
-        )
+        writer.writerow({
+            "section": "References",
+            "reference": "Smith, J. 2001. A title.",
+            "formatted_reference": "<i>Smith</i>, J. 2001. A title.",
+        })
 
     def parser(raw_reference: str) -> dict[str, str]:
         assert raw_reference == "Smith, J. 2001. A title."

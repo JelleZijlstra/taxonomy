@@ -291,12 +291,10 @@ def extract_names(paras: Iterable[Paragraph]) -> Iterable[lib.CEDict]:
                             # !! [ssp detected in diversity] 1\. *M. tuberculata* GRAY 1843\. !! Three subspecies are currently recognized, all occurring on North island, but only *M. t. tuberculata* occurring on South island.
                             yield from _yield_subspecies(
                                 "M. t.",
-                                [
-                                    (
-                                        "tuberculata",
-                                        "all occurring on North island, but only M. t. tuberculata occurring on South island",
-                                    )
-                                ],
+                                [(
+                                    "tuberculata",
+                                    "all occurring on North island, but only M. t. tuberculata occurring on South island",
+                                )],
                                 source,
                                 para,
                                 diversity,
@@ -530,7 +528,7 @@ def validate_species_counts(names: Iterable[lib.CEDict]) -> Iterable[lib.CEDict]
     def flush_up_to(rank: Rank) -> None:
         while stack and stack[-1][0] <= rank:
             parent_rank, parent_name, species_count, ce_dict = stack.pop()
-            actual_count = counts[(parent_rank, parent_name)]
+            actual_count = counts[parent_rank, parent_name]
             ce_dict.setdefault("extra_fields", {})["actual_species_count"] = str(
                 actual_count
             )
@@ -542,7 +540,7 @@ def validate_species_counts(names: Iterable[lib.CEDict]) -> Iterable[lib.CEDict]
     for name in names:
         if name["rank"] is Rank.species:
             for parent_rank, parent_name, _, _ in stack:
-                counts[(parent_rank, parent_name)] += 1
+                counts[parent_rank, parent_name] += 1
         if name["rank"] > Rank.species:
             flush_up_to(name["rank"])
             if species_count := extract_species_count(name):
@@ -585,18 +583,16 @@ class DentalFormula:
     total: IntOrRange
 
     def validate(self) -> str | None:
-        lower, upper = sum_int_or_ranges(
-            [
-                self.upper_i,
-                self.lower_i,
-                self.upper_c,
-                self.lower_c,
-                self.upper_p,
-                self.lower_p,
-                self.upper_m,
-                self.lower_m,
-            ]
-        )
+        lower, upper = sum_int_or_ranges([
+            self.upper_i,
+            self.lower_i,
+            self.upper_c,
+            self.lower_c,
+            self.upper_p,
+            self.lower_p,
+            self.upper_m,
+            self.lower_m,
+        ])
         if lower == upper:
             if lower != self.total:
                 return f"!! [invalid dental formula] {lower} != {self.total}"

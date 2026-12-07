@@ -9,17 +9,13 @@ from taxonomy.apis import openstreetmap
 
 def test_lookup_element(monkeypatch: pytest.MonkeyPatch) -> None:
     get_data = Mock(
-        return_value=json.dumps(
-            {
-                "elements": [
-                    {
-                        "type": "relation",
-                        "id": 2554044,
-                        "tags": {"boundary": "historic", "name": "New London County"},
-                    }
-                ]
-            }
-        )
+        return_value=json.dumps({
+            "elements": [{
+                "type": "relation",
+                "id": 2554044,
+                "tags": {"boundary": "historic", "name": "New London County"},
+            }]
+        })
     )
     monkeypatch.setattr(openstreetmap, "get_openstreetmap_data", get_data)
 

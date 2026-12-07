@@ -618,13 +618,11 @@ def export_ces(
                 "authority": child_taxon.base_name.taxonomic_authority(),
                 "date": child_taxon.base_name.year,
                 "synonyms": ", ".join(
-                    sorted(
-                        {
-                            nam.corrected_original_name
-                            for nam in child_taxon.all_names()
-                            if nam.corrected_original_name is not None
-                        }
-                    )
+                    sorted({
+                        nam.corrected_original_name
+                        for nam in child_taxon.all_names()
+                        if nam.corrected_original_name is not None
+                    })
                 ),
                 "mdd_link": mdd_link,
             }

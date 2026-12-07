@@ -272,9 +272,10 @@ def test_attributed_author_requires_exact_mapped_name_and_page() -> None:
     )
     assert index.find(name) == []
     assert index.find(name, aggressive=False, classification_entries=[entry]) == []
-    assert [
-        match.article for match in index.find(name, classification_entries=[entry])
-    ] == [part]
+    assert (
+        [match.article for match in index.find(name, classification_entries=[entry])]
+        == [part]
+    )
     entry.page = "111"
     assert index.find(name, classification_entries=[entry]) == []
     entry.page = "110"
