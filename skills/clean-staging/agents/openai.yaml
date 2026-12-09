@@ -1,0 +1,6 @@
+interface:
+  display_name: "Clean Staging"
+  short_description: "Reconcile taxonomy manifests, staged PDFs, and untracked files"
+  default_prompt:
+    "Use $clean-staging to clean up taxonomy manifests, prepare recommendations for
+    unclaimed staged files, and recommend what to do with untracked repository files."
