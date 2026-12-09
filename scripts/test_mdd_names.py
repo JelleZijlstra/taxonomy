@@ -66,10 +66,11 @@ def test_remove_missing_names_respects_dry_run(
         ),
     )
     monkeypatch.setattr(export, "get_names_for_export", Mock(return_value=[]))
+    monkeypatch.setattr(mdd_names, "_get_mammalia", Taxon.virtual)
     yes_no = Mock(side_effect=[True, True])
     monkeypatch.setattr(getinput, "yes_no", yes_no)
 
-    mdd_names.run(taxon=Taxon.virtual(), dry_run=dry_run)
+    mdd_names.run(dry_run=dry_run)
 
     assert yes_no.call_args_list == [call("Remove all?"), call("Remove?")]
     assert worksheet.delete_rows.call_args_list == (
@@ -295,6 +296,22 @@ def test_replacement_type_data_without_target_uses_own_data() -> None:
     assert get_names_for_type_data(replacement) == [replacement]
 
 
+def test_replacement_specimen_follows_chain_when_immediate_target_lacks_one() -> None:
+    original = Name.virtual(type_specimen="BMNH:Mamm:1867.4.12.432", tags=())
+    intermediate = Name.virtual(
+        type_specimen=None, tags=(NameTag.IncorrectSubsequentSpellingOf(original),)
+    )
+    replacement = Name.virtual(
+        nomenclature_status=NomenclatureStatus.nomen_novum,
+        tags=(NameTag.NomenNovumFor(intermediate),),
+    )
+    chain = get_names_for_type_data(replacement)
+    assert mdd_names.get_name_for_type_specimen(chain) == original
+
+    intermediate.type_specimen = "BMNH:Mamm:1867.4.12.433"
+    assert mdd_names.get_name_for_type_specimen(chain) == intermediate
+
+
 def test_non_replacement_type_data_uses_own_data() -> None:
     original = Name.virtual(tags=())
     variant = Name.virtual(
@@ -515,7 +532,7 @@ def test_wrapped_mdd_longitude_round_trips_through_hesperomys(
 
     assert get_type_locality_coordinates([name], name) == ("(-1 to 1)", "(177 to -178)")
     assert _mdd_coordinates_match(
-        "(179.95 to 179.98)", "(179.96 to -179.99)", is_latitude=False
+        "(179.95 to 180)", "(179.9500001 to -179.9999999)", is_latitude=False
     )
     assert not _mdd_coordinates_match(
         "(177 to -178)", "(-178 to 177)", is_latitude=False
@@ -565,11 +582,84 @@ def test_mdd_coordinate_ranges_compare_semantically() -> None:
         "(10.2 to 10.2167)", "(10.2167 to 10.2)", is_latitude=False
     )
     assert _mdd_coordinates_match(
+        "(99.166667 to 99.666667)", "(99.1666667 to 99.6666667)", is_latitude=False
+    )
+    assert not _mdd_coordinates_match(
         "(99.166667 to 99.666667)", "(99.1667 to 99.6667)", is_latitude=False
     )
     assert not _mdd_coordinates_match(
         "(-12 to -10.5)", "(-10.5 to 12)", is_latitude=True
     )
+
+
+def test_coordinate_update_writes_both_values_in_one_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    latitude, longitude = mdd_names.COORDINATE_COLUMNS
+    headings = [
+        "MDD_syn_ID",
+        "Hesp_id",
+        "MDD_original_combination",
+        latitude,
+        longitude,
+    ]
+    worksheet = Mock()
+    worksheet.get.return_value = [headings, ["88", "1", "Test species", "40", "-72"]]
+    client = Mock()
+    client.open.return_value.get_worksheet_by_id.return_value = worksheet
+    monkeypatch.setattr(gspread, "oauth", Mock(return_value=client))
+    monkeypatch.setattr(
+        mdd_names,
+        "get_options",
+        Mock(
+            return_value=Mock(data_path=tmp_path, mdd_sheet="MDD", mdd_worksheet_gid=0)
+        ),
+    )
+    monkeypatch.setattr(mdd_names, "_get_mammalia", Taxon.virtual)
+    name = Mock(id=1, nomenclature_status=NomenclatureStatus.available)
+    monkeypatch.setattr(export, "get_names_for_export", Mock(return_value=[name]))
+    monkeypatch.setattr(mdd_diff, "get_need_initials_authors", Mock(return_value=set()))
+    monkeypatch.setattr(
+        mdd_names,
+        "get_hesp_row",
+        Mock(
+            return_value={
+                "Hesp_original_combination": "Test species",
+                "Hesp_type_latitude": "40.0000001",
+                "Hesp_type_longitude": "-73",
+            }
+        ),
+    )
+    choose = Mock(return_value="mdd_edit")
+    monkeypatch.setattr(getinput, "choose_one_by_name", choose)
+
+    mdd_names.run(dry_run=False)
+
+    choose.assert_called_once()
+    worksheet.update_cells.assert_called_once()
+    cells = worksheet.update_cells.call_args.args[0]
+    assert [(cell.row, cell.col, cell.value) for cell in cells] == [
+        (2, 4, "40.0000001"),
+        (2, 5, "-73"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("column", "attribute"),
+    [
+        ("MDD_authority_page", "page_described"),
+        ("MDD_unchecked_authority_citation", "verbatim_citation"),
+    ],
+)
+def test_hesp_edit_leaves_citation_fields_untouched_in_dry_run(
+    column: str, attribute: str
+) -> None:
+    name = Mock(spec=Name, **{attribute: "old"})
+    diff = mdd_names.FixableDifference(1, 1, None, column, "old", "new", {}, {}, name)
+    diff.apply_to_hesp(dry_run=True)
+    assert getattr(name, attribute) == "old"
+    diff.apply_to_hesp(dry_run=False)
+    assert getattr(name, attribute) == "new"
 
 
 def _person(

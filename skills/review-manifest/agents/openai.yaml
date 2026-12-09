@@ -1,0 +1,5 @@
+interface:
+  display_name: "Review Manifest"
+  short_description: "Review taxonomy manifests before or after application"
+  default_prompt:
+    "Use $review-manifest to review this taxonomy manifest and stage any needed fixes."

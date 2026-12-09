@@ -2,11 +2,12 @@ import csv
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import gspread
 import pytest
 
-from scripts import mdd_taxa
+from scripts import mdd_higher_taxa, mdd_taxa
 from taxonomy import getinput
 from taxonomy.db.constants import (
     AgeClass,
@@ -15,11 +16,168 @@ from taxonomy.db.constants import (
     OccurrenceBasis,
     OccurrenceValidity,
     Rank,
+    Status,
 )
 from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.occurrence_record import OccurrenceRecordTag
 from taxonomy.db.models.tags import TaxonTag
 from taxonomy.db.models.taxon import Taxon
+
+
+def _species(row_idx: int, sci_name: str, mdd_id: str) -> mdd_taxa.MDDSpecies:
+    return mdd_taxa.MDDSpecies(
+        row_idx, cast(mdd_taxa.MDDSpeciesRow, {"sciName": sci_name, "id": mdd_id})
+    )
+
+
+def _accepted(sci_name: str, mdd_id: str, status: str = "available") -> mdd_taxa.Syn:
+    return {
+        "MDD_species": sci_name,
+        "MDD_species_id": mdd_id,
+        "MDD_validity": "species",
+        "MDD_nomenclature_status": status,
+    }
+
+
+def test_species_match_keeps_stable_id_across_rename() -> None:
+    old = _species(2, "Sminthopsis_murina", "1000213")
+    base_name = _accepted("Parasminthopsis murina", "1000213")
+    synonym = {**base_name, "MDD_validity": "synonym"}
+    matches = mdd_taxa.generate_match([old], [base_name, synonym], [])
+
+    rename = next(matches)
+    assert (
+        rename.row_idx,
+        rename.mdd_id,
+        rename.mdd_column,
+        rename.suggested_change,
+    ) == (2, "1000213", "sciName", "Parasminthopsis_murina")
+    with pytest.raises(StopIteration) as exc:
+        next(matches)
+    [match] = exc.value.value
+    assert match.species is old
+    assert match.base_name is base_name
+    assert match.syns == [base_name, synonym]
+
+
+def test_species_match_refuses_conflicting_ids() -> None:
+    sheet = [_species(2, "Example_old", "100"), _species(3, "Example_new", "200")]
+    base_name = _accepted("Example new", "100")
+
+    first, second = mdd_taxa.generate_match(sheet, [base_name], [])
+
+    assert "already has a species row" in first.description
+    assert "conflicting species ID" in second.description
+    assert not any(
+        issue.suggested_change or issue.suggested_row for issue in (first, second)
+    )
+
+
+def test_species_match_preserves_reserved_ids_and_adds_pending_species(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        mdd_taxa.SpeciesWithSyns,
+        "get_expected_new_row",
+        lambda self, headings: {"id": self.species.row["id"]},
+    )
+    existing = [_species(2, "Example_matched", ""), _species(3, "Example_other", "102")]
+    syns = [
+        _accepted("Example matched", ""),
+        _accepted("Example other", "102"),
+        _accepted("Example assigned", "104"),
+        _accepted("Example new", ""),
+        _accepted("Example pending", "", "unpublished_pending"),
+    ]
+
+    issues = list(mdd_taxa.generate_match(existing, syns, []))
+
+    assert {issue.sci_name: issue.suggested_row for issue in issues} == {
+        "Example_matched": None,
+        "Example_assigned": {"id": "104"},
+        "Example_new": {"id": "106"},
+        "Example_pending": {"id": "107"},
+    }
+    assert issues[0].suggested_change == "105"
+
+
+@pytest.mark.parametrize("module", [mdd_taxa, mdd_higher_taxa])
+def test_csv_review_is_read_only(
+    module: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = tmp_path / "taxa.csv"
+    snapshot.write_text("id,sciName,rank,authority\n11,Test_name,genus,Old author\n")
+    synonyms = tmp_path / "synonyms.csv"
+    synonyms.write_text("MDD_species\n")
+    get_sheet = Mock(side_effect=AssertionError("CSV review should not open the sheet"))
+    monkeypatch.setattr(module, "get_sheet", get_sheet)
+    monkeypatch.setattr(
+        module, "get_options", lambda: SimpleNamespace(data_path=tmp_path)
+    )
+    lint = "lint_species" if module is mdd_taxa else "lint_taxa"
+    issue = module.Issue(
+        2, "11", "Test_name", "authority", "Old author", "Test", "New author"
+    )
+    monkeypatch.setattr(module, lint, lambda taxa: [issue])
+    taxon = SimpleNamespace(
+        base_name=SimpleNamespace(status=Status.valid),
+        rank=Rank.species,
+        valid_name="Test name",
+        tags=[TaxonTag.MDD("22")],
+    )
+    monkeypatch.setattr(
+        Taxon,
+        "select_valid",
+        Mock(return_value=Mock(**{"filter.return_value": [taxon]})),
+    )
+    monkeypatch.setattr(getinput, "choose_one_by_name", lambda *args, **kwargs: "edit")
+    if module is mdd_taxa:
+
+        def match_species(
+            taxa: list[mdd_taxa.MDDSpecies],
+            *args: Any,
+            matched_output: list[mdd_taxa.SpeciesWithSyns],
+        ) -> list[mdd_taxa.Issue]:
+            matched_output.append(
+                mdd_taxa.SpeciesWithSyns(taxa[0], _accepted("Test name", "11"), [])
+            )
+            return []
+
+        monkeypatch.setattr(module, "check_with_syns_match", match_species)
+        monkeypatch.setattr(module, "write_distribution_problems", Mock())
+        monkeypatch.setattr(module, "export_cited_references_csv", Mock())
+    else:
+        monkeypatch.setattr(module, "check_with_syns_match", Mock(return_value=[]))
+
+    module.run(input_csv=str(snapshot), syn_sheet_csv=str(synonyms), dry_run=False)
+
+    get_sheet.assert_not_called()
+    assert taxon.tags == [TaxonTag.MDD("22")]
+
+
+@pytest.mark.parametrize("module", [mdd_taxa, mdd_higher_taxa])
+def test_individual_review_displays_the_row_being_edited(
+    module: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worksheet = Mock()
+    first = module.Issue(2, "11", "First", "authority", "Old A", "Test", "New A")
+    second = module.Issue(3, "12", "Second", "authority", "Old B", "Test", "New B")
+    choices = iter(["ask_individually", "edit", "skip"])
+    displayed_rows = []
+
+    def choose(*args: Any, **kwargs: Any) -> str:
+        displayed_rows.append(capsys.readouterr().out)
+        return next(choices)
+
+    monkeypatch.setattr(getinput, "choose_one_by_name", choose)
+    module.maybe_fix_issues(
+        [first, second], {"authority": 1}, ["authority"], worksheet, dry_run=False
+    )
+
+    assert first.describe() in displayed_rows[1]
+    assert second.describe() in displayed_rows[2]
+    [cell] = worksheet.update_cells.call_args.args[0]
+    assert (cell.row, cell.value) == (2, "New A")
 
 
 def test_species_projection_preserves_wrapped_type_longitude(
@@ -194,6 +352,26 @@ def test_regional_extirpation_keeps_globally_extinct_taxon() -> None:
 
 
 @pytest.mark.parametrize(
+    ("taxon_age", "location_age", "expected"),
+    [
+        (AgeClass.extant, 3_000, 0),
+        (AgeClass.extant, 450, 1),
+        (AgeClass.extant, 0, 1),
+        (AgeClass.recently_extinct, 3_000, 1),
+    ],
+)
+def test_occurrence_distribution_uses_youngest_possible_age(
+    taxon_age: AgeClass, location_age: int, expected: int
+) -> None:
+    taxon = _taxon_with_occurrence_record()
+    taxon.age = taxon_age
+    record = cast(Any, taxon).occurrence_records[0]
+    record.location.min_period = SimpleNamespace(get_min_age=lambda: location_age)
+
+    assert len(mdd_taxa.get_taxon_distribution_evidence(taxon)) == expected
+
+
+@pytest.mark.parametrize(
     ("regions", "expected"),
     [
         (("Galápagos Islands", "Ecuador", "South America"), "Galápagos Islands"),
@@ -314,6 +492,24 @@ def test_nomen_novum_inherits_type_locality_for_distribution(
 
     assert [item.country for item in evidence] == ["Ecuador"]
     assert evidence[0].record == "N:1 / MDD synonym:1"
+
+
+@pytest.mark.parametrize("hesp_has_name", [False, True])
+def test_mdd_synonym_country_alone_is_not_hesp_distribution_evidence(
+    monkeypatch: pytest.MonkeyPatch, *, hesp_has_name: bool
+) -> None:
+    species = mdd_taxa.MDDSpecies(
+        2, cast(mdd_taxa.MDDSpeciesRow, {"id": "1234", "sciName": "Example_species"})
+    )
+    species_with_syns = mdd_taxa.SpeciesWithSyns(
+        species, {}, [{"MDD_type_country": "Ecuador"}]
+    )
+    name = SimpleNamespace(id=1, type_locality=None, get_tag_target=lambda tag: None)
+    monkeypatch.setattr(
+        mdd_taxa, "_get_hesp_name", lambda syn: name if hesp_has_name else None
+    )
+
+    assert species_with_syns.get_distribution_evidence(None, set()) == []
 
 
 def test_nomen_novum_inherits_type_locality_validity(

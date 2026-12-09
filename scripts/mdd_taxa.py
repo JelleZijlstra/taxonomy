@@ -8,7 +8,7 @@ import itertools
 import json
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Container, Generator, Iterable, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -33,6 +33,7 @@ from taxonomy.db.constants import (
 from taxonomy.db.models import ClassificationEntry, Name, Taxon
 from taxonomy.db.models.article import Article
 from taxonomy.db.models.classification_entry import ClassificationEntryTag
+from taxonomy.db.models.location.age import get_youngest_location_age
 from taxonomy.db.models.name import NameTag, TypeTag
 from taxonomy.db.models.occurrence_record import OccurrenceRecordTag
 from taxonomy.db.models.tags import TaxonTag, get_effective_regional_tag
@@ -1158,6 +1159,9 @@ _NON_DISTRIBUTION_VALIDITIES = {
     OccurrenceValidity.incidental,
 }
 _GLOBALLY_EXTINCT_AGES = {AgeClass.recently_extinct, AgeClass.holocene}
+# Location ages use years before present (1950). Archaeological evidence
+# predating 1500 cannot establish current range on its own.
+_MDD_HISTORICAL_CUTOFF_BP = 1950 - 1500
 
 
 def _taxon_is_globally_extinct(taxon: Taxon) -> bool:
@@ -1215,10 +1219,12 @@ def _occurrence_record_is_distribution_evidence(record: Any, taxon: Taxon) -> bo
     if _regional_origin_excludes_distribution_evidence(taxon, record.location.region):
         return False
     presence = _occurrence_record_presence(record, taxon)
-    if presence is DistributionPresence.extirpated and not _taxon_is_globally_extinct(
-        taxon
-    ):
-        return False
+    if not _taxon_is_globally_extinct(taxon):
+        if presence is DistributionPresence.extirpated:
+            return False
+        youngest_age = get_youngest_location_age(record.location)
+        if youngest_age is not None and youngest_age > _MDD_HISTORICAL_CUTOFF_BP:
+            return False
     return True
 
 
@@ -1745,7 +1751,9 @@ class SpeciesWithSyns:
     def get_hesp_taxon(self) -> Taxon | None:
         if self._hesp_taxon_cache is not _TAXON_NOT_CACHED:
             return cast(Taxon | None, self._hesp_taxon_cache)
-        sci_name = self.species.row["sciName"].replace("_", " ")
+        sci_name = (
+            self.base_name.get("MDD_species") or self.species.row["sciName"]
+        ).replace("_", " ")
         taxa = [
             t
             for t in Taxon.select_valid().filter(Taxon.valid_name == sci_name)
@@ -1775,43 +1783,32 @@ class SpeciesWithSyns:
     ) -> list[DistributionEvidence]:
         evidence = []
         for syn in self.syns:
-            country = syn.get("MDD_type_country", "")
             name = _get_hesp_name(syn)
-            type_locality_name = (
-                _get_name_with_type_locality(name) if name is not None else None
-            )
-            if (
-                type_locality_name is not None
-                and type_locality_name.type_locality is not None
-            ):
-                country = (
-                    _country_for_location(type_locality_name.type_locality) or country
-                )
-            if not country or country not in COUNTRIES:
+            if name is None:
+                continue
+            type_locality_name = _get_name_with_type_locality(name)
+            if type_locality_name.type_locality is None:
+                continue
+            country = _country_for_location(type_locality_name.type_locality)
+            if country is None:
                 continue
             if _mdd_distribution_has_country(country, mdd_countries):
                 continue
-            if type_locality_name is not None and not (
-                _name_type_locality_is_distribution_evidence(type_locality_name)
-            ):
+            if not _name_type_locality_is_distribution_evidence(type_locality_name):
                 continue
             syn_id = syn.get("MDD_syn_ID", "")
-            records = []
-            links = []
-            if name is not None:
-                records.append(f"N:{name.id}")
-                links.append(name.get_absolute_url())
+            record = f"N:{name.id}"
             if syn_id:
-                records.append(f"MDD synonym:{syn_id}")
+                record += f" / MDD synonym:{syn_id}"
             evidence.append(
                 DistributionEvidence(
                     country=country,
                     kind="Type locality",
-                    record=" / ".join(records) or "MDD synonym",
+                    record=record,
                     location=syn.get("MDD_original_type_locality", ""),
                     source=syn.get("MDD_authority_citation", ""),
                     detail=f"type locality of synonym {self.stringify_syn(syn)}",
-                    link="|".join(links),
+                    link=name.get_absolute_url(),
                 )
             )
         if taxon is not None:
@@ -1963,63 +1960,121 @@ def get_sheet() -> Any:
 def generate_match(
     species: list[MDDSpecies], syns: list[Syn], headings: Sequence[str]
 ) -> Generator[Issue, None, list[SpeciesWithSyns]]:
-    sci_name_to_validity_to_sins: dict[str, dict[str, list[dict[str, str]]]] = (
-        defaultdict(lambda: defaultdict(list))
-    )
+    syns_by_name: defaultdict[str, list[Syn]] = defaultdict(list)
+    accepted_by_name: defaultdict[str, list[Syn]] = defaultdict(list)
+    names_by_id: defaultdict[str, set[str]] = defaultdict(set)
     for syn in syns:
-        sci_name_to_validity_to_sins[syn["MDD_species"].replace(" ", "_")][
-            syn["MDD_validity"]
-        ].append(syn)
-    remaining_sci_names = {
-        sci_name
-        for sci_name, validity_to_sins in sci_name_to_validity_to_sins.items()
-        if "species" in validity_to_sins
-    }
-    output: list[SpeciesWithSyns] = []
-    for sp in species:
-        if sp.row["sciName"] not in remaining_sci_names:
-            yield sp.make_issue("sciName", "cannot find species in synonyms sheet")
-            continue
-        remaining_sci_names.discard(sp.row["sciName"])
-        validity_to_sins = sci_name_to_validity_to_sins[sp.row["sciName"]]
-        if len(validity_to_sins["species"]) != 1:
-            yield sp.make_issue(
-                "sciName",
-                f"found {len(validity_to_sins['species'])} names marked as 'species' in synonyms sheet",
-            )
-            continue
-        all_names = [syn for group in validity_to_sins.values() for syn in group]
-        output.append(SpeciesWithSyns(sp, validity_to_sins["species"][0], all_names))
+        sci_name = syn["MDD_species"].replace(" ", "_")
+        syns_by_name[sci_name].append(syn)
+        if syn["MDD_validity"] == "species":
+            accepted_by_name[sci_name].append(syn)
+            if mdd_id := syn.get("MDD_species_id"):
+                names_by_id[mdd_id].add(sci_name)
+
+    sheet_ids = Counter(sp.row["id"] for sp in species)
+    sheet_names = Counter(sp.row["sciName"] for sp in species)
+    remaining_names = accepted_by_name.keys() - sheet_names.keys()
     max_id = max(
         (
-            int(sp.row["id"])
-            for sp in species
-            if sp.row["id"] and sp.row["id"].isnumeric()
+            int(mdd_id)
+            for mdd_id in sheet_ids.keys() | names_by_id.keys()
+            if mdd_id.isdecimal()
         ),
         default=0,
     )
-    for sci_name in sorted(remaining_sci_names):
-        validity_to_sins = sci_name_to_validity_to_sins[sci_name]
-        if len(validity_to_sins["species"]) != 1:
+    output: list[SpeciesWithSyns] = []
+    for sp in species:
+        mdd_id = sp.row["id"]
+        old_name = sp.row["sciName"]
+        id_matches = names_by_id.get(mdd_id, set())
+        if len(id_matches) > 1:
+            yield sp.make_issue(
+                "id", "ID identifies multiple species in synonyms sheet"
+            )
+            continue
+        sci_name = next(iter(id_matches), old_name)
+        remaining_names.discard(sci_name)
+        if sheet_names[old_name] > 1 or (mdd_id and sheet_ids[mdd_id] > 1):
+            yield sp.make_issue("sciName", "species row has a duplicate name or ID")
+            continue
+        if sci_name != old_name and sci_name in sheet_names:
+            yield sp.make_issue(
+                "sciName", f"ID matches {sci_name}, which already has a species row"
+            )
+            continue
+        accepted = accepted_by_name.get(sci_name, ())
+        if not accepted:
+            yield sp.make_issue("sciName", "cannot find species in synonyms sheet")
+            if not mdd_id:
+                max_id += 1
+                yield sp.make_issue("id", "missing MDD id", str(max_id))
+            continue
+        if len(accepted) != 1:
+            yield sp.make_issue(
+                "sciName",
+                f"found {len(accepted)} names marked as 'species' in synonyms sheet",
+            )
+            continue
+        base_name = accepted[0]
+        syn_id = base_name.get("MDD_species_id", "")
+        if syn_id and (
+            len(names_by_id[syn_id]) > 1
+            or (mdd_id != syn_id and (mdd_id or syn_id in sheet_ids))
+        ):
+            yield sp.make_issue(
+                "id",
+                f"conflicting species ID {syn_id} in synonyms sheet for {sci_name}",
+            )
+            continue
+        if sci_name != old_name:
+            if syn_status_is_any(base_name, ("unpublished_pending",)):
+                yield sp.make_issue("sciName", f"{sci_name} is pending publication")
+                continue
+            yield sp.make_issue(
+                "sciName", f"ID matches {sci_name} in synonyms sheet", sci_name
+            )
+        if not mdd_id:
+            if not syn_id:
+                max_id += 1
+                syn_id = str(max_id)
+            yield sp.make_issue("id", "missing MDD id", syn_id)
+        output.append(SpeciesWithSyns(sp, base_name, syns_by_name[sci_name]))
+
+    for sci_name in sorted(remaining_names):
+        accepted = accepted_by_name[sci_name]
+        if len(accepted) != 1:
             yield Issue(
                 0,
                 "",
                 sci_name,
                 "sciName",
                 "",
-                f"Name {sci_name} has {len(validity_to_sins['species'])} names marked as 'species' in synonyms sheet but is not in species sheet",
+                f"Name {sci_name} has {len(accepted)} names marked as 'species' in synonyms sheet but is not in species sheet",
             )
             continue
-        max_id += 1
-        row = cast(MDDSpeciesRow, {"sciName": sci_name, "id": str(max_id)})
-        all_names = [syn for group in validity_to_sins.values() for syn in group]
+        base_name = accepted[0]
+        mdd_id = base_name.get("MDD_species_id", "")
+        if mdd_id and (mdd_id in sheet_ids or len(names_by_id[mdd_id]) > 1):
+            yield Issue(
+                0,
+                mdd_id,
+                sci_name,
+                "id",
+                "",
+                "Species ID from synonyms sheet is already in use or ambiguous",
+            )
+            continue
+        if not mdd_id:
+            max_id += 1
+            mdd_id = str(max_id)
+        row = cast(MDDSpeciesRow, {"sciName": sci_name, "id": mdd_id})
         sp_with_syns = SpeciesWithSyns(
-            MDDSpecies(0, row), validity_to_sins["species"][0], all_names
+            MDDSpecies(0, row), base_name, syns_by_name[sci_name]
         )
         suggested_row = sp_with_syns.get_expected_new_row(headings)
         yield Issue(
             0,
-            str(max_id),
+            mdd_id,
             sci_name,
             "row",
             "",
@@ -2051,16 +2106,6 @@ def check_id_field(species: list[MDDSpecies]) -> Iterable[Issue]:
             description = f"multiple species with id {mdd_id}: {', '.join(sp.row['sciName'] for sp in group)}"
             for sp in group:
                 yield sp.make_issue("id", description)
-    id_less = [sp for sp in species if not sp.row["id"]]
-    if id_less:
-        max_id = max(
-            int(sp.row["id"])
-            for sp in species
-            if sp.row["id"] and sp.row["id"].isnumeric()
-        )
-        for sp in id_less:
-            max_id += 1
-            yield sp.make_issue("id", "missing MDD id", str(max_id))
 
 
 def lint_msw3_classification(
@@ -2725,6 +2770,7 @@ def maybe_fix_issues(
     issues: list[Issue],
     column_to_idx: dict[str, int],
     headings: Sequence[str],
+    worksheet: Any | None,
     *,
     dry_run: bool,
 ) -> None:
@@ -2735,8 +2781,8 @@ def maybe_fix_issues(
             bool(issue.suggested_change),
         )
 
-    sheet = get_sheet()
-    worksheet = sheet.get_worksheet_by_id(get_options().mdd_species_worksheet_gid)
+    if worksheet is None and not dry_run:
+        raise ValueError("applying changes requires the live MDD species sheet")
     maybe_add_rows(issues, headings, worksheet, dry_run=dry_run)
 
     issues = [issue for issue in issues if issue.suggested_row is None]
@@ -2767,7 +2813,7 @@ def maybe_fix_issues(
                 case "edit":
                     should_edit = True
                 case "ask_individually":
-                    print(issue.describe())
+                    print(diff.describe())
                     individual_choice = getinput.choose_one_by_name(
                         ["edit", "skip"],
                         allow_empty=False,
@@ -2787,7 +2833,7 @@ def maybe_fix_issues(
 
         if dry_run:
             print("Make change:", updates_to_make)
-        elif updates_to_make:
+        elif worksheet is not None and updates_to_make:
             done = 0
             print(
                 f"Applying {len(updates_to_make)} changes for column {sample.mdd_column}"
@@ -2845,28 +2891,24 @@ def check_common_names(species: Sequence[MDDSpecies], backup_path: Path) -> None
                 print(f"  {sp.row['sciName']} {sp.row['mainCommonName']}")
 
 
-def check_species_tags(species: Sequence[MDDSpecies]) -> None:
-    for sp in species:
-        name = sp.row["sciName"].replace("_", " ")
-        taxa = [
-            taxon
-            for taxon in Taxon.select_valid().filter(
-                Taxon.rank == Rank.species, Taxon.valid_name == name
-            )
-            if taxon.base_name.status is Status.valid
-        ]
-        if len(taxa) == 1:
-            taxon = taxa[0]
-            existing_tags = [tag for tag in taxon.tags if isinstance(tag, TaxonTag.MDD)]
-            expected_tags = [TaxonTag.MDD(sp.row["id"])]
-            if existing_tags != expected_tags:
-                print(f"{name} ({sp.row['id']}): {existing_tags} -> {expected_tags}")
-                taxon.tags = [
+def check_species_tags(matches: Sequence[SpeciesWithSyns], *, dry_run: bool) -> None:
+    for match in matches:
+        mdd_id = match.species.row["id"]
+        if not mdd_id:
+            continue
+        taxon = match.get_hesp_taxon()
+        if taxon is None:
+            print(f"No single taxon found for {match.base_name['MDD_species']}")
+            continue
+        existing_tags = [tag for tag in taxon.tags if isinstance(tag, TaxonTag.MDD)]
+        expected_tags = [TaxonTag.MDD(mdd_id)]
+        if existing_tags != expected_tags:
+            print(f"{taxon.valid_name} ({mdd_id}): {existing_tags} -> {expected_tags}")
+            if not dry_run:
+                taxon.tags = [  # type: ignore[assignment]
                     *[tag for tag in taxon.tags if not isinstance(tag, TaxonTag.MDD)],
                     *expected_tags,
                 ]
-        else:
-            print(f"No single taxon found for {name}: {taxa}")
 
 
 def write_grouped_differences(backup_path: Path, issues: list[Issue]) -> None:
@@ -2931,6 +2973,9 @@ def run(
 ) -> None:
     if changefile is not None and common_names_only:
         raise ValueError("--changefile cannot be combined with --common-names-only")
+    if input_csv is not None and not dry_run:
+        print("--input-csv uses dry-run mode")
+        dry_run = True
     changefile_entries = (
         parse_changefile(changefile) if changefile is not None else None
     )
@@ -2980,21 +3025,30 @@ def run(
                 syn_sheet_rows = list(csv.reader(f))
         else:
             sheet = get_sheet()
-            worksheet = sheet.get_worksheet_by_id(options.mdd_worksheet_gid)
-            syn_sheet_rows = worksheet.get()
+            syn_worksheet = sheet.get_worksheet_by_id(options.mdd_worksheet_gid)
+            syn_sheet_rows = syn_worksheet.get()
         syn_sheet_headings = syn_sheet_rows[0]
         syns = [
             dict(zip(syn_sheet_headings, row, strict=False))
             for row in syn_sheet_rows[1:]
         ]
         matched_species: list[SpeciesWithSyns] = []
-        issues += check_with_syns_match(
-            species, syns, sheet_headings, matched_output=matched_species
+        sync_issues = list(
+            check_with_syns_match(
+                species, syns, sheet_headings, matched_output=matched_species
+            )
         )
+        matched_row_idxs = {match.species.row_idx for match in matched_species}
+        issues = [
+            issue
+            for issue in issues
+            if issue.mdd_column != "sciName" or issue.row_idx not in matched_row_idxs
+        ]
+        issues.extend(sync_issues)
         if distribution_problems_output is None:
             distribution_problems_output = backup_path / "distribution_problems.csv"
         write_distribution_problems(distribution_problems_output, matched_species)
-        check_species_tags(species)
+        check_species_tags(matched_species, dry_run=dry_run)
 
         for issue in issues:
             print(issue.describe())
@@ -3012,7 +3066,9 @@ def run(
                 )
         write_grouped_differences(backup_path, issues)
 
-        maybe_fix_issues(issues, column_to_idx, sheet_headings, dry_run=dry_run)
+        maybe_fix_issues(
+            issues, column_to_idx, sheet_headings, worksheet, dry_run=dry_run
+        )
     else:
         check_common_names(species, backup_path)
     export_cited_references_csv(input_csv=input_csv)
@@ -3020,7 +3076,9 @@ def run(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input-csv", type=str, default=None)
+    parser.add_argument(
+        "--input-csv", type=str, help="review a local CSV in dry-run mode"
+    )
     parser.add_argument("--syn-sheet-csv", type=str, default=None)
     parser.add_argument("--dry-run", action="store_true", default=False)
     parser.add_argument("--common-names-only", action="store_true", default=False)
