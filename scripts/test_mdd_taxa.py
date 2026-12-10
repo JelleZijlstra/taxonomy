@@ -377,6 +377,7 @@ def test_occurrence_distribution_uses_youngest_possible_age(
         (("Galápagos Islands", "Ecuador", "South America"), "Galápagos Islands"),
         (("Galápagos Province", "Ecuador", "South America"), "Galápagos Islands"),
         (("Christmas Island", "Australia", "Oceania"), "Christmas Island"),
+        (("Pitcairn Islands", "Oceania"), "Pitcairn"),
         (("Bolívar", "Venezuela", "South America"), "Venezuela"),
     ],
 )

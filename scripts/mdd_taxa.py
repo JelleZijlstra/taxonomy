@@ -616,7 +616,13 @@ COUNTRY_LIST = [
     ),
     CountryInfo("Peru", continents={"South America"}, realms={"Neotropic"}, code="PE"),
     CountryInfo("Philippines", continents={"Asia"}, realms={"Indomalaya"}, code="PH"),
-    CountryInfo("Pitcairn", continents={"Oceania"}, realms={"Oceania"}, code="PN"),
+    CountryInfo(
+        "Pitcairn",
+        continents={"Oceania"},
+        realms={"Oceania"},
+        code="PN",
+        local_region_names={"Pitcairn Islands"},
+    ),
     CountryInfo("Poland", continents={"Europe"}, realms={"Palearctic"}, code="PL"),
     CountryInfo("Portugal", continents={"Europe"}, realms={"Palearctic"}, code="PT"),
     CountryInfo(
