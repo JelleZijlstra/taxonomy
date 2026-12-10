@@ -8,7 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from taxonomy.db.models.article import check
+from taxonomy.db.constants import ArticleKind
+from taxonomy.db.models.article import Article, check, lint
 from taxonomy.db.models.article.check import newcheck as real_newcheck
 
 from .cache import Cache
@@ -458,3 +459,65 @@ def test_edit_lookup_filters_in_memory_migration_records(
         assert [(path.name, data["kind"]) for path, data in records] == [
             ("old-uuid.json", "edit")
         ]
+
+
+def test_check_new_defaults_to_fast_lint_and_restores_shell_settings(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    article = Article.virtual(name="A.pdf", kind=ArticleKind.electronic)
+    monkeypatch.setattr(Article, "check_renderable", lambda self: ())
+    monkeypatch.setattr(Article, "check_all_fields", lambda self, cfg: ())
+    monkeypatch.setattr("taxonomy.db.models.lint.is_network_available", lambda: True)
+    monkeypatch.setattr(
+        "taxonomy.config.get_available_lint_resources", lambda: {"slow", "network"}
+    )
+    local = Mock(return_value=[])
+    network = Mock(return_value=[])
+    slow = Mock(return_value=[])
+    monkeypatch.setattr(lint.check_path, "linter", local)
+    monkeypatch.setattr(lint.infer_pmid, "linter", network)
+    monkeypatch.setattr(lint.infer_pmc, "linter", network)
+    monkeypatch.setattr(lint.find_jstor, "linter", slow)
+    monkeypatch.setattr(
+        lint.LINT,
+        "linters",
+        [lint.check_path, lint.infer_pmid, lint.infer_pmc, lint.find_jstor],
+    )
+
+    def intake(**kwargs: object) -> None:
+        if not kwargs.get("downloads_folder"):
+            article.format()
+            article.edit_until_clean()
+
+    monkeypatch.setattr(check, "newcheck", intake)
+    check.check_new()
+    local.assert_called()
+    network.assert_not_called()
+    slow.assert_not_called()
+
+    article.format()
+    network.assert_called()
+    slow.assert_called()
+
+    network.reset_mock()
+    slow.reset_mock()
+    check.check_new(fast=False)
+    network.assert_called()
+    slow.assert_called()
+
+
+def test_intake_line_profile(
+    library: Library,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("line_profiler")
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+
+    check.check_new(profile=True)
+    (report,) = tmp_path.glob("check-new-*.txt")
+    assert str(report) in capsys.readouterr().out
+    content = report.read_text()
+    assert "Function: _check_new_files" in content
+    assert "Line #" in content

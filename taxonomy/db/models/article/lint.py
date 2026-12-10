@@ -9,9 +9,9 @@ import subprocess
 import unicodedata
 import urllib.parse
 from collections import defaultdict
-from collections.abc import Container, Generator, Hashable, Iterable, Sequence
+from collections.abc import Container, Generator, Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from itertools import pairwise
+from itertools import batched, pairwise
 from typing import Any
 
 import Levenshtein
@@ -2829,13 +2829,55 @@ def dupe_lsid_article(art: Article) -> str | None:
     return art.get_identifier(ArticleTag.LSID)
 
 
+def _journal_candidate_ids(
+    rows: Iterable[tuple[int, int, str | None, str | None, str | None]],
+) -> set[int]:
+    # All four keys require the same journal and volume. CitationGroup names
+    # are unique. Matching either nonempty page is enough for title/page;
+    # the older checks can also match two papers with no pages at all.
+    first: dict[tuple[int, str | None, str, str | None], int] = {}
+    candidates: set[int] = set()
+    for article_id, journal, volume, start, end in rows:
+        for field, page in (("start", start), ("end", end)):
+            if not page and (start or end):
+                continue
+            previous = first.setdefault((journal, volume, field, page), article_id)
+            if previous != article_id:
+                candidates.update((previous, article_id))
+    return candidates
+
+
+class _JournalDuplicateCandidates:
+    """Share the candidate scan across the four journal duplicate checks."""
+
+    def __iter__(self) -> Iterator[Article]:
+        return iter(self.get())
+
+    @staticmethod
+    @functools.cache
+    def get() -> list[Article]:
+        query = Article.select_valid().filter(
+            Article.type == ArticleType.JOURNAL,
+            Article.kind != ArticleKind.alternative_version,
+            Article.citation_group != None,
+        )
+        sql, params = query.stringify(
+            "id, citation_group_id, volume, start_page, end_page"
+        )
+        ids = _journal_candidate_ids(Article.clirm.select(sql, params))
+        return [
+            art
+            for batch in batched(sorted(ids), 500, strict=False)
+            for art in query.filter(Article.id.is_in(batch))
+        ]
+
+
+_JOURNAL_CANDIDATES = _JournalDuplicateCandidates()
+LINT.cache_clearers.append(_JOURNAL_CANDIDATES.get.cache_clear)
+
+
 @LINT.add_duplicate_finder(
-    "dupe_journal",
-    query=Article.select_valid().filter(
-        Article.type == ArticleType.JOURNAL,
-        Article.kind != ArticleKind.alternative_version,
-    ),
-    interactive_fixer=dupe_fixer,
+    "dupe_journal", query=_JOURNAL_CANDIDATES, interactive_fixer=dupe_fixer
 )
 def dupe_journal(art: Article) -> tuple[object, ...] | None:
     if art.kind == ArticleKind.alternative_version:
@@ -2860,12 +2902,7 @@ def dupe_journal(art: Article) -> tuple[object, ...] | None:
 
 
 @LINT.add_duplicate_finder(
-    "dupe_journal_title",
-    query=Article.select_valid().filter(
-        Article.type == ArticleType.JOURNAL,
-        Article.kind != ArticleKind.alternative_version,
-    ),
-    interactive_fixer=dupe_fixer,
+    "dupe_journal_title", query=_JOURNAL_CANDIDATES, interactive_fixer=dupe_fixer
 )
 def dupe_journal_with_title(art: Article) -> tuple[object, ...] | None:
     if art.kind == ArticleKind.alternative_version:
@@ -2931,6 +2968,8 @@ def _journal_duplicate_key(art: Article) -> tuple[object, ...] | None:
 
 
 def journal_title_page_keys(art: Article) -> Iterable[Hashable]:
+    if not art.start_page and not art.end_page:
+        return
     if (key := _journal_duplicate_key(art)) is None or (
         title := _duplicate_title(art)
     ) is None:
@@ -2941,17 +2980,15 @@ def journal_title_page_keys(art: Article) -> Iterable[Hashable]:
 
 
 dupe_journal_title_pages = LINT.add_multi_duplicate_finder(
-    "dupe_journal_title_pages",
-    query=Article.select_valid().filter(Article.type == ArticleType.JOURNAL),
-    interactive_fixer=dupe_fixer,
+    "dupe_journal_title_pages", query=_JOURNAL_CANDIDATES, interactive_fixer=dupe_fixer
 )(journal_title_page_keys)
 
 
 def journal_author_page_key(art: Article) -> tuple[object, ...] | None:
     if (
-        (key := _journal_duplicate_key(art)) is None
-        or not art.start_page
+        not art.start_page
         or not art.end_page
+        or (key := _journal_duplicate_key(art)) is None
         or art.has_tag(ArticleTag.PartialPage)
     ):
         return None
@@ -2964,7 +3001,7 @@ def _compatible_issues(left: Article, right: Article) -> bool:
 
 dupe_journal_author_pages = LINT.add_duplicate_finder(
     "dupe_journal_author_pages",
-    query=Article.select_valid().filter(Article.type == ArticleType.JOURNAL),
+    query=_JOURNAL_CANDIDATES,
     matches=_compatible_issues,
     interactive_fixer=dupe_fixer,
 )(journal_author_page_key)

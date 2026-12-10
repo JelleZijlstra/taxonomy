@@ -1,12 +1,16 @@
 """Checking for new files."""
 
+import inspect
+import io
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import NamedTuple
 
@@ -14,7 +18,7 @@ from taxonomy import config, getinput, uitools
 from taxonomy.command_set import CommandSet
 from taxonomy.db import models
 from taxonomy.db.constants import ArticleKind
-from taxonomy.db.models.base import get_static_callbacks
+from taxonomy.db.models.base import fast_lint, get_static_callbacks
 from taxonomy.library.references import digest
 
 from . import folder_validator
@@ -74,13 +78,58 @@ def build_newlist(
 
 
 @CS.register
-def check_new() -> None:
+def check_new(*, fast: bool = True, profile: bool = False) -> None:
     """Intake new files and finish remote uploads and backups.
+
+    By default, skip slow and network lints until a later full lint run.
+    Pass fast=False to use the shell's normal lint settings during intake.
+    Metadata extraction, indexing, uploads, and backups still run.
+    profile=True writes a line_profiler report to a temporary file and prints
+    its path. Timings include time spent waiting for input.
 
     Also retry previously interrupted archiving, even with no
     new files. Failed uploads retain local bytes for the next check_new().
 
     """
+    with _profile_lines() if profile else nullcontext():
+        _check_new(fast=fast)
+
+
+@contextmanager
+def _profile_lines() -> Iterator[None]:
+    try:
+        from line_profiler import LineProfiler
+    except ImportError as exc:
+        raise ImportError(
+            "Install the development dependencies with uv sync to use line_profiler"
+        ) from exc
+
+    from taxonomy.library import intake, service
+
+    class IntakeProfiler(LineProfiler):
+        def add_function(self, func: Callable[..., object]) -> None:
+            # Profile the code behind cache decorators.
+            super().add_function(inspect.unwrap(func))
+
+    profiler = IntakeProfiler()
+    for module in (models.article, intake, service):
+        profiler.add_module(module, scoping_policy="descendants")
+    profiler.add_function(folder_validator.get_validator)
+    for linter in models.article.lint.LINT.linters:
+        profiler.add_function(linter.linter)
+    try:
+        with profiler:
+            yield
+    finally:
+        with tempfile.NamedTemporaryFile(
+            mode="w", prefix="check-new-", suffix=".txt", delete=False
+        ) as report:
+            assert isinstance(report.file, io.TextIOBase)
+            profiler.print_stats(stream=report.file, stripzeros=True, sort=True)
+            print(f"Line profile: {report.name} (slowest functions last)")
+
+
+def _check_new(*, fast: bool) -> None:
     from taxonomy.library.intake import finish_intake, intake_sources
     from taxonomy.library.service import configured_library
 
@@ -92,7 +141,8 @@ def check_new() -> None:
         for ref, paths in intake_sources(library, roots).items():
             for path in paths:
                 registered.setdefault(path, set()).add((ref.sha256, ref.size_bytes))
-        _check_new_files(registered)
+        with fast_lint.set(fast):
+            _check_new_files(registered)
         try:
             library.archive_pending()
             finish_intake(library, roots, _options.launcher_path)

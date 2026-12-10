@@ -62,6 +62,9 @@ dependencies = [
   "shapely>=2.1.2",
 ]
 
+[dependency-groups]
+dev = ["line-profiler>=5.1"]
+
 [project.urls]
 Changelog = "https://github.com/JelleZijlstra/taxonomy/blob/master/docs/release-notes.md"
 Homepage = "https://hesperomys.com/"

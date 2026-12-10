@@ -14,6 +14,7 @@ import urllib.parse
 from collections import defaultdict
 from collections.abc import Callable, Collection, Container, Iterable, Mapping, Sequence
 from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 from types import NoneType
@@ -131,6 +132,9 @@ class _FieldEditor:
 
     def __dir__(self) -> list[str]:
         return ["all", *sorted(self.instance.clirm_fields.keys())]
+
+
+fast_lint = ContextVar("fast_lint", default=False)
 
 
 class LintResource(enum.StrEnum):
@@ -320,6 +324,8 @@ class BaseModel(Model):
         print(getinput.format_indented_list(heading, messages), end="")
 
     def general_lint(self, cfg: LintConfig = LintConfig()) -> Iterable[LintResult]:
+        if fast_lint.get() and cfg.available_resources is None:
+            cfg = replace(cfg, available_resources=frozenset())
         unrenderable = list(self.check_renderable())
         if unrenderable:
             yield from unrenderable

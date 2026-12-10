@@ -1525,6 +1525,48 @@ def _duplicate_article(**kwargs: object) -> Article:
     )
 
 
+def test_journal_duplicate_candidates() -> None:
+    rows = [
+        (1, 1, "5", "10", "20"),
+        (2, 1, "5", "10", "21"),  # Same start only.
+        (3, 1, "5", "11", "20"),  # Same end only.
+        (4, 2, "5", "10", "20"),  # Different journal.
+        (5, 1, "6", "10", "20"),  # Different volume.
+        (6, 1, "5", "20", "30"),  # Start matching another end.
+        (7, 1, None, None, None),
+        (8, 1, None, None, None),  # Exact matches may have no pages.
+        (9, 1, None, "9", None),
+        (10, 1, None, "10", None),  # Missing ends alone are insufficient.
+        (11, 1, "5", "10", None),  # Third paper with this start.
+    ]
+    assert lint._journal_candidate_ids(rows) == {1, 2, 3, 7, 8, 11}
+
+
+def test_journal_duplicate_checks_share_one_scan_until_cleared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No page collisions, so no full Article rows should be requested.
+    scan = Mock(return_value=[(1, 1, "5", "10", "20")])
+    monkeypatch.setattr(Article.clirm, "select", scan)
+    art = _duplicate_article()
+    cfg = LintConfig(autofix=False, interactive=False)
+    Article.clear_lint_caches()
+    try:
+        for check in (
+            lint.dupe_journal,
+            lint.dupe_journal_with_title,
+            lint.dupe_journal_title_pages,
+            lint.dupe_journal_author_pages,
+        ):
+            assert not list(check.linter(art, cfg))
+        assert scan.call_count == 1
+        Article.clear_lint_caches()
+        assert not list(lint.dupe_journal.linter(art, cfg))
+        assert scan.call_count == 2
+    finally:
+        Article.clear_lint_caches()
+
+
 def test_narrow_duplicate_title_pages() -> None:
     first = _duplicate_article(issue="1", series="old")
     second = _duplicate_article(
