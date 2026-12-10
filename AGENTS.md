@@ -106,15 +106,12 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
 
 ## Writing data import scripts
 
-- Put one-off Codex-generated extraction scripts in `recs/scripts/` and their CE,
-  Location, or recommendation JSONL output in `recs/manifests/`. Reserve `data_import/`
-  for durable infrastructure and intentionally maintained importers.
+- All one-off agent-generated outputs and scripts must be placed in the `recs/` folder.
+  Put one-off scripts in `recs/scripts/` and their CE, Location, or recommendation JSONL
+  output in `recs/manifests/`. Reserve `data_import/` for durable infrastructure and
+  intentionally maintained importers.
 - Accuracy is key. Make sure the output of your script matches the classification in the
   source exactly. Make sure page numbers are correct.
-- Use assertions and helper functions to validate invariants, like making sure every
-  species name matches the genus it's in.
-- If the source book has text with multiple columns per page, use the split_lines()
-  function to fix this.
 
 ## General guidelines
 
