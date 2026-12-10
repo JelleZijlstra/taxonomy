@@ -1,4 +1,4 @@
-"""File an existing chapter against a verified page range in its parent's PDF."""
+"""File an existing chapter or part against a verified range in its parent's PDF."""
 
 from __future__ import annotations
 
@@ -16,7 +16,12 @@ from taxonomy.db.constants import ArticleKind, ArticleType
 from taxonomy.db.models import Article
 from taxonomy.db.models.article import ArticleTag
 from taxonomy.library.launchers import Launcher, safe_path, write
-from taxonomy.library.references import LibraryError, PDFReference
+from taxonomy.library.references import (
+    DownloadPolicy,
+    LibraryError,
+    PDFReference,
+    document_download_policy,
+)
 from taxonomy.library.service import configured_library
 
 if TYPE_CHECKING:
@@ -25,17 +30,13 @@ if TYPE_CHECKING:
 
 def parse(data: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     match, values = data.get("match"), data.get("values")
-    if not isinstance(match, dict) or set(match) != {
-        "kind",
-        "parent_id",
-        "parent_name",
-        "parent_sha256",
-    }:
+    base_guards = {"kind", "parent_id", "parent_name", "parent_sha256"}
+    if not isinstance(match, dict) or not base_guards <= match.keys():
         raise generic.RecommendationError(
             "match requires kind, parent_id, parent_name and parent_sha256"
         )
     if (
-        match["kind"] not in ("physical", "reference")
+        match["kind"] not in ("physical", "reference", "part")
         or type(match["parent_id"]) is not int
         or match["parent_id"] < 1
         or not isinstance(match["parent_name"], str)
@@ -63,6 +64,17 @@ def parse(data: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         raise generic.RecommendationError(
             "filing a part requires a folder and an ordered PDF range"
         )
+    if match["kind"] == "part":
+        if (
+            set(match) != base_guards | {"type", "path"}
+            or match["type"] not in ("CHAPTER", "PART")
+            or match["path"] != values["path"]
+        ):
+            raise generic.RecommendationError(
+                "an existing part requires its current publication type and folder"
+            )
+    elif set(match) != base_guards:
+        raise generic.RecommendationError("unexpected guards for an unfiled chapter")
     return match, values
 
 
@@ -84,6 +96,14 @@ def validate_rows(rows: Iterable[generic.Recommendation]) -> None:
     watched = chapters | parents
     for row in rows:
         if row.action in {generic.FILE_ARTICLE_PART, generic.MANUAL_REVIEW}:
+            continue
+        if (
+            row.action == generic.SET_FIELD
+            and row.object.model == "Article"
+            and row.object.object_id in chapters
+            and row.field in {"start_page", "end_page"}
+        ):
+            # Printed pagination is independent of the verified PDF positions.
             continue
         for spec in (row.object, row.target):
             if (
@@ -110,7 +130,7 @@ def _inspect(
     name, kind, typ, parent, path, tags, primary = record
     if (name, typ, parent, primary) != (
         row.object.label,
-        ArticleType.CHAPTER,
+        ArticleType[row.match.get("type", "CHAPTER")],
         parent_id,
         None,
     ):
@@ -139,7 +159,10 @@ def _inspect(
             "chapter already has a PartLocation or ItemFile range"
         )
     current = catalog.backing(identity)
-    if (kind, path) == (ArticleKind[row.match["kind"]], None) and current is None:
+    if (kind, path) == (
+        ArticleKind[row.match["kind"]],
+        row.match.get("path"),
+    ) and current is None:
         return reference, False
     if (
         (kind, path) == (ArticleKind.part, row.values["path"])
@@ -213,7 +236,11 @@ def add_virtual(action: generic.PlannedAction, builder: ProposalBuilder) -> None
 def execute(action: generic.PlannedAction, *, apply: bool) -> None:
     row = action.recommendation
     article = action.object
-    assert isinstance(article, Article) and row.values is not None
+    assert (
+        isinstance(article, Article)
+        and row.values is not None
+        and row.match is not None
+    )
     print(
         f"{'FILE_ARTICLE_PART' if apply else 'WOULD_FILE_ARTICLE_PART'} Article:{article.id} -> {row.values['path']!r}"
     )
@@ -235,3 +262,10 @@ def execute(action: generic.PlannedAction, *, apply: bool) -> None:
         # left by an interruption can be reused on retry.
         write(root, relative, launcher)
     article.load()
+    if row.match["kind"] == "part":
+        # An existing part may have indexed the entire parent under its own ID.
+        token = document_download_policy.set(DownloadPolicy.ALLOW)
+        try:
+            article.index_pdf_for_search()
+        finally:
+            document_download_policy.reset(token)

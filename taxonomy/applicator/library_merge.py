@@ -1,4 +1,4 @@
-"""Guarded merges of separately cataloged works with identical primary files."""
+"""Guarded merges and copy consolidation for managed library records."""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.constants import ArticleKind
 from taxonomy.db.models import Article, ItemFile
 from taxonomy.library import integration
+from taxonomy.library.service import configured_catalog
 
-ACTIONS = {"merge_article", "merge_item_file"}
+ACTIONS = {"merge_article", "merge_item_file", "consolidate_article_copy"}
 type LibraryObject = Article | ItemFile
 
 
@@ -37,7 +38,11 @@ def snapshot(source: LibraryObject, target: LibraryObject) -> dict[str, Any]:
 
 
 def _preview(
-    source: LibraryObject, target: LibraryObject, guard: dict[str, Any]
+    source: LibraryObject,
+    target: LibraryObject,
+    guard: dict[str, Any],
+    *,
+    consolidate: bool,
 ) -> tuple[LibraryObject, LibraryObject]:
     copies = []
     for obj, role in ((source, "source"), (target, "target")):
@@ -56,7 +61,19 @@ def _preview(
         copies.append(copy)
     left, right = copies
     if isinstance(left, Article) and isinstance(right, Article):
-        left.merge(right)
+        if consolidate:
+            if (
+                left.kind is not ArticleKind.alternative_version
+                or left.parent is None
+                or left.parent.id != target.id
+            ):
+                raise generic.RecommendationError(
+                    "copy must already be linked to its preferred Article"
+                )
+            left.kind = ArticleKind.redirect
+            left.path = None
+        else:
+            left.merge(right)
     elif isinstance(left, ItemFile) and isinstance(right, ItemFile):
         left._merge_metadata(right)
     else:
@@ -69,6 +86,7 @@ def plan(
 ) -> generic.PlannedAction:
     assert row.match is not None and row.target is not None
     guard = dict(row.match)
+    consolidate = row.action == generic.CONSOLIDATE_ARTICLE_COPY
     for obj in (source, target):
         if not obj.is_virtual:
             obj.load()
@@ -83,7 +101,8 @@ def plan(
     if getattr(target, target.label_field) != row.target.label:
         raise generic.RecommendationError("merge target label changed")
     if (
-        isinstance(source, Article)
+        not consolidate
+        and isinstance(source, Article)
         and isinstance(target, Article)
         and (
             source.kind is ArticleKind.alternative_version
@@ -96,7 +115,17 @@ def plan(
             guard[role]["fields"], dict
         ):
             raise generic.RecommendationError("merge requires metadata and file guards")
-    if (
+    if consolidate:
+        if (
+            not isinstance(source, Article)
+            or not isinstance(target, Article)
+            or target.kind is not ArticleKind.electronic
+            or not all(guard[role]["file"] for role in ("source", "target"))
+        ):
+            raise generic.RecommendationError(
+                "copy consolidation requires two managed files and an electronic survivor"
+            )
+    elif (
         not guard["source"]["file"]
         or guard["source"]["file"] != guard["target"]["file"]
     ):
@@ -104,8 +133,10 @@ def plan(
     for obj, role in ((source, "source"), (target, "target")):
         if _state(obj)["file"] != guard[role]["file"]:
             raise generic.RecommendationError(f"merge {role} primary file changed")
-    proposed_source, proposed_target = _preview(source, target, guard)
-    already_applied = source.get_redirect_target() == target
+    proposed_source, proposed_target = _preview(
+        source, target, guard, consolidate=consolidate
+    )
+    already_applied = source.is_invalid() and source.get_redirect_target() == target
     expected = (
         (_fields(proposed_source), _fields(proposed_target))
         if already_applied
@@ -115,8 +146,23 @@ def plan(
         raise generic.RecommendationError(
             "merge source is already invalid or redirected elsewhere"
         )
-    if (_fields(source), _fields(target)) != expected:
+    if _fields(source) != expected[0] or (
+        not (consolidate and already_applied) and _fields(target) != expected[1]
+    ):
         raise generic.RecommendationError("merge source or target metadata changed")
+    if consolidate and already_applied:
+        with configured_catalog() as catalog:
+            # A retry must still be able to reach every retained copy.
+            if catalog.connection.execute(
+                "SELECT file_id FROM library_association WHERE owner_type='article' AND owner_id=? "
+                "UNION SELECT primary_file_id FROM article WHERE id=? "
+                "EXCEPT SELECT file_id FROM library_association WHERE owner_type='article' AND owner_id=? "
+                "EXCEPT SELECT primary_file_id FROM article WHERE id=?",
+                (source.id, source.id, target.id, target.id),
+            ).fetchone():
+                raise generic.RecommendationError(
+                    "redirect is missing retained file associations"
+                )
     return generic.PlannedAction(
         row,
         source,
@@ -130,6 +176,52 @@ def plan(
     )
 
 
+def consolidate_copy(
+    row: generic.Recommendation, source: LibraryObject, target: LibraryObject
+) -> None:
+    assert isinstance(source, Article) and isinstance(target, Article)
+    source.clirm.check_writable()
+    with configured_catalog(writable=True) as catalog, catalog.transaction():
+        if plan(row, source, target).already_applied:
+            return
+        db = catalog.connection
+        if db.execute(
+            "SELECT 1 FROM article WHERE parent_id=? AND kind NOT IN (?,?) LIMIT 1",
+            (source.id, ArticleKind.redirect, ArticleKind.removed),
+        ).fetchone():
+            raise generic.RecommendationError("source has active child Articles")
+        preferred = catalog.primary("article", source.id)
+        assert preferred is not None and preferred.file_id is not None
+        db.execute(
+            "INSERT OR IGNORE INTO library_association VALUES ('article',?,?,'secondary',?)",
+            (
+                target.id,
+                preferred.file_id,
+                f"Copy catalogued as {{{source.name}}} (Article {source.id})",
+            ),
+        )
+        db.execute(
+            """INSERT OR IGNORE INTO library_association
+               SELECT owner_type,?,file_id,'secondary',provenance FROM library_association
+               WHERE owner_type='article' AND owner_id=?""",
+            (target.id, source.id),
+        )
+        db.execute(
+            "UPDATE article SET kind=?,path=NULL WHERE id=?",
+            (ArticleKind.redirect, source.id),
+        )
+        db.execute(
+            "INSERT INTO library_history(owner_type,owner_id,old_file,new_file,reason,created_at) "
+            "VALUES ('article',?,NULL,?,?,datetime('now'))",
+            (
+                target.id,
+                preferred.file_id,
+                f"Consolidated Article {source.id}. {row.reason}",
+            ),
+        )
+    source.load()
+
+
 def validate_interactions(actions: Sequence[generic.PlannedAction]) -> None:
     for action in actions:
         if action.recommendation.action not in ACTIONS:
@@ -139,6 +231,15 @@ def validate_interactions(actions: Sequence[generic.PlannedAction]) -> None:
         }
         for other in actions:
             if other is action or other.recommendation.action == generic.MANUAL_REVIEW:
+                continue
+            if (
+                action.recommendation.action
+                == other.recommendation.action
+                == generic.CONSOLIDATE_ARTICLE_COPY
+                and action.object != other.object
+                and action.new_value["target"] == other.new_value["target"]
+            ):
+                # Each copy adds an association and redirects its own Article.
                 continue
             objects = [other.object]
             if other.recommendation.action in ACTIONS:

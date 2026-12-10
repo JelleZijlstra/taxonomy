@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import Mock
 
@@ -8,7 +9,10 @@ from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.constants import ArticleKind, ArticleType
 from taxonomy.db.models import Article, CitationGroup, ItemFile
 from taxonomy.library import integration
+from taxonomy.library.catalog import Catalog
 from taxonomy.library.references import FileRef
+from taxonomy.library.test_library import catalog as catalog
+from taxonomy.library.test_library import reference
 
 
 @pytest.fixture(params=[Article, ItemFile])
@@ -149,3 +153,67 @@ def test_bad_manifest(pair: tuple[Any, Any], mutation: str) -> None:
         data["guard"]["target"]["file"]["sha256"] = "b" * 64
     with pytest.raises(generic.RecommendationError):
         plan([data], source, target)
+
+
+def test_consolidate_copy_retains_file_and_citation(
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog.connection.executescript(
+        "ALTER TABLE article ADD COLUMN parent_id INTEGER;"
+        "INSERT INTO article (id,name,kind,parent_id,path) VALUES (2,'Final.pdf',1,NULL,'Final');"
+        "UPDATE article SET kind=11,parent_id=2,path='Proofs' WHERE id=1;"
+    )
+    source = Article.virtual(
+        name="paper.pdf",
+        kind=ArticleKind.alternative_version,
+        path="Proofs",
+        year="2010",
+    )
+    target = Article.virtual(
+        name="Final.pdf", kind=ArticleKind.electronic, path="Final", year="2011"
+    )
+    for identity, obj in enumerate((source, target), 1):
+        obj._clirm_virtual_values["id"] = identity
+        obj.addmonth = obj.addday = "1"
+        obj.addyear = "2020"
+        obj._location = obj.misc_data = ""
+    source.parent = target
+    proof = catalog.register(reference(b"proof scan"))
+    final = catalog.register(reference(b"final scan"))
+    catalog.promote("article", 1, proof, expected=None, reason="proof provenance")
+    catalog.promote("article", 2, final, expected=None, reason="final provenance")
+    monkeypatch.setattr(
+        integration, "primary", lambda obj: catalog.primary("article", obj.id)
+    )
+    monkeypatch.setattr(
+        library_merge, "configured_catalog", lambda **_: nullcontext(catalog)
+    )
+    monkeypatch.setattr(source.clirm, "check_writable", lambda: None)
+
+    def reload_source(obj: Article) -> None:
+        if obj is source:
+            kind, path = catalog.connection.execute(
+                "SELECT kind,path FROM article WHERE id=1"
+            ).fetchone()
+            obj.kind, obj.path = ArticleKind(kind), path
+
+    monkeypatch.setattr(Article, "load", reload_source)
+    data = row(source, target)
+    data["action"] = generic.CONSOLIDATE_ARTICLE_COPY
+    planned = plan([data], source, target)
+    assert not planned.actions[0].already_applied
+    generic.execute_plan(planned, apply=False)
+    assert not source.is_invalid()
+    target.year = "2012"
+    with pytest.raises(generic.RecommendationError, match="metadata changed"):
+        generic.execute_plan(planned, apply=True)
+    assert not source.is_invalid()
+    target.year = "2011"
+    generic.execute_plan(planned, apply=True)
+    assert source.kind is ArticleKind.redirect and source.path is None
+    assert source.year == "2010" and target.year == "2011"
+    assert catalog.primary("article", 2) == final
+    assert catalog.connection.execute(
+        "SELECT file_id,role FROM library_association WHERE owner_id=2 AND role='secondary'"
+    ).fetchall() == [(proof.file_id, "secondary")]
+    assert plan([data], source, target).actions[0].already_applied

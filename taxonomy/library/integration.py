@@ -14,6 +14,7 @@ from .references import (
     MultiPDFReference,
     PDFBacking,
     PDFReference,
+    decode_pdf_backing,
     verify,
 )
 from .service import configured_catalog, configured_library
@@ -63,6 +64,62 @@ def backing(article: Any) -> PDFBacking | None:
         return None
     with configured_catalog() as catalog:
         return catalog.backing(article.id)
+
+
+def open_secondary_document(article: Any) -> None:
+    from taxonomy import getinput
+    from taxonomy.db.models.article.article import ArticleTag
+
+    if article.is_virtual or article.is_invalid():
+        print("No secondary files associated with this Article")
+        return
+    tags = {
+        tag.file.id: tag
+        for tag in article.get_tags(article.tags, ArticleTag.SecondaryFile)
+    }
+    with configured_library() as library:
+        catalog = library.catalog
+        preferred = catalog.primary("article", article.id)
+        rows = catalog.connection.execute(
+            "SELECT file_id,provenance FROM library_association "
+            "WHERE owner_type='article' AND owner_id=? AND role='secondary' ORDER BY file_id",
+            (article.id,),
+        )
+        choices: list[tuple[str, FileRef | PDFBacking]] = []
+        seen_ranges: set[str] = set()
+        for file_id, provenance in rows:
+            if preferred is not None and preferred.file_id == file_id:
+                continue
+            label = provenance
+            reference: FileRef | PDFBacking
+            data = json.loads(provenance) if provenance.startswith('{"') else None
+            if isinstance(data, dict) and ("file" in data or "segments" in data):
+                reference = decode_pdf_backing(provenance).map_files(catalog.refresh)
+                key = reference.cache_key()
+                if key in seen_ranges:
+                    continue
+                seen_ranges.add(key)
+                label = "Retained PDF selection"
+            else:
+                reference = catalog.file(file_id)
+            if (tag := tags.get(file_id)) is not None:
+                label = " · ".join(value for value in (tag.role, tag.comment) if value)
+            choices.append((f"LibraryFile {file_id} · {label}", reference))
+        if not choices:
+            print("No secondary files associated with this Article")
+            return
+        choice = getinput.choose_one(
+            choices, message="Open secondary file: ", display_fn=lambda item: item[0]
+        )
+        if choice is None:
+            return
+        _, reference = choice
+        if isinstance(reference, MultiPDFReference):
+            library.open_assembled_pdf(reference, name=article.name)
+        elif isinstance(reference, PDFReference):
+            library.open(reference.file, name=article.name, selection=reference)
+        else:
+            library.open(reference, name=f"{article.name} (copy {reference.file_id})")
 
 
 def source(reference: PDFBacking) -> Any:
@@ -122,13 +179,13 @@ def pdf_reference(
             )
             return PDFReference(file, tag.start_page, tag.end_page, extra)
     if article.kind is ArticleKind.part and article.parent:
-        parent = pdf_reference(article.parent, seen=seen | {article.id})
         locations = list(article.get_tags(article.tags, ArticleTag.PartLocation))
-        if parent and locations:
+        if locations:
             if len(locations) != 1 or locations[0].parent != article.parent:
                 raise ValueError("Ambiguous PartLocation")
-            return parent.select(locations[0].start_page, locations[0].end_page)
-        return parent
+            parent = pdf_reference(article.parent, seen=seen | {article.id})
+            if parent is not None:
+                return parent.select(locations[0].start_page, locations[0].end_page)
     return None
 
 

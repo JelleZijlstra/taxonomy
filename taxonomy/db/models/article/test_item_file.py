@@ -23,6 +23,7 @@ from taxonomy.db.models.article.pdf_matching import matching_ranges
 from taxonomy.db.models.article.test_pdf_matching import FIRST, LAST
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.lint_types import LintIssue
+from taxonomy.library import integration as library_integration
 from taxonomy.library.references import ConflictError, IntegrityError, PDFReference
 
 
@@ -70,7 +71,9 @@ def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ItemFile:
     monkeypatch.setattr(
         Article,
         "get_path",
-        lambda self: tmp_path / self.name if self.isfile() else get_path(self),
+        lambda self: (
+            tmp_path / self.name if self.kind.is_electronic() else get_path(self)
+        ),
     )
     make_pdf(
         item.get_path(),
@@ -207,12 +210,15 @@ def test_reference_rename_does_not_move_item(
     redirect.assert_called_once_with("Test article", art)
 
 
-def test_part_inherits_and_restricts_selection(library: ItemFile) -> None:
+def test_part_requires_an_explicit_selection(library: ItemFile) -> None:
     parent = make_article(library)
     part = make_article(library, kind=ArticleKind.part, parent=parent, tags=())
-    assert part.get_effective_kind() is ArticleKind.electronic
-    assert part.get_pdf_source() == parent.get_pdf_source()
+    assert part.get_effective_kind() is ArticleKind.part
+    assert part.get_pdf_source() is None
+    assert not part.isfile()
     part.tags = (ArticleTag.PartLocation(parent, 2, 2),)  # type: ignore[assignment]
+    assert part.get_effective_kind() is ArticleKind.electronic
+    assert part.isfile()
     assert part.get_all_pdf_pages() == ["Article last page\n\n"]
     part.tags = (ArticleTag.PartLocation(parent, 1, 3),)  # type: ignore[assignment]
     with pytest.raises(ValueError, match="exceeds selected range"):
@@ -222,10 +228,29 @@ def test_part_inherits_and_restricts_selection(library: ItemFile) -> None:
 def test_cycle_detection(library: ItemFile) -> None:
     art = make_article(library, kind=ArticleKind.part, tags=())
     art.parent = art
+    art.tags = (ArticleTag.PartLocation(art, 1, 1),)  # type: ignore[assignment]
     with pytest.raises(ValueError, match="Cycle"):
         art.get_pdf_source()
     with pytest.raises(ValueError, match="Cycle"):
         art.get_effective_kind()
+
+
+def test_open_parent_is_separate_from_open_article(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened = Mock(return_value=False)
+    monkeypatch.setattr(library_integration, "open_document", opened)
+    parent = make_article(library, tags=())
+    child = make_article(library, kind=ArticleKind.part, parent=parent, tags=())
+    child.openf()
+    opened.assert_called_once_with(child)
+    opened.reset_mock()
+    child.get_shareable_adt_callbacks()["open_parent"]()
+    opened.assert_called_once_with(parent)
+    opened.reset_mock()
+    alias = make_article(library, kind=ArticleKind.redirect, parent=parent, tags=())
+    alias.openf()
+    opened.assert_called_once_with(parent)
 
 
 def test_cache_follows_range_and_file_changes(library: ItemFile) -> None:
@@ -565,6 +590,8 @@ def test_mdd_kind_preserves_qualifiers(library: ItemFile) -> None:
     assert get_citation_kind(name) == "electronic (non-original) (incomplete)"
     part = make_article(library, kind=ArticleKind.part, parent=art, tags=())
     name.original_citation = part
+    assert get_citation_kind(name) == "part"
+    part.tags = (ArticleTag.PartLocation(art, 1, 2),)  # type: ignore[assignment]
     assert get_citation_kind(name) == "electronic"
 
 

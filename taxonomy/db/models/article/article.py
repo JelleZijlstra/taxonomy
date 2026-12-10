@@ -429,22 +429,15 @@ class Article(BaseModel):
         return self.kind is ArticleKind.redirect
 
     def get_effective_kind(self) -> ArticleKind:
-        art = self
-        seen = set()
-        while True:
-            if art.id in seen:
-                raise ValueError("Cycle in Article parent chain")
-            seen.add(art.id)
-            if art.kind in (ArticleKind.reference, ArticleKind.part) and (
-                art.has_tag(ArticleTag.ItemFile)
-                or art._virtual_pdf_backing is not None
-                or isinstance(library_integration.backing(art), MultiPDFReference)
-            ):
-                return ArticleKind.electronic
-            if art.kind is ArticleKind.part and art.parent is not None:
-                art = art.parent
-            else:
-                return art.kind
+        if self.kind is ArticleKind.part and self.has_pdf():
+            return ArticleKind.electronic
+        if self.kind is ArticleKind.reference and (
+            self.has_tag(ArticleTag.ItemFile)
+            or self._virtual_pdf_backing is not None
+            or isinstance(library_integration.backing(self), MultiPDFReference)
+        ):
+            return ArticleKind.electronic
+        return self.kind
 
     def edit(self) -> None:
         self.fill_field("tags")
@@ -509,6 +502,8 @@ class Article(BaseModel):
         return {
             "o": self.openf,
             "openf": self.openf,
+            "open_parent": self.open_parent,
+            "open_secondary": self.open_secondary,
             "display_classification_entries": self.display_classification_entries,
             "display_names": self.display_names,
             "open_url": self.openurl,
@@ -1104,7 +1099,7 @@ class Article(BaseModel):
         if (
             not self.is_virtual
             and config.get_options().launcher_path != Path()
-            and (self.isfile() or self.has_pdf())
+            and self.isfile()
         ):
             write_article(self, previous=previous)
 
@@ -1141,11 +1136,15 @@ class Article(BaseModel):
             raise ValueError(f"invalid place {place}")
         if self.id in _seen:
             raise ValueError("Cycle in Article open target")
+        if self.kind is ArticleKind.redirect and self.parent is not None:
+            self.parent.openf(_seen=_seen | {self.id})
+            return
         try:
             if library_integration.open_document(self):
                 return
         except NotAvailableOffline as e:
             print(f"Cannot open {self} offline: {e}")
+            return
         if self.is_virtual:
             source = self.get_pdf_source()
             if source is not None:
@@ -1155,18 +1154,27 @@ class Article(BaseModel):
                 )
                 subprocess.call(["open", str(source.path)])
                 return
-        if self.parent is not None and not self.kind.is_electronic():
-            self.parent.openf(_seen=_seen | {self.id})
-            return
-        print("No library file associated with this Article")
+        if not self.is_invalid() and self.parent is not None:
+            print(
+                "No library file associated with this Article. Use open_parent to open its parent."
+            )
+        else:
+            print("No library file associated with this Article")
+
+    def open_parent(self) -> None:
+        """Open the linked parent as a separate document."""
+        if self.parent is None or self.is_invalid():
+            print("No bibliographic parent associated with this Article")
+        else:
+            self.parent.openf()
+
+    def open_secondary(self) -> None:
+        """Choose and open another copy associated with this Article."""
+        library_integration.open_secondary_document(self)
 
     def isfile(self) -> bool:
-        # returns whether this 'file' is a file
-        if self.kind == ArticleKind.electronic:
-            return True
-        if self.parent is not None:
-            return self.parent.isfile()
-        return False
+        """Whether this Article has a document of its own or selected PDF pages."""
+        return self.kind.is_electronic() or self.has_pdf()
 
     def isnofile(self) -> bool:
         return not self.isfile()
@@ -1257,7 +1265,6 @@ class Article(BaseModel):
         """Resolve readable content without changing file-ownership semantics.
 
         PartLocation offsets are relative to the parent's selected PDF pages.
-        Without a PartLocation, a part inherits its parent's entire selection.
         """
         reference = library_integration.pdf_reference(self)
         if reference is not None:
@@ -1289,16 +1296,13 @@ class Article(BaseModel):
                 tag.item_file.get_path(), tag.start_page, tag.end_page, tuple(extra)
             )
         if self.kind is ArticleKind.part and self.parent is not None:
-            source = self.parent.get_pdf_source(_seen=seen)
             locations = list(self.get_tags(self.tags, ArticleTag.PartLocation))
-            if source is not None and locations:
+            if locations:
                 if len(locations) != 1 or locations[0].parent != self.parent:
                     raise ValueError("Ambiguous PartLocation for PDF access")
-                location = locations[0]
-                if location.end_page < location.start_page:
-                    raise ValueError("PartLocation range must be ordered")
-                return source.select(location.start_page, location.end_page)
-            return source
+                source = self.parent.get_pdf_source(_seen=seen)
+                if source is not None:
+                    return source.select(locations[0].start_page, locations[0].end_page)
         return None
 
     def has_pdf(self) -> bool:

@@ -156,6 +156,27 @@ pages in `evidence`. The action guards against existing chapter backing, a chang
 preferred parent PDF, and destination launcher collisions. The single bound range
 supplies PDF access. Adding a separate `PartLocation` would duplicate it.
 
+For an already filed `part` with no PDF backing or range tag, use the same action with
+`match.kind` set to `part`, `match.type` set to its current `CHAPTER` or `PART`
+publication type, and `match.path` set to its current folder. Set `values.path` to that
+same folder. This binds the reviewed pages, verifies or restores the existing launcher
+in place, and replaces the part's search index with its selected pages.
+
+## Consolidating copies of the same publication
+
+Use the schema-version-2 `consolidate_article_copy` action to consolidate a reviewed
+`alternative_version` into the electronic Article it already points to. Set `object` and
+`target` to their exact ID and name, and populate `guard` with
+`taxonomy.applicator.library_merge.snapshot(source, target)`. Both records must have
+managed preferred files. Evidence should establish the shared publication, including any
+proof-to-final pagination change. A common DOI can accompany evidence from the title,
+byline, venue, and the copies' publication or proof statements.
+
+The preferred Article retains its citation and preferred file. The source becomes a
+redirect and retains its historical fields and file. Its file associations are available
+from the preferred Article's `open_secondary` command. The normal library `check()` can
+retire the redundant source launcher after verifying the preferred launcher.
+
 ## Creation
 
 `create_article` (schema version 1) creates an Article, optionally creates its ordinary

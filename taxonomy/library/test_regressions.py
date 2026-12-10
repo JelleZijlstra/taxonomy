@@ -164,6 +164,33 @@ def bridge(
     return library
 
 
+def test_open_secondary_uses_the_selected_association(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from taxonomy import getinput
+
+    library = bridge(monkeypatch, catalog, tmp_path)
+    preferred = catalog.register(reference(b"final"))
+    proof = catalog.register(reference(b"proof"))
+    pages = PDFReference(catalog.register(reference(b"shared scan")), 2, 4)
+    catalog.promote("article", 1, preferred, expected=None, reason="final")
+    catalog.connection.executemany(
+        "INSERT INTO library_association VALUES ('article',1,?,'secondary',?)",
+        [(proof.file_id, "old proof"), (pages.file.file_id, pages.to_json())],
+    )
+    obj = article(1)
+    obj.is_invalid = lambda: False
+    opened = Mock()
+    monkeypatch.setattr(library, "open", opened)
+    monkeypatch.setattr(getinput, "choose_one", lambda choices, **_: choices[0])
+    integration.open_secondary_document(obj)
+    assert opened.call_args.args == (proof,)
+    monkeypatch.setattr(getinput, "choose_one", lambda choices, **_: choices[1])
+    integration.open_secondary_document(obj)
+    assert opened.call_args.args == (pages.file,)
+    assert opened.call_args.kwargs["selection"] == pages
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_rebind_freezes_descendants_atomically(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fail: bool

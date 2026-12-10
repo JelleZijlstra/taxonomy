@@ -2,6 +2,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -132,3 +133,37 @@ def test_file_part_rolls_back_when_launcher_write_fails(
     assert catalog.connection.execute(
         "SELECT kind,path FROM article WHERE id=2"
     ).fetchone() == (ArticleKind.physical, None)
+
+
+def test_bind_existing_part_in_place(
+    catalog: Catalog,
+    tmp_path: Path,
+    chapter: tuple[Article, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    article, data = chapter
+    index = Mock()
+    monkeypatch.setattr(Article, "index_pdf_for_search", index)
+    catalog.connection.execute(
+        "UPDATE article SET kind=?,type=?,path='Chapters' WHERE id=2",
+        (ArticleKind.part, ArticleType.PART),
+    )
+    data["match"].update(kind="part", type="PART", path="Chapters")
+    row = generic.parse_recommendation(data, 1)
+    launcher = Launcher(catalog.settings["catalog_uuid"], 2)
+    target = write(tmp_path, Path("Chapters/Reviewed chapter.taxonomy"), launcher)
+    action = article_part.plan(row, article)
+    assert not action.already_applied
+    article_part.execute(action, apply=True)
+    assert catalog.backing(2) == action.new_value
+    assert catalog.connection.execute(
+        "SELECT kind,type,path FROM article WHERE id=2"
+    ).fetchone() == (ArticleKind.part, ArticleType.PART, "Chapters")
+    assert Launcher.read(target, launcher.catalog_uuid) == launcher
+    index.assert_called_once_with()
+    assert article_part.plan(row, article).already_applied
+    data["values"]["path"] = "Other"
+    with pytest.raises(
+        generic.RecommendationError, match="current publication type and folder"
+    ):
+        generic.parse_recommendation(data, 1)

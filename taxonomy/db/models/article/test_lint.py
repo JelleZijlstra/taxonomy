@@ -46,7 +46,7 @@ def test_part_backing_checks_kind_and_range() -> None:
     assert list(lint.check_part_backing(article, LintConfig())) == []
 
 
-def test_part_backing_reports_legacy_chapter_fallback(
+def test_part_backing_reports_missing_selection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parent = Article.virtual(kind=ArticleKind.electronic)
@@ -54,11 +54,17 @@ def test_part_backing_reports_legacy_chapter_fallback(
         kind=ArticleKind.physical, type=ArticleType.CHAPTER, parent=parent
     )
     monkeypatch.setattr(Article, "has_pdf", lambda article: article == parent)
-    assert "whole parent PDF" in str(
+    assert "chapter has no PDF selection" in str(
         next(iter(lint.check_part_backing(child, LintConfig())))
     )
     child.url = "https://example.com/independent-source"
     assert list(lint.check_part_backing(child, LintConfig())) == []
+    child.kind = ArticleKind.part
+    child.path = "Existing/Folder"
+    assert "part has no PDF selection" in str(
+        next(iter(lint.check_part_backing(child, LintConfig())))
+    )
+    assert list(lint.check_path(child, LintConfig())) == []
 
 
 def test_redirect_without_active_placement() -> None:

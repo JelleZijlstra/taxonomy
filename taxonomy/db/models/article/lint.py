@@ -202,6 +202,12 @@ def check_path(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     elif art.path is not None:
         if art.has_pdf():
             return  # The folder locates a launcher for a shared PDF.
+        if (
+            art.kind is ArticleKind.part
+            and art.parent is not None
+            and art.parent.has_pdf()
+        ):
+            return  # Keep the placement while the missing part backing is reviewed.
         message = (
             f"non-electronic article (kind {art.kind!r}) should have no"
             f" path, but has {art.path}"
@@ -271,6 +277,13 @@ def check_part_backing(art: Article, cfg: LintConfig) -> Iterable[str]:
             yield "part Article has its own primary file; use electronic kind for a separately filed part"
         elif locations and library_backing(art) is not None:
             yield "PartLocation is ignored because this Article has bound PDF pages"
+        elif (
+            not locations
+            and art.parent is not None
+            and not art.has_pdf()
+            and art.parent.has_pdf()
+        ):
+            yield "part has no PDF selection; bind its pages from the parent PDF"
     elif locations:
         yield "PartLocation is only used for part Articles"
     elif (
@@ -281,7 +294,7 @@ def check_part_backing(art: Article, cfg: LintConfig) -> Iterable[str]:
         and not art.has_pdf()
         and art.parent.has_pdf()
     ):
-        yield "chapter can only open the whole parent PDF by fallback; review filing it as a backed part"
+        yield "chapter has no PDF selection; review filing it as a backed part of the parent PDF"
 
 
 @LINT.add("alternative_version_backing")

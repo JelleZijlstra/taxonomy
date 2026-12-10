@@ -41,6 +41,7 @@ MANUAL_REVIEW = "manual_review"
 MERGE_COLLECTION = "merge_collection"
 MERGE_PERSON = "merge_person"
 MERGE_ARTICLE = "merge_article"
+CONSOLIDATE_ARTICLE_COPY = "consolidate_article_copy"
 MERGE_ITEM_FILE = "merge_item_file"
 REASSIGN_PERSON_REFERENCES = "reassign_person_references"
 MERGE_REGION = "merge_region"
@@ -62,6 +63,7 @@ ALLOWED_ACTIONS = {
     MERGE_COLLECTION,
     MERGE_PERSON,
     MERGE_ARTICLE,
+    CONSOLIDATE_ARTICLE_COPY,
     MERGE_ITEM_FILE,
     REASSIGN_PERSON_REFERENCES,
     MERGE_REGION,
@@ -371,6 +373,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         MERGE_COLLECTION,
         MERGE_PERSON,
         MERGE_ARTICLE,
+        CONSOLIDATE_ARTICLE_COPY,
         MERGE_ITEM_FILE,
         REASSIGN_PERSON_REFERENCES,
         MERGE_REGION,
@@ -384,6 +387,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             MERGE_COLLECTION: "Collection",
             MERGE_PERSON: "Person",
             MERGE_ARTICLE: "Article",
+            CONSOLIDATE_ARTICLE_COPY: "Article",
             MERGE_ITEM_FILE: "ItemFile",
             REASSIGN_PERSON_REFERENCES: "Person",
             MERGE_REGION: "Region",
@@ -411,6 +415,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             REASSIGN_PERSON_REFERENCES,
             SYNONYMIZE_TAXON,
             MERGE_ARTICLE,
+            CONSOLIDATE_ARTICLE_COPY,
             MERGE_ITEM_FILE,
         }:
             guard = data.get("guard")
@@ -1636,6 +1641,7 @@ def build_plan(
                 MERGE_COLLECTION,
                 MERGE_PERSON,
                 MERGE_ARTICLE,
+                CONSOLIDATE_ARTICLE_COPY,
                 MERGE_ITEM_FILE,
                 REASSIGN_PERSON_REFERENCES,
                 MERGE_REGION,
@@ -2799,7 +2805,10 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
             )
         elif row.action in library_merge.ACTIONS:
             assert row.target is not None
-            change = f"merge identical file into {row.target.model} {row.target.object_id} {row.target.label}; retain source redirect"
+            if row.action == CONSOLIDATE_ARTICLE_COPY:
+                change = f"keep a secondary copy on Article {row.target.object_id} {row.target.label}; redirect the source"
+            else:
+                change = f"merge identical file into {row.target.model} {row.target.object_id} {row.target.label}; retain source redirect"
         elif row.action == SYNONYMIZE_TAXON:
             assert row.target is not None
             change = (
@@ -3396,8 +3405,11 @@ def execute_plan(
             )
             if apply:
                 # Recheck guards immediately before the model performs the merge.
-                library_merge.plan(row, source, target)
-                source.merge(target)
+                if row.action == CONSOLIDATE_ARTICLE_COPY:
+                    library_merge.consolidate_copy(row, source, target)
+                else:
+                    library_merge.plan(row, source, target)
+                    source.merge(target)
             applied += 1
             continue
         if row.action == SYNONYMIZE_TAXON:
