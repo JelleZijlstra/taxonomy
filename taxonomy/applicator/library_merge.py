@@ -10,6 +10,7 @@ from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.constants import ArticleKind
 from taxonomy.db.models import Article, ItemFile
 from taxonomy.library import integration
+from taxonomy.library.catalog import Catalog
 from taxonomy.library.service import configured_catalog
 
 ACTIONS = {"merge_article", "merge_item_file", "consolidate_article_copy"}
@@ -184,42 +185,46 @@ def consolidate_copy(
     with configured_catalog(writable=True) as catalog, catalog.transaction():
         if plan(row, source, target).already_applied:
             return
-        db = catalog.connection
-        if db.execute(
-            "SELECT 1 FROM article WHERE parent_id=? AND kind NOT IN (?,?) LIMIT 1",
-            (source.id, ArticleKind.redirect, ArticleKind.removed),
-        ).fetchone():
-            raise generic.RecommendationError("source has active child Articles")
-        preferred = catalog.primary("article", source.id)
-        assert preferred is not None and preferred.file_id is not None
-        db.execute(
-            "INSERT OR IGNORE INTO library_association VALUES ('article',?,?,'secondary',?)",
-            (
-                target.id,
-                preferred.file_id,
-                f"Copy catalogued as {{{source.name}}} (Article {source.id})",
-            ),
-        )
-        db.execute(
-            """INSERT OR IGNORE INTO library_association
+        retain_copy(catalog, source, target, reason=row.reason)
+    source.load()
+
+
+def retain_copy(
+    catalog: Catalog, source: Article, target: Article, *, reason: str
+) -> None:
+    """Retain the files and redirect a reviewed copy within the caller's transaction."""
+    db = catalog.connection
+    if db.execute(
+        "SELECT 1 FROM article WHERE parent_id=? AND kind NOT IN (?,?) LIMIT 1",
+        (source.id, ArticleKind.redirect, ArticleKind.removed),
+    ).fetchone():
+        raise generic.RecommendationError("source has active child Articles")
+    preferred = catalog.primary("article", source.id)
+    if preferred is None or preferred.file_id is None:
+        raise generic.RecommendationError("source has no managed file to retain")
+    db.execute(
+        "INSERT OR IGNORE INTO library_association VALUES ('article',?,?,'secondary',?)",
+        (
+            target.id,
+            preferred.file_id,
+            f"Copy catalogued as {{{source.name}}} (Article {source.id})",
+        ),
+    )
+    db.execute(
+        """INSERT OR IGNORE INTO library_association
                SELECT owner_type,?,file_id,'secondary',provenance FROM library_association
                WHERE owner_type='article' AND owner_id=?""",
-            (target.id, source.id),
-        )
-        db.execute(
-            "UPDATE article SET kind=?,path=NULL WHERE id=?",
-            (ArticleKind.redirect, source.id),
-        )
-        db.execute(
-            "INSERT INTO library_history(owner_type,owner_id,old_file,new_file,reason,created_at) "
-            "VALUES ('article',?,NULL,?,?,datetime('now'))",
-            (
-                target.id,
-                preferred.file_id,
-                f"Consolidated Article {source.id}. {row.reason}",
-            ),
-        )
-    source.load()
+        (target.id, source.id),
+    )
+    db.execute(
+        "UPDATE article SET kind=?,path=NULL,parent_id=? WHERE id=?",
+        (ArticleKind.redirect, target.id, source.id),
+    )
+    db.execute(
+        "INSERT INTO library_history(owner_type,owner_id,old_file,new_file,reason,created_at) "
+        "VALUES ('article',?,NULL,?,?,datetime('now'))",
+        (target.id, preferred.file_id, f"Consolidated Article {source.id}. {reason}"),
+    )
 
 
 def validate_interactions(actions: Sequence[generic.PlannedAction]) -> None:
@@ -240,6 +245,22 @@ def validate_interactions(actions: Sequence[generic.PlannedAction]) -> None:
                 and action.new_value["target"] == other.new_value["target"]
             ):
                 # Each copy adds an association and redirects its own Article.
+                continue
+            if (
+                action.recommendation.action == generic.CONSOLIDATE_ARTICLE_COPY
+                and other.recommendation.action == generic.SET_FIELD
+                and other.object == action.new_value["target"]
+                and other.recommendation.line_number > action.recommendation.line_number
+                and other.recommendation.field in {
+                    "doi",
+                    "volume",
+                    "issue",
+                    "start_page",
+                    "end_page",
+                    "article_number",
+                }
+            ):
+                # The copy guard is verified before a guarded citation correction.
                 continue
             objects = [other.object]
             if other.recommendation.action in ACTIONS:

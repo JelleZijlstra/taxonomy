@@ -417,7 +417,7 @@ def check_for_existing_file(lsfile: LsFile) -> str | None:
         return name
     existing = maybe_existing
     options = {
-        "r": "move over the existing file",
+        "r": "use the new PDF and keep the previous PDF as a secondary file",
         "d": "delete the new file",
         "o": "open the new and existing files",
         "s": "choose a new name",
@@ -439,10 +439,22 @@ def check_for_existing_file(lsfile: LsFile) -> str | None:
     def replacer(cmd: str, data: object) -> bool:
         assert existing is not None
         file = existing.resolve_redirect()
+        from taxonomy.library.integration import primary
+
+        current = primary(file)
+        if (
+            file.kind is not ArticleKind.electronic
+            or current is None
+            or current.media_type != "application/pdf"
+        ):
+            print("Select an Article with a managed primary PDF to replace")
+            return True
         file.promote_file(
-            lsfile.base_path / lsfile.name, reason="Interactive replacement"
+            lsfile.base_path / lsfile.name,
+            reason="Interactive PDF replacement",
+            expected=current.file_id,
         )
-        file.store_pdf_content(force=True)
+        file.index_pdf_for_search()
         file.edit()
         return False
 

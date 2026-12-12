@@ -224,6 +224,7 @@ def promote(
     *,
     reason: str,
     expected: int | Literal["current"] | None = "current",
+    expected_content: tuple[str, int] | None = None,
     guard: dict[str, object] | None = None,
 ) -> FileRef:
     """Explicit offline intake/promotion; freeze dependent ranges before replacement."""
@@ -243,9 +244,10 @@ def promote(
             owner_id=obj.id,
             expected=old.file_id if old else None,
             reason=reason,
+            expected_content=expected_content,
         )
-        new = library.stage(path)
         intent = json.loads(operation.read_text())
+        new = library.stage(path)
         if (new.sha256, new.size_bytes) != (intent["sha256"], intent["size_bytes"]):
             raise ConflictError("Source changed since promotion was planned")
         with library.catalog.transaction():

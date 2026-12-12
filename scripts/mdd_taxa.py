@@ -28,9 +28,10 @@ from taxonomy.db.constants import (
     DistributionPresence,
     OccurrenceValidity,
     Rank,
+    RegionKind,
     Status,
 )
-from taxonomy.db.models import ClassificationEntry, Name, Taxon
+from taxonomy.db.models import ClassificationEntry, Name, Region, Taxon
 from taxonomy.db.models.article import Article
 from taxonomy.db.models.classification_entry import ClassificationEntryTag
 from taxonomy.db.models.location.age import get_youngest_location_age
@@ -208,6 +209,7 @@ class CountryInfo:
     continents: set[str]
     realms: set[str]
     code: str | None = None
+    # A parent code does not establish a distribution match.
     containing_code: str | None = None
     local_region_names: set[str] = field(default_factory=set)
 
@@ -256,8 +258,15 @@ COUNTRY_LIST = [
         "Ascension",
         continents={"Africa"},
         realms={"Afrotropic"},
-        code=None,
+        code="AC",
         containing_code="SH",
+    ),
+    CountryInfo(
+        "Ashmore and Cartier Islands",
+        continents={"Oceania (Continent)"},
+        realms={"Australasia"},
+        code="ACI",
+        containing_code="AU",
     ),
     CountryInfo("Australia", continents={"Oceania"}, realms={"Australasia"}, code="AU"),
     CountryInfo("Austria", continents={"Europe"}, realms={"Palearctic"}, code="AT"),
@@ -273,6 +282,13 @@ COUNTRY_LIST = [
         "Bahamas", continents={"North America"}, realms={"Neotropic"}, code="BS"
     ),
     CountryInfo("Bahrain", continents={"Asia"}, realms={"Afrotropic"}, code="BH"),
+    CountryInfo(
+        "Baker Island",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="UM-81",
+        containing_code="UM",
+    ),
     CountryInfo("Bangladesh", continents={"Asia"}, realms={"Indomalaya"}, code="BD"),
     CountryInfo(
         "Barbados", continents={"North America"}, realms={"Neotropic"}, code="BB"
@@ -342,6 +358,13 @@ COUNTRY_LIST = [
         realms={"Afrotropic"},
         code="CF",
     ),
+    CountryInfo(
+        "Chagos Archipelago",
+        continents={"Africa"},
+        realms={"Afrotropic"},
+        code="IO",
+        local_region_names={"British Indian Ocean Territory"},
+    ),
     CountryInfo("Chad", continents={"Africa"}, realms={"Afrotropic"}, code="TD"),
     CountryInfo("Chile", continents={"South America"}, realms={"Neotropic"}, code="CL"),
     CountryInfo(
@@ -350,12 +373,27 @@ COUNTRY_LIST = [
     CountryInfo(
         "Christmas Island", continents={"Asia"}, realms={"Indomalaya"}, code="CX"
     ),
+    CountryInfo(
+        "Clipperton Island",
+        continents={"North America"},
+        realms={"Neotropic"},
+        code="CP",
+        containing_code="FR",
+        local_region_names={"Clipperton"},
+    ),
     CountryInfo("Cocos Islands", continents={"Asia"}, realms={"Indomalaya"}, code="CC"),
     CountryInfo(
         "Colombia", continents={"South America"}, realms={"Neotropic"}, code="CO"
     ),
     CountryInfo("Comoros", continents={"Africa"}, realms={"Afrotropic"}, code="KM"),
     CountryInfo("Cook Islands", continents={"Oceania"}, realms={"Oceania"}, code="CK"),
+    CountryInfo(
+        "Coral Sea Islands",
+        continents={"Oceania (Continent)"},
+        realms={"Australasia"},
+        code="CSI",
+        containing_code="AU",
+    ),
     CountryInfo(
         "Costa Rica", continents={"North America"}, realms={"Neotropic"}, code="CR"
     ),
@@ -463,7 +501,20 @@ COUNTRY_LIST = [
     ),
     CountryInfo("Haiti", continents={"North America"}, realms={"Neotropic"}, code="HT"),
     CountryInfo(
+        "Heard Island and McDonald Islands",
+        continents={"Antarctica"},
+        realms=set(),
+        code="HM",
+    ),
+    CountryInfo(
         "Honduras", continents={"North America"}, realms={"Neotropic"}, code="HN"
+    ),
+    CountryInfo(
+        "Howland Island",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="UM-84",
+        containing_code="UM",
     ),
     CountryInfo("Hungary", continents={"Europe"}, realms={"Palearctic"}, code="HU"),
     CountryInfo("Iceland", continents={"Europe"}, realms={"Palearctic"}, code="IS"),
@@ -484,7 +535,28 @@ COUNTRY_LIST = [
     CountryInfo(
         "Jamaica", continents={"North America"}, realms={"Neotropic"}, code="JM"
     ),
+    CountryInfo(
+        "Jan Mayen",
+        continents={"Europe"},
+        realms={"Palearctic"},
+        code="NO-22",
+        containing_code="SJ",
+    ),
     CountryInfo("Japan", continents={"Asia"}, realms={"Palearctic"}, code="JP"),
+    CountryInfo(
+        "Jarvis Island",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="UM-86",
+        containing_code="UM",
+    ),
+    CountryInfo(
+        "Johnston Atoll",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="UM-67",
+        containing_code="UM",
+    ),
     CountryInfo("Jordan", continents={"Asia"}, realms={"Palearctic"}, code="JO"),
     CountryInfo(
         "Kazakhstan", continents={"Asia", "Europe"}, realms={"Palearctic"}, code="KZ"
@@ -495,6 +567,13 @@ COUNTRY_LIST = [
         continents={"Antarctica"},
         realms=set(),
         code="TF",
+    ),
+    CountryInfo(
+        "Kingman Reef",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="UM-89",
+        containing_code="UM",
     ),
     CountryInfo("Kiribati", continents={"Oceania"}, realms={"Oceania"}, code="KI"),
     CountryInfo(
@@ -553,6 +632,13 @@ COUNTRY_LIST = [
         code="MX",
     ),
     CountryInfo("Micronesia", continents={"Oceania"}, realms={"Oceania"}, code="FM"),
+    CountryInfo(
+        "Midway Atoll",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="UM-71",
+        containing_code="UM",
+    ),
     CountryInfo("Moldova", continents={"Europe"}, realms={"Palearctic"}, code="MD"),
     CountryInfo("Mongolia", continents={"Asia"}, realms={"Palearctic"}, code="MN"),
     CountryInfo("Montenegro", continents={"Europe"}, realms={"Palearctic"}, code="ME"),
@@ -568,6 +654,13 @@ COUNTRY_LIST = [
     ),
     CountryInfo("Namibia", continents={"Africa"}, realms={"Afrotropic"}, code="NA"),
     CountryInfo("Nauru", continents={"Oceania"}, realms={"Oceania"}, code="NR"),
+    CountryInfo(
+        "Navassa Island",
+        continents={"North America"},
+        realms={"Neotropic"},
+        code="UM-76",
+        containing_code="UM",
+    ),
     CountryInfo(
         "Nepal", continents={"Asia"}, realms={"Indomalaya", "Palearctic"}, code="NP"
     ),
@@ -604,6 +697,13 @@ COUNTRY_LIST = [
         "Pakistan", continents={"Asia"}, realms={"Indomalaya", "Palearctic"}, code="PK"
     ),
     CountryInfo("Palau", continents={"Oceania"}, realms={"Oceania"}, code="PW"),
+    CountryInfo(
+        "Palmyra Atoll",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="UM-95",
+        containing_code="UM",
+    ),
     CountryInfo("Palestine", continents={"Asia"}, realms={"Palearctic"}, code="PS"),
     CountryInfo(
         "Panama", continents={"North America"}, realms={"Neotropic"}, code="PA"
@@ -672,6 +772,12 @@ COUNTRY_LIST = [
         "Saint Martin", continents={"North America"}, realms={"Neotropic"}, code="MF"
     ),
     CountryInfo(
+        "Saint Pierre and Miquelon",
+        continents={"North America"},
+        realms={"Nearctic"},
+        code="PM",
+    ),
+    CountryInfo(
         "Saint Vincent and the Grenadines",
         continents={"North America"},
         realms={"Neotropic"},
@@ -724,6 +830,13 @@ COUNTRY_LIST = [
     CountryInfo(
         "Suriname", continents={"South America"}, realms={"Neotropic"}, code="SR"
     ),
+    CountryInfo(
+        "Svalbard",
+        continents={"Europe"},
+        realms={"Palearctic"},
+        code="NO-21",
+        containing_code="SJ",
+    ),
     CountryInfo("Sweden", continents={"Europe"}, realms={"Palearctic"}, code="SE"),
     CountryInfo("Switzerland", continents={"Europe"}, realms={"Palearctic"}, code="CH"),
     CountryInfo("Syria", continents={"Asia"}, realms={"Palearctic"}, code="SY"),
@@ -744,6 +857,13 @@ COUNTRY_LIST = [
         continents={"South America"},
         realms={"Neotropic"},
         code="TT",
+    ),
+    CountryInfo(
+        "Tristan da Cunha",
+        continents=set(),
+        realms=set(),
+        code="TA",
+        containing_code="SH",
     ),
     CountryInfo(
         "Tunisia", continents={"Africa"}, realms={"Afrotropic", "Palearctic"}, code="TN"
@@ -789,6 +909,13 @@ COUNTRY_LIST = [
     ),
     CountryInfo("Vietnam", continents={"Asia"}, realms={"Indomalaya"}, code="VN"),
     CountryInfo(
+        "Wake Island",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="UM-79",
+        containing_code="UM",
+    ),
+    CountryInfo(
         "Wallis and Futuna", continents={"Oceania"}, realms={"Oceania"}, code="WF"
     ),
     CountryInfo(
@@ -805,6 +932,7 @@ COUNTRY_LIST = [
     CountryInfo("NA", continents={"NA"}, realms={"NA"}, code=None),
 ]
 COUNTRIES = {c.name: c for c in COUNTRY_LIST}
+COUNTRY_BY_CODE = {c.code: c for c in COUNTRY_LIST if c.code}
 MDD_COUNTRY_BY_REGION_NAME = {country.name: country.name for country in COUNTRY_LIST}
 for country in COUNTRY_LIST:
     for local_region_name in country.local_region_names:
@@ -1144,6 +1272,23 @@ DISTRIBUTION_PROBLEM_COLUMNS = [
 ]
 
 
+def get_type_locality_region_path(region: Region) -> list[str]:
+    """Return the MDD country followed by its subregions, retaining non-MDD fallbacks."""
+    subregions: list[str] = []
+    for current in itertools.chain([region], region.all_parents()):
+        if country := MDD_COUNTRY_BY_REGION_NAME.get(current.name):
+            return [country, *reversed(subregions)]
+        subregions.append(current.name)
+        if current.kind in (
+            RegionKind.planet,
+            RegionKind.continent,
+            RegionKind.country,
+            RegionKind.sea,
+        ):
+            break
+    return list(reversed(subregions))
+
+
 def _country_for_location(location: Any) -> str | None:
     for region in itertools.chain([location.region], location.region.all_parents()):
         if country := MDD_COUNTRY_BY_REGION_NAME.get(region.name):
@@ -1152,10 +1297,10 @@ def _country_for_location(location: Any) -> str | None:
 
 
 def _mdd_distribution_has_country(country: str, mdd_countries: Container[str]) -> bool:
-    mdd_country = country
-    if USE_ISO_3166 and COUNTRIES[country].code:
-        mdd_country = cast(str, COUNTRIES[country].code)
-    return mdd_country in mdd_countries
+    if country in mdd_countries:
+        return True
+    code = COUNTRIES[country].code
+    return USE_ISO_3166 and code is not None and code in mdd_countries
 
 
 _NON_DISTRIBUTION_VALIDITIES = {
@@ -1253,8 +1398,10 @@ def get_taxon_distribution_evidence(taxon: Taxon) -> list[DistributionEvidence]:
     """Return country evidence from source-backed OccurrenceRecords."""
     evidence = []
     for record in cast(Any, taxon).occurrence_records:
-        if record.location is None or not _occurrence_record_is_distribution_evidence(
-            record, taxon
+        if (
+            record.is_invalid()
+            or record.location is None
+            or not _occurrence_record_is_distribution_evidence(record, taxon)
         ):
             continue
         country = _country_for_location(record.location)
@@ -1548,11 +1695,11 @@ class MDDSpecies:
         yield from self.lint_distribution_order()
 
         if USE_ISO_3166:
-            # Suggest converting country names to ISO 3166-1 alpha-2 codes, preserving any
-            # existing 2-letter codes and dropping unrecognized entries.
+            # Suggest converting country names to ISO or MDD codes, preserving
+            # existing codes and dropping unrecognized entries.
             raw = self.row.get("countryDistribution") or ""
             parts = [p.strip() for p in raw.split("|") if p.strip()]
-            # Build codes: accept existing 2-letter codes; map known names; ignore others.
+            # Accept existing codes and map known names where a code is available.
             # Preserve uncertainty marker '?' per-part if present in the original.
             code_to_uncertain: dict[str, bool] = {}
             unrecognized: list[str] = []
@@ -1560,10 +1707,13 @@ class MDDSpecies:
                 uncertain = "?" in p
                 base = p.replace("?", "").strip()
                 code: str | None = None
-                if len(base) == 2 and base.isupper() and base.isalpha():
+                if base in COUNTRY_BY_CODE or (
+                    len(base) == 2 and base.isupper() and base.isalpha()
+                ):
                     code = base
-                elif base in COUNTRIES and COUNTRIES[base].code:
-                    code = cast(str, COUNTRIES[base].code)
+                elif base in COUNTRIES:
+                    # Keep a named unit when it has no independent code.
+                    code = COUNTRIES[base].code or base
                 if code is None:
                     unrecognized.append(p)
                     continue
@@ -1579,7 +1729,7 @@ class MDDSpecies:
                 # Only suggest if the field is not already exactly these codes
                 # (i.e., if it contains names or differs after normalization)
                 if suggested != raw:
-                    desc = "convert to ISO 3166-1 alpha-2 codes"
+                    desc = "convert to ISO and MDD region codes"
                     if unrecognized:
                         desc += f"; dropped unrecognized: {', '.join(sorted(set(unrecognized)))}"
                     yield self.make_issue(
@@ -1624,6 +1774,8 @@ class MDDSpecies:
         allowed_realms = set()
 
         for country in countries:
+            if USE_ISO_3166 and country not in COUNTRIES and country in COUNTRY_BY_CODE:
+                country = COUNTRY_BY_CODE[country].name
             if country not in COUNTRIES:
                 yield self.make_issue(
                     "countryDistribution", f"unknown country {country!r}"
@@ -1818,9 +1970,11 @@ class SpeciesWithSyns:
                 )
             )
         if taxon is not None:
+            # Evaluate regional exclusions on the taxon that owns each record.
             evidence.extend(
                 item
-                for item in get_taxon_distribution_evidence(taxon)
+                for owner in (taxon, *taxon.children_of_rank(Rank.subspecies))
+                for item in get_taxon_distribution_evidence(owner)
                 if not _mdd_distribution_has_country(item.country, mdd_countries)
             )
         return evidence
@@ -1841,10 +1995,11 @@ class SpeciesWithSyns:
             if USE_ISO_3166 and country in COUNTRIES and COUNTRIES[country].code:
                 mdd_country = cast(str, COUNTRIES[country].code)
             current_distribution = self.species.row.get("countryDistribution", "")
-            suggested_distribution = (
-                f"{current_distribution}|{mdd_country}"
-                if current_distribution
-                else mdd_country
+            entries = [
+                part.strip() for part in current_distribution.split("|") if part.strip()
+            ]
+            suggested_distribution = "|".join(
+                sorted([*entries, mdd_country], key=_distribution_sort_key)
             )
             problems.append(
                 DistributionProblem(

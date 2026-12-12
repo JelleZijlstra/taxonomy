@@ -794,7 +794,7 @@ def check_distribution_rules(
             continue
         if _has_review(record, tag.source, taxon):
             continue
-        cutoff_year = _tag_cutoff_year(tag)
+        cutoff_year = None if tag.all_years else _tag_cutoff_year(tag)
         if (
             cutoff_year is not None
             and record_year is not None

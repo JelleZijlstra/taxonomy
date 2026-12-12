@@ -138,12 +138,14 @@ class TaxonTag(adt.ADT):
     )
 
     # cutoff_year defaults to the source's publication year. Reassessment applies
-    # through that year; redirects automatically move only records from before it.
+    # through that year unless all_years is set. Redirects automatically move only
+    # records from before the cutoff.
     ReassessOccurrences(  # type: ignore[name-defined]
         region=Region,
         source=Article,
         cutoff_year=NotRequired[int],
         comment=NotRequired[Markdown],
+        all_years=NotRequired[bool],
         tag=10,
     )
     RedirectOccurrences(  # type: ignore[name-defined]

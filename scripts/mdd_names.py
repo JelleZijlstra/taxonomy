@@ -43,18 +43,11 @@ import gspread
 import httpx
 import Levenshtein
 
-from scripts import mdd_diff
+from scripts import mdd_diff, mdd_taxa
 from taxonomy import coordinates, getinput
 from taxonomy.config import get_options, is_network_available
 from taxonomy.db import coordinate_lint, export, helpers, models
-from taxonomy.db.constants import (
-    AgeClass,
-    Group,
-    NomenclatureStatus,
-    Rank,
-    RegionKind,
-    Status,
-)
+from taxonomy.db.constants import AgeClass, Group, NomenclatureStatus, Rank, Status
 from taxonomy.db.models import Article, Name, Region, Taxon
 from taxonomy.db.models.classification_entry.ce import (
     ClassificationEntry,
@@ -121,17 +114,7 @@ def get_mdd_status(name: Name, maybe_taxon: Taxon | None) -> str:
 def get_type_locality_country_and_subregion(nam: Name) -> tuple[str, str, str]:
     if nam.type_locality is None:
         return "", "", ""
-    region = nam.type_locality.region
-    regions = [region.name]
-    while region is not None and region.kind not in (
-        RegionKind.planet,
-        RegionKind.continent,
-        RegionKind.country,
-        RegionKind.sea,
-    ):
-        region = region.parent
-        regions.append(region.name)
-    regions.reverse()
+    regions = mdd_taxa.get_type_locality_region_path(nam.type_locality.region)
     match len(regions):
         case 1:
             return regions[0], "", ""

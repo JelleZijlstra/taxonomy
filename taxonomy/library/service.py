@@ -503,6 +503,7 @@ class Library:
         owner_id: int,
         expected: int | None,
         reason: str,
+        expected_content: tuple[str, int] | None = None,
     ) -> Path:
         self.organize_operations()
         guard = self.operation_guard(owner, owner_id)
@@ -537,6 +538,8 @@ class Library:
                         "Working-copy backing changed; review before promotion"
                     )
         sha, size = digest(source)
+        if expected_content is not None and (sha, size) != expected_content:
+            raise ConflictError("Source changed since promotion was reviewed")
         operation = self.operations.path(
             f"migration-{owner}-{owner_id}-{sha}"
             if self._migration_operations is not None

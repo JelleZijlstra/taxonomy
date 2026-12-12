@@ -5,7 +5,7 @@ import gspread
 import httpx
 import pytest
 
-from scripts import mdd_diff, mdd_names
+from scripts import mdd_diff, mdd_name_diff, mdd_names
 from scripts.mdd_names import (
     MAX_NAME_USAGES_LENGTH,
     _format_name_usages,
@@ -754,3 +754,39 @@ def test_mdd_chinese_name_spelling(
         == expected
     )
     assert list(mdd_diff.possible_mdd_authors(person)) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("region_name", "kind", "parent", "expected"),
+    [
+        ("Svalbard", RegionKind.island, "Norway", "Svalbard"),
+        ("Coral Sea Islands", RegionKind.territory, "Australia", "Coral Sea Islands"),
+        (
+            "British Indian Ocean Territory",
+            RegionKind.country,
+            "Eastern Africa",
+            "Chagos Archipelago",
+        ),
+        ("Clipperton", RegionKind.country, "Oceania", "Clipperton Island"),
+        ("Queensland", RegionKind.state, "Australia", "Australia"),
+    ],
+)
+def test_mdd_type_country_path(
+    region_name: str, kind: RegionKind, parent: str, expected: str
+) -> None:
+    region = Region.virtual(
+        name=region_name,
+        kind=kind,
+        parent=Region.virtual(name=parent, kind=RegionKind.country),
+    )
+    site = Region.virtual(name="District", kind=RegionKind.subnational, parent=region)
+    name = Name.virtual(type_locality=Location.virtual(region=site))
+    parts = (
+        (expected, "Queensland", "District")
+        if region_name == "Queensland"
+        else (expected, "District", "")
+    )
+    assert get_type_locality_country_and_subregion(name) == parts
+    assert mdd_name_diff.get_type_locality_region(name) == ": ".join(
+        filter(None, parts)
+    )

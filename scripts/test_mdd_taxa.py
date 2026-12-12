@@ -238,6 +238,7 @@ def _taxon_with_occurrence_record() -> Taxon:
     article = SimpleNamespace(name="source.pdf")
     record = SimpleNamespace(
         id=12,
+        is_invalid=lambda: False,
         location=location,
         tags=(),
         classification_entry=SimpleNamespace(article=article),
@@ -249,9 +250,81 @@ def _taxon_with_occurrence_record() -> Taxon:
     return cast(
         Taxon,
         SimpleNamespace(
-            id=13, age=AgeClass.extant, tags=(), occurrence_records=[record]
+            id=13,
+            age=AgeClass.extant,
+            tags=(),
+            occurrence_records=[record],
+            children_of_rank=lambda rank: [],
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("region", "country", "code"),
+    [
+        ("Ashmore and Cartier Islands", "Ashmore and Cartier Islands", "ACI"),
+        ("Baker Island", "Baker Island", "UM-81"),
+        ("British Indian Ocean Territory", "Chagos Archipelago", "IO"),
+        ("Clipperton", "Clipperton Island", "CP"),
+        ("Coral Sea Islands", "Coral Sea Islands", "CSI"),
+        (
+            "Heard Island and McDonald Islands",
+            "Heard Island and McDonald Islands",
+            "HM",
+        ),
+        ("Howland Island", "Howland Island", "UM-84"),
+        ("Jan Mayen", "Jan Mayen", "NO-22"),
+        ("Jarvis Island", "Jarvis Island", "UM-86"),
+        ("Johnston Atoll", "Johnston Atoll", "UM-67"),
+        ("Kingman Reef", "Kingman Reef", "UM-89"),
+        ("Midway Atoll", "Midway Atoll", "UM-71"),
+        ("Navassa Island", "Navassa Island", "UM-76"),
+        ("Palmyra Atoll", "Palmyra Atoll", "UM-95"),
+        ("Saint Pierre and Miquelon", "Saint Pierre and Miquelon", "PM"),
+        ("Svalbard", "Svalbard", "NO-21"),
+        ("Tristan da Cunha", "Tristan da Cunha", "TA"),
+        ("Wake Island", "Wake Island", "UM-79"),
+    ],
+)
+def test_outlying_regions(region: str, country: str, code: str) -> None:
+    assert mdd_taxa._country_for_location(_location(region)) == country
+    assert mdd_taxa.COUNTRIES[country].code == code
+    assert mdd_taxa.COUNTRY_BY_CODE[code].name == country
+    assert not mdd_taxa._mdd_distribution_has_country(
+        country, {"United States", "Australia", "Norway", "Saint Helena", "France"}
+    )
+
+
+def test_subspecies_occurrence_contributes_to_species_distribution() -> None:
+    child = _taxon_with_occurrence_record()
+    record = cast(Any, child).occurrence_records[0]
+    record.location = _location_with_regions("Navassa Island", "Caribbean")
+    parent = cast(
+        Taxon,
+        SimpleNamespace(
+            occurrence_records=[],
+            children_of_rank=lambda rank: [child] if rank is Rank.subspecies else [],
+        ),
+    )
+    species = mdd_taxa.SpeciesWithSyns(
+        mdd_taxa.MDDSpecies(
+            2, cast(mdd_taxa.MDDSpeciesRow, {"sciName": "Macrotus_waterhousii"})
+        ),
+        {},
+        [],
+    )
+    evidence = species.get_distribution_evidence(parent, {"United States"})
+    assert [(e.country, e.record) for e in evidence] == [("Navassa Island", "OR:12")]
+    assert not species.get_distribution_evidence(parent, {"Navassa Island"})
+    cast(Any, child).tags = (
+        TaxonTag.RegionalOrigin(
+            record.location.region, DistributionOrigin.introduced, SimpleNamespace()
+        ),
+    )
+    assert not species.get_distribution_evidence(parent, set())
+    cast(Any, child).tags = ()
+    record.is_invalid = lambda: True
+    assert not species.get_distribution_evidence(parent, set())
 
 
 def test_taxon_distribution_evidence_includes_occurrence_records() -> None:
@@ -1183,6 +1256,34 @@ def test_msw3_source_check_flags_inconsistent_match_type(
     assert issues[0].mdd_column == "MSW3_matchtype"
     assert issues[0].suggested_change is None
     assert description_fragment in issues[0].description
+
+
+def test_mixed_region_codes_preserve_islands(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mdd_taxa, "USE_ISO_3166", True)
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": (
+                    "ACI|Ascension|NO-21|Tristan da Cunha|UM-79|Navassa Island?"
+                ),
+            },
+        ),
+    )
+    issues = [
+        issue
+        for issue in species.lint_distribution_standalone()
+        if issue.mdd_column == "countryDistribution"
+    ]
+    assert [issue.suggested_change for issue in issues] == [
+        "AC|ACI|NO-21|TA|UM-79|UM-76?"
+    ]
+    assert mdd_taxa._mdd_distribution_has_country(
+        "Wake Island", species.get_countries()
+    )
 
 
 def test_iso_country_conversion_sorts_uncertain_countries_last(

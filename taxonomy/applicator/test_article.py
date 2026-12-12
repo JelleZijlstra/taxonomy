@@ -17,25 +17,29 @@ from taxonomy.db.models import Article, CitationGroup, Person, Taxon
 from taxonomy.db.models.article import folder_validator
 from taxonomy.db.models.article.article import ArticleTag
 from taxonomy.db.models.person import VirtualPerson
+from taxonomy.library.references import FileRef
 
 
 @pytest.fixture(autouse=True)
-def mock_library(monkeypatch: pytest.MonkeyPatch) -> None:
-    from taxonomy.library.references import FileRef, digest
+def mock_library(monkeypatch: pytest.MonkeyPatch) -> dict[int, FileRef]:
+    from taxonomy.library.references import digest
 
     files: dict[int, FileRef] = {}
     monkeypatch.setattr(recommendations, "primary", lambda obj: files.get(id(obj)))
 
-    def promote(obj: Article, path: Path, *, reason: str) -> None:
+    def promote(obj: Article, path: Path, *, reason: str, **kwargs: Any) -> None:
         files[id(obj)] = FileRef(*digest(path))
 
     monkeypatch.setattr(Article, "promote_file", promote)
+    return files
 
 
 @pytest.mark.parametrize(
     "failure", [None, "name", "doi", "parent", "unlisted_collision"]
 )
-def test_superseding_article_guards(tmp_path: Path, failure: str | None) -> None:
+def test_superseding_article_guards(
+    tmp_path: Path, failure: str | None, mock_library: dict[int, FileRef]
+) -> None:
     pdf = _pdf_bytes()
     new_path = tmp_path / "new"
     new_path.mkdir()
@@ -47,12 +51,17 @@ def test_superseding_article_guards(tmp_path: Path, failure: str | None) -> None
         doi="10.1234/example",
         kind=ArticleKind.electronic,
         type=ArticleType.JOURNAL,
+        path="Mollusca",
         parent=None,
-        tags=(),
+        start_page="in press",
+        tags=(ArticleTag.InPress(),),
         author_tags=(),
     )
     data = _row(pdf)
+    data["article"]["fields"]["start_page"] = "123"
     data["article"]["supersedes"] = [{"id": old.id, "name": old.name}]
+    previous = FileRef("a" * 64, 512, file_id=10)
+    mock_library[id(old)] = previous
     if failure == "name":
         old.name = "Endodontidae (different).pdf"
     elif failure == "doi":
@@ -80,23 +89,24 @@ def test_superseding_article_guards(tmp_path: Path, failure: str | None) -> None
             recommendations.build_plan((row,), **kwargs)
         return
     plan = recommendations.build_plan((row,), **kwargs)
-    assert plan.actions[0].superseded_articles == (old,)
+    assert plan.actions[0].article is old
+    assert plan.actions[0].replacement_file == previous
     builder = ProposalBuilder()
     recommendations.add_virtual_models(plan, builder)
     proposals = {
         p.model.name: p.model for p in builder.build() if isinstance(p.model, Article)
     }
-    assert proposals[old.name].kind is ArticleKind.alternative_version
-    assert proposals[old.name].parent is proposals["Endodontidae.pdf"]
+    assert old is not None
+    proposal = proposals[old.name]
+    assert proposal is not None
+    assert proposal.kind is ArticleKind.electronic
+    assert proposal.start_page == "123"
+    assert not proposal.has_tag(ArticleTag.InPress)
+    assert len(proposals) == 1
     assert old.kind is ArticleKind.electronic
 
     person = Person.virtual(family_name="Solem", given_names="Alan", tags=())
-    final: Article | None = None
-
-    def create(name: str, values: Mapping[str, Any]) -> Article:
-        nonlocal final
-        final = Article.virtual(name=name, **values)
-        return final
+    create = Mock(side_effect=AssertionError("replacement created another Article"))
 
     def fail_auxiliary(article: Article, *, add_history: bool) -> None:
         raise RuntimeError("indexing failed")
@@ -118,20 +128,21 @@ def test_superseding_article_guards(tmp_path: Path, failure: str | None) -> None
         create_article=create,
         run_auxiliary=lambda _article, **_kwargs: None,
     )
-    assert (old.kind, old.parent) == (ArticleKind.alternative_version, final)
+    assert old.kind is ArticleKind.electronic and old.parent is None
+    assert old.start_page == "123"
+    assert not old.has_tag(ArticleTag.InPress)
+    assert mock_library[id(old)].sha256 == hashlib.sha256(pdf).hexdigest()
     assert (new_path / "download.pdf").exists()
-    kwargs["get_article"] = lambda _name: final
-    kwargs["articles_with_doi"] = lambda _doi: (old, final)
+    (new_path / "download.pdf").unlink()
     retry = recommendations.build_plan((row,), **kwargs)
-    assert retry.actions[0].already_applied
-    # A crash between installing the final file and linking the old version is safe.
-    old.kind = ArticleKind.electronic
-    old.parent = None
-    retry = recommendations.build_plan((row,), **kwargs)
+    assert retry.actions[0].article is old
     recommendations.execute_plan(
-        retry, apply=True, run_auxiliary=lambda _article, **_kwargs: None
+        retry,
+        apply=True,
+        create_article=create,
+        run_auxiliary=lambda _article, **_kwargs: None,
     )
-    assert (old.kind, old.parent) == (ArticleKind.alternative_version, final)
+    create.assert_not_called()
 
 
 def test_supersedes_requires_file_doi_and_existing_guards() -> None:

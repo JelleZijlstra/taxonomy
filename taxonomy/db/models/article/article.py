@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import (
     Any,
     ClassVar,
+    Literal,
     NamedTuple,
     NotRequired,
     Self,
@@ -1089,8 +1090,21 @@ class Article(BaseModel):
             name = f"{name.removesuffix('.pdf')} (whole source).pdf"
         return share_link(reference.file, name=name, expires_in=expires_in)
 
-    def promote_file(self, path: Path, *, reason: str) -> None:
-        library_integration.promote(self, path, reason=reason)
+    def promote_file(
+        self,
+        path: Path,
+        *,
+        reason: str,
+        expected: int | Literal["current"] | None = "current",
+        expected_content: tuple[str, int] | None = None,
+    ) -> None:
+        library_integration.promote(
+            self,
+            path,
+            reason=reason,
+            expected=expected,
+            expected_content=expected_content,
+        )
         self.write_launcher()
 
     def write_launcher(self, *, previous: Path | None = None) -> None:

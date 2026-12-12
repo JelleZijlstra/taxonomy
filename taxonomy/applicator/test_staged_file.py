@@ -117,7 +117,7 @@ def _replacement(
     current = [FileRef(hashlib.sha256(old).hexdigest(), len(old))]
     monkeypatch.setattr(recommendations, "primary", lambda _: current[0])
 
-    def promote(path: Path, *, reason: str) -> None:
+    def promote(path: Path, *, reason: str, **kwargs: Any) -> None:
         current[0] = FileRef(*digest(path))
 
     monkeypatch.setattr(article, "promote_file", Mock(side_effect=promote))

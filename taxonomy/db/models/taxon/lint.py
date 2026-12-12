@@ -232,11 +232,21 @@ def check_occurrence_review_rules(taxon: Taxon, cfg: LintConfig) -> Iterable[str
     reassess_tags = list(
         taxon.get_tags(taxon.tags, models.tags.TaxonTag.ReassessOccurrences)
     )
-    reassess_keys = [(tag.region, tag.source, tag.cutoff_year) for tag in reassess_tags]
-    for reassess_key in {key for key in reassess_keys if reassess_keys.count(key) > 1}:
+    reassess_keys = [
+        (
+            tag.region,
+            tag.source,
+            None if tag.all_years else tag.cutoff_year,
+            bool(tag.all_years),
+        )
+        for tag in reassess_tags
+    ]
+    for region, source, cutoff, all_years in {
+        key for key in reassess_keys if reassess_keys.count(key) > 1
+    }:
         yield (
-            "has duplicate ReassessOccurrences rule for "
-            f"{reassess_key[0]}, {reassess_key[1]}, cutoff {reassess_key[2]}"
+            f"has duplicate ReassessOccurrences rule for {region}, {source}, cutoff "
+            f"{'all years' if all_years else cutoff}"
         )
 
     redirect_tags = list(
@@ -263,7 +273,10 @@ def check_occurrence_review_rules(taxon: Taxon, cfg: LintConfig) -> Iterable[str
             )
 
     for tag in (*reassess_tags, *redirect_tags):
-        if tag.cutoff_year is None and tag.source.valid_numeric_year() is None:
+        if isinstance(tag, models.tags.TaxonTag.ReassessOccurrences) and tag.all_years:
+            if tag.cutoff_year is not None:
+                yield f"ReassessOccurrences for {tag.region} has an unused cutoff_year"
+        elif tag.cutoff_year is None and tag.source.valid_numeric_year() is None:
             yield (
                 f"{type(tag).__name__} for {tag.region} needs an explicit "
                 "cutoff_year because its source has no valid year"

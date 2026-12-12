@@ -4,14 +4,17 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
 
+from taxonomy import uitools
 from taxonomy.db.constants import ArticleKind
 from taxonomy.db.models.article import Article, check, lint
 from taxonomy.db.models.article.check import newcheck as real_newcheck
 
+from . import integration
 from .cache import Cache
 from .catalog import Catalog
 from .intake import finish_intake, intake_sources
@@ -116,6 +119,72 @@ def test_check_new_archives_all_intake_without_checkpoints(
     assert set(library.archive.data) == {ref.sha256 for ref in library.catalog.files()}
     assert set(backup.data) == set(library.archive.data)
     assert not list((library.cache.root / "checkpoints").glob("*"))
+
+
+def test_check_new_replacement_keeps_prior_file_as_secondary(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage(library, tmp_path, identities=(1,))
+    previous = library.catalog.primary("article", 1)
+    assert previous is not None
+    path = tmp_path / "paper1.pdf"
+    path.write_bytes(b"Final PDF")
+    article = SimpleNamespace(
+        id=1,
+        kind=ArticleKind.electronic,
+        is_virtual=False,
+        clirm_table_name="article",
+        clirm=Mock(),
+        load=Mock(),
+        get_children=list,
+        write_launcher=Mock(),
+        isredirect=lambda: False,
+        display_names=Mock(),
+        edit=Mock(),
+        index_pdf_for_search=Mock(),
+    )
+    article.resolve_redirect = lambda: article
+    article.promote_file = lambda path, **kwargs: Article.promote_file(
+        cast(Article, article), path, **kwargs
+    )
+    monkeypatch.setattr(Article, "maybe_get", lambda _: article)
+    monkeypatch.setattr(
+        integration, "configured_library", lambda **kwargs: nullcontext(library)
+    )
+    monkeypatch.setattr(
+        integration, "configured_catalog", lambda **kwargs: nullcontext(library.catalog)
+    )
+
+    def choose_replacement(**kwargs: Any) -> tuple[str, None]:
+        assert not kwargs["process"]["r"]("r", None)
+        return "r", None
+
+    def intake(**kwargs: object) -> bool:
+        if not kwargs.get("downloads_folder"):
+            assert (
+                check.check_for_existing_file(check.LsFile(tmp_path, path.name)) is None
+            )
+        return True
+
+    monkeypatch.setattr(uitools, "menu", choose_replacement)
+    monkeypatch.setattr(check, "newcheck", intake)
+    check.check_new()
+
+    current = library.catalog.primary("article", 1)
+    assert current is not None and current.file_id != previous.file_id
+    assert library.catalog.connection.execute(
+        "SELECT owner_id,role FROM library_association WHERE owner_type='article' AND file_id=?",
+        (previous.file_id,),
+    ).fetchall() == [(1, "secondary")]
+    assert (
+        Launcher.read(
+            tmp_path / "launchers/papers/paper1.pdf.taxonomy",
+            library.catalog.settings["catalog_uuid"],
+        ).article_id
+        == 1
+    )
+    article.index_pdf_for_search.assert_called_once_with()
+    article.edit.assert_called_once_with()
 
 
 def test_check_new_retries_backup_without_new_files(

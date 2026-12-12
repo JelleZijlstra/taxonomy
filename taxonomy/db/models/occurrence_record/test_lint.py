@@ -644,6 +644,26 @@ def test_reassess_rule_exempts_new_record() -> None:
     assert list(check_distribution_rules(record, LintConfig())) == []
 
 
+def test_all_years_reassess_rule_includes_newer_publications() -> None:
+    region = _region("Middle Africa")
+    country = _region("Central African Republic", region)
+    revision = _article("revision", 2020)
+    taxon = _rule_taxon(
+        "Example",
+        (models.tags.TaxonTag.ReassessOccurrences(region, revision, all_years=True),),
+    )
+    record = _record(
+        taxon=taxon,
+        location=SimpleNamespace(region=country),
+        classification_entry=SimpleNamespace(article=_article("new", 2025)),
+    )
+
+    messages = list(check_distribution_rules(record, LintConfig()))
+
+    assert len(messages) == 1
+    assert "requires ReviewedInLightOf" in str(messages[0])
+
+
 def test_reassess_rule_requires_review_in_cutoff_year() -> None:
     region = _region("Canada")
     revision = _article("revision", 2020)

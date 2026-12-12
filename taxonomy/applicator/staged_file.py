@@ -651,7 +651,12 @@ def _execute_replacement(
             line=row.line_number,
             label="replacement source",
         )
-        article.promote_file(action.source_path, reason=row.reason)
+        article.promote_file(
+            action.source_path,
+            reason=row.reason,
+            expected=current.file_id,
+            expected_content=(row.file.sha256, row.file.size),
+        )
         refresh_article(article)
         return
     raise RecommendationError("Article has no registered library file")
@@ -668,7 +673,7 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
                     f"  old sha256={row.article.old_file.sha256} size={row.article.old_file.size}; replacement sha256={row.file.sha256} size={row.file.size}"
                 )
                 print(
-                    "  Preserve old PDF in Not to be cataloged; refresh PDF text and search index."
+                    "  Retain the old PDF as a secondary file; refresh PDF text and search index."
                 )
             else:
                 print(f"  PDF sha256={row.file.sha256} size={row.file.size}")

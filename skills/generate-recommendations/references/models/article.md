@@ -197,6 +197,16 @@ sole suggested folder when there is one and the library root otherwise. An expli
 `file.destination_folder` must be an existing catalog folder. A retry of an Article with
 an inferred folder uses its stored path.
 
+For a confirmed proof followed by the final PDF of the same publication, set
+`article.supersedes` to the existing Article's exact `id` and `name`. The DOI must
+agree. Intake applies final bibliographic fields and refreshes the search index on the
+existing Article. Its launcher keeps the same name and catalog identity, and the
+previous PDF is accessible through `open_secondary`. An explicit destination folder
+moves that launcher. If the final Article already exists under the requested name,
+intake retains its primary PDF and redirects reviewed earlier copies to it, preserving
+their files as secondaries. With multiple earlier copies and no existing final record,
+the first listed Article keeps its ID.
+
 ## Attaching the first PDF to a reference Article
 
 Use schema-version 1 `attach_article_file` for an existing, unfiled reference or no-copy
@@ -295,19 +305,15 @@ byte size as stale-state guards:
 ```
 
 The Article's exact ID, filename, path, electronic-PDF kind, installed bytes and staged
-bytes are checked before application. A source may be absent on a completed retry only
-when the installed replacement and old-file backup both match. Paths must remain within
-the configured roots, and conflicting file destinations or simultaneous Article field
-mutations are rejected. Review and dry-run perform no filesystem or database writes.
+bytes are checked before application. A completed retry can use the installed
+replacement. Paths must remain within the configured roots, and conflicting file
+destinations or simultaneous Article field mutations are rejected. Review and dry-run
+perform no filesystem or database writes.
 
-On explicit application, the action preserves the old bytes in
-`new_path/Not to be cataloged/replaced-article-<id>-<old sha256>.pdf`, installs the
-verified replacement through a temporary file, and refreshes cached PDF text and search
-indexing. Only after successful indexing is the intake source removed. If indexing
-fails, the replacement, backup and intake source remain recoverable and the same row can
-be retried. The backup is the disposition of the corrupt original; do not add a second
-file-move row for it. Record every other campaign-created intake file's disposition as
-usual.
+On explicit application, the verified replacement becomes the preferred file and the old
+PDF becomes a secondary file on the same Article. The action refreshes the PDF text and
+search index. Archive and intake cleanup follow the managed library workflow. Record
+each campaign-created intake file's disposition as usual.
 
 ## ItemFile-backed Articles
 

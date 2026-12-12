@@ -3057,7 +3057,11 @@ def get_url_from_doi(doi: str) -> str | None:
     return None
 
 
-@LINT.add("replace_duplicate_url", required_resources={LintResource.SLOW})
+@LINT.add(
+    "replace_duplicate_url",
+    requires_network=True,
+    required_resources={LintResource.SLOW},
+)
 def replace_duplicate_url(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     if art.url is None:
         if art.doi is not None:
