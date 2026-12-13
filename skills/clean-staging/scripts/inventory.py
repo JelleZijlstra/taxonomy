@@ -13,6 +13,7 @@ from typing import Any
 from taxonomy import config
 
 MANIFESTS = Path("recs/manifests")
+CHANGEFILES = Path("recs/changefiles")
 STAGING = Path("rec-staging")
 FILE_ACTIONS = {
     "create_article",
@@ -30,7 +31,7 @@ def files(root: Path, warnings: list[str]) -> Iterator[Path]:
         warnings.append(f"Missing or symlinked root: {root}")
         return
     for folder, dirs, names in root.walk(on_error=lambda e: warnings.append(str(e))):
-        if folder == MANIFESTS and "archive" in dirs:
+        if folder in (MANIFESTS, CHANGEFILES) and "archive" in dirs:
             dirs.remove("archive")
         dirs.sort()
         for name in sorted(names):
@@ -41,7 +42,9 @@ def files(root: Path, warnings: list[str]) -> Iterator[Path]:
                 yield path
 
 
-def scan_manifest(path: Path, claims: list[Record], warnings: list[str]) -> Record:
+def scan_proposal(
+    path: Path, warnings: list[str], claims: list[Record] | None = None
+) -> Record:
     result: Record = {"path": str(path)}
     if path.suffix.lower() != ".jsonl":
         return result
@@ -61,6 +64,8 @@ def scan_manifest(path: Path, claims: list[Record], warnings: list[str]) -> Reco
                 continue
             action = row["action"]
             actions[action] += 1
+            if claims is None:
+                continue
             spec = row.get("file")
             if action in FILE_ACTIONS and isinstance(spec, dict):
                 claims.append(
@@ -83,7 +88,10 @@ def inventory(new_path: Path) -> Record:
     warnings: list[str] = []
     claims: list[Record] = []
     manifests = [
-        scan_manifest(path, claims, warnings) for path in files(MANIFESTS, warnings)
+        scan_proposal(path, warnings, claims) for path in files(MANIFESTS, warnings)
+    ]
+    changefiles = [
+        scan_proposal(path, warnings) for path in files(CHANGEFILES, warnings)
     ]
     by_path: dict[str, list[Record]] = defaultdict(list)
     for claim in claims:
@@ -125,6 +133,7 @@ def inventory(new_path: Path) -> Record:
     return {
         "warnings": warnings,
         "manifests": manifests,
+        "changefiles": changefiles,
         "new_path": str(new_path),
         "intake": intake,
         "other_claims": [

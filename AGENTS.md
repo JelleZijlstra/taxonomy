@@ -58,7 +58,11 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
 - `recs/`: Local Codex-generated recommendation artifacts. One-off extractors and
   generators go in `recs/scripts/`; active JSONL manifests go in `recs/manifests/`. Keep
   completed, superseded, and finished temporary manifests in `recs/manifests/archive/`.
-  These directories are intentionally untracked.
+  Every thread generating an MDD changefile must write it directly to
+  `recs/changefiles/` with a unique descriptive JSONL filename. Keep supporting reports
+  in `recs/reports/`. Leave pending changefiles in place for the user. The applicator
+  moves completed files to `recs/changefiles/archive/`. These directories are
+  intentionally untracked.
 - `scripts/`: Durable reports, maintenance tools, and recommendation applicators
   (`python scripts/<name>.py`).
 - `docs/`: User/developer docs.

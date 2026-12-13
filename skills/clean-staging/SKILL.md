@@ -1,19 +1,19 @@
 ---
 name: clean-staging
 description:
-  Clean up taxonomy staging by reconciling pending and obsolete recommendation
-  manifests, preparing add-article recommendations for unclaimed rec-staging files, and
-  recommending which untracked repository files to stage, store, or remove. Use for a
-  staging backlog or any requested subset of these queues.
+  Clean up taxonomy staging by reconciling pending and obsolete recommendation manifests
+  and MDD changefiles, preparing add-article recommendations for unclaimed rec-staging
+  files, and recommending which untracked repository files to stage, store, or remove.
+  Use for a staging backlog or any requested subset of these queues.
 ---
 
 # Clean taxonomy staging
 
-Work through all three queues unless the user narrows the scope. For an audit or
-preview, report proposed dispositions only. For cleanup, retire verified obsolete
-artifacts, prepare outstanding recommendations and recommend how to handle untracked
-files. Keep live database access read-only throughout. Never apply recommendations,
-install library files, commit or push as part of cleanup.
+Work through all four queues unless the user narrows the scope. For an audit or preview,
+report proposed dispositions only. For cleanup, retire verified obsolete artifacts,
+prepare outstanding recommendations and recommend how to handle untracked files. Keep
+live database access read-only throughout. Never apply recommendations, install library
+files, commit or push as part of cleanup.
 
 ## Take a baseline
 
@@ -31,9 +31,9 @@ git diff --cached --name-status
 
 Check that the scan succeeded. Inspect warnings, missing roots, skipped links and
 unreadable or malformed inputs before concluding coverage. The helper inventories files
-recursively, skipping only the top-level manifest archive, and lists individual
-nonignored untracked paths. It counts JSONL actions and compares candidate file claims
-by relative path under the configured `new_path`, size and SHA-256. Inspect
+recursively, skipping the top-level archives in both proposal queues, and lists
+individual nonignored untracked paths. It counts JSONL actions and compares candidate
+file claims by relative path under the configured `new_path`, size and SHA-256. Inspect
 `other_claims` for missing inputs and other roots. The counts and matches say nothing
 about validity or whether a proposal is still pending.
 
@@ -77,6 +77,26 @@ overwriting destinations or moving whole directories with unexamined contents.
    destination on collision and verify the moved hash. Retire companion files only after
    verifying their association and checking for independent work or active references.
    Record old and new paths. Leave unrelated or uncertain items alone.
+
+## Reconcile MDD changefiles
+
+Check every active file under `recs/changefiles/`, including nested directories. For
+each proposal, compare it with the live species sheet using dry-run mode only.
+
+```bash
+"$PY" scripts/mdd_taxa.py --changefile "$changefile" --dry-run
+```
+
+Record pending, already applied, stale and manual entries by taxon ID and column. Check
+overlapping proposals and any required citations together. A changed value can reflect a
+partial edit. Keep unresolved, skipped, malformed or unverifiable files active. Never
+write to MDD during cleanup.
+
+During cleanup, retire fully satisfied or demonstrably superseded changefiles to
+`recs/changefiles/archive/` using the same safeguards as for manifests. If you find
+older changefiles elsewhere, identify pending work and check references before
+relocating it. Put any replacement changefiles in `recs/changefiles/`. Report the
+remaining queue separately from manifests.
 
 ## Reconcile intake against the remaining queue
 

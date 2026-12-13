@@ -22,6 +22,7 @@ from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.occurrence_record import OccurrenceRecordTag
 from taxonomy.db.models.tags import TaxonTag
 from taxonomy.db.models.taxon import Taxon
+from taxonomy.recommendation_archive import ArchivePlan
 
 
 def _species(row_idx: int, sci_name: str, mdd_id: str) -> mdd_taxa.MDDSpecies:
@@ -1947,3 +1948,72 @@ def test_confirmed_country_takes_precedence() -> None:
         if i.mdd_column == "countryDistribution"
     ] == ["Iran|Turkey?"]
     assert mdd_taxa._sort_subregions("USA(,CA, CO)") == "USA(CA,CO)"
+
+
+@pytest.mark.parametrize(
+    ("choice", "dry_run", "archived"),
+    [
+        ("apply", False, True),
+        ("edit", False, True),
+        ("already applied", False, True),
+        ("skip", False, False),
+        ("quit", False, False),
+        ("apply", True, False),
+        ("already applied", True, False),
+    ],
+)
+def test_changefile_archive_after_live_review(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+    *,
+    dry_run: bool,
+    archived: bool,
+) -> None:
+    queue = tmp_path / "changefiles"
+    source = queue / "batch" / "changes.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        '{"taxon_id":1,"column":"countryDistribution","action":"replace",'
+        '"old_text":"A","new_text":"B"}\n'
+        '{"taxon_id":2,"column":"countryDistribution","action":"replace",'
+        '"old_text":"C","new_text":"D"}\n'
+    )
+    original = source.read_bytes()
+    sheet = Mock()
+    worksheet = sheet.get_worksheet_by_id.return_value
+    worksheet.get.return_value = [
+        ["id", "sciName", "countryDistribution"],
+        ["1", "Mus_musculus", "B" if choice == "already applied" else "A"],
+        ["2", "Mus_caroli", "D" if choice == "already applied" else "C"],
+    ]
+    options = SimpleNamespace(data_path=tmp_path, mdd_species_worksheet_gid=1)
+    monkeypatch.setattr(mdd_taxa, "CHANGEFILE_DIRECTORY", queue)
+    monkeypatch.setattr(mdd_taxa, "get_options", lambda: options)
+    monkeypatch.setattr(mdd_taxa, "get_sheet", lambda: sheet)
+    monkeypatch.setattr(
+        getinput, "choose_one_by_name", Mock(side_effect=["apply", choice])
+    )
+    monkeypatch.setattr(getinput, "get_line", Mock(return_value="E"))
+
+    mdd_taxa.run(changefile=source, dry_run=dry_run)
+
+    target = queue / "archive" / "batch" / source.name
+    assert target.exists() == archived
+    assert source.exists() != archived
+    assert (target if archived else source).read_bytes() == original
+    if dry_run or choice == "already applied":
+        worksheet.update_cells.assert_not_called()
+    else:
+        assert worksheet.update_cells.call_count == (2 if archived else 1)
+
+
+def test_changefile_archive_leaves_revised_source_active(tmp_path: Path) -> None:
+    source = tmp_path / "changes.jsonl"
+    source.write_text("original")
+    plan = ArchivePlan.prepare(source, tmp_path)
+    assert plan is not None
+    source.write_text("newer proposal")
+    plan.move("changefile")
+    assert source.read_text() == "newer proposal"
+    assert not (tmp_path / "archive").exists()

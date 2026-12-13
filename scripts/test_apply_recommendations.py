@@ -38,6 +38,7 @@ from taxonomy.db.models.citation_group.cg import CitationGroupStatus
 from taxonomy.db.models.classification_entry.lint import check_predates_mapped_name
 from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name.lint.variants import take_over_name_issue
+from taxonomy.recommendation_archive import ArchivePlan
 
 
 def _location_row() -> dict[str, object]:
@@ -2153,7 +2154,7 @@ def test_archive_preserves_nested_path_and_existing_manifest(
     assert not source.exists()
     assert previous.read_text() == "Previously archived manifest"
     assert previous.with_stem("recommendations.2").read_bytes() == original
-    assert apply_recommendations._manifest_archive_target(previous) is None
+    assert ArchivePlan.prepare(previous, tmp_path) is None
 
 
 def test_cleanup_page_order_preserves_other_objects_and_same_page_order() -> None:

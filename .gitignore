@@ -13,6 +13,7 @@ data_import/wikicache/
 mapper/base_maps/
 notes/
 outputs/
+recs/changefiles/
 recs/data/
 recs/manifests/
 recs/reports/

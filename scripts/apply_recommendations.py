@@ -51,7 +51,6 @@ subdirectory after cleanup and manual editing. Use --keep-manifest to retain it.
 
 import argparse
 import json
-import os
 import re
 import sys
 import time
@@ -61,7 +60,6 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
-from itertools import count
 from pathlib import Path
 from typing import Any, Literal, Self, cast
 
@@ -90,6 +88,7 @@ from taxonomy.db.models.base import BaseModel, LintConfig
 from taxonomy.db.models.item_file import ItemFileTag
 from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name.page import Page, parse_page_text
+from taxonomy.recommendation_archive import ArchivePlan
 
 MAX_POST_APPLY_LINT_PASSES = 10
 MANIFEST_DIRECTORY = Path(__file__).resolve().parents[1] / "recs" / "manifests"
@@ -2601,48 +2600,6 @@ def execute_plans(plans: AnyRecommendationPlans, *, apply: bool) -> ExecutionRes
     )
 
 
-def _manifest_archive_target(path: Path) -> Path | None:
-    root = MANIFEST_DIRECTORY.resolve()
-    source = path.parent.resolve() / path.name
-    archive = root / "archive"
-    if not source.is_relative_to(root) or source.is_relative_to(archive):
-        return None
-    if source.is_symlink():
-        return None
-    return archive / source.relative_to(root)
-
-
-def _archive_manifest(
-    source: Path, target: Path, original_stat: os.stat_result
-) -> None:
-    try:
-        current_stat = source.lstat()
-        if not os.path.samestat(original_stat, current_stat) or (
-            original_stat.st_mtime_ns,
-            original_stat.st_size,
-        ) != (current_stat.st_mtime_ns, current_stat.st_size):
-            raise OSError("the source changed during application")
-        if target.parent.resolve() != target.parent:
-            raise OSError("the archive path traverses a symbolic link")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        for version in count(1):
-            destination = (
-                target if version == 1 else target.with_stem(f"{target.stem}.{version}")
-            )
-            try:
-                destination.hardlink_to(source)
-            except FileExistsError:
-                # An earlier run may have linked the file before failing to unlink it.
-                if destination.is_symlink() or not destination.samefile(source):
-                    continue
-            source.unlink()
-            break
-    except OSError as exc:
-        print(getinput.yellow(f"Warning: could not archive {source}: {exc}"))
-    else:
-        print(f"Archived manifest: {destination}")
-
-
 def _run(
     args: argparse.Namespace, parser: argparse.ArgumentParser, backing_leases: ExitStack
 ) -> None:
@@ -2653,11 +2610,6 @@ def _run(
     run_virtual_lint_requested = args.virtual_lint or args.virtual_lint_issues_only
     execution_result: ExecutionResult | None = None
     individual_review_aborted = False
-    archive_target = (
-        _manifest_archive_target(args.recommendations)
-        if args.apply and not args.keep_manifest
-        else None
-    )
     archive_blocked = False
 
     def begin_output() -> None:
@@ -2667,7 +2619,11 @@ def _run(
         printed_output = True
 
     try:
-        original_stat = args.recommendations.stat() if archive_target else None
+        archive = (
+            ArchivePlan.prepare(args.recommendations, MANIFEST_DIRECTORY)
+            if args.apply and not args.keep_manifest
+            else None
+        )
         recommendations = read_recommendations(args.recommendations)
     except (OSError, RecommendationError) as exc:
         parser.error(str(exc))
@@ -2897,9 +2853,8 @@ def _run(
         begin_output()
         _edit_manual_review_objects(manual_items)
 
-    if archive_target is not None and not archive_blocked:
-        assert original_stat is not None
-        _archive_manifest(args.recommendations, archive_target, original_stat)
+    if archive is not None and not archive_blocked:
+        archive.move("manifest")
 
 
 def main() -> None:

@@ -39,6 +39,9 @@ from taxonomy.db.models.location.age import get_youngest_location_age
 from taxonomy.db.models.name import NameTag, TypeTag
 from taxonomy.db.models.occurrence_record import OccurrenceRecordTag
 from taxonomy.db.models.tags import TaxonTag, get_effective_regional_tag
+from taxonomy.recommendation_archive import ArchivePlan
+
+CHANGEFILE_DIRECTORY = Path(__file__).resolve().parents[1] / "recs" / "changefiles"
 
 Syn = dict[str, str]
 _TAXON_NOT_CACHED = object()
@@ -2928,6 +2931,7 @@ def apply_changefile(
     worksheet: Any | None,
     *,
     dry_run: bool,
+    archive: ArchivePlan | None = None,
 ) -> list[gspread.cell.Cell]:
     """Review changefile entries, writing each confirmed change immediately."""
     if not dry_run and worksheet is None:
@@ -3105,6 +3109,11 @@ def apply_changefile(
         f"({manually_edited} manually edited), {skipped} skipped, "
         f"{already_applied} already applied, {stale_entries} stale."
     )
+    if archive is not None:
+        if entries and len(updates) + already_applied == len(entries):
+            archive.move("changefile")
+        else:
+            print(f"Kept pending changefile: {archive.source}")
     return updates
 
 
@@ -3318,6 +3327,11 @@ def run(
     if input_csv is not None and not dry_run:
         print("--input-csv uses dry-run mode")
         dry_run = True
+    archive = (
+        ArchivePlan.prepare(changefile, CHANGEFILE_DIRECTORY)
+        if changefile is not None and not dry_run
+        else None
+    )
     changefile_entries = (
         parse_changefile(changefile) if changefile is not None else None
     )
@@ -3356,7 +3370,12 @@ def run(
 
         if changefile_entries is not None:
             apply_changefile(
-                changefile_entries, species, sheet_headings, worksheet, dry_run=dry_run
+                changefile_entries,
+                species,
+                sheet_headings,
+                worksheet,
+                dry_run=dry_run,
+                archive=archive,
             )
             return
 
@@ -3429,7 +3448,10 @@ if __name__ == "__main__":
         "--changefile",
         type=Path,
         default=None,
-        help="interactively review and apply changes from a JSONL changefile",
+        help=(
+            "interactively apply a JSONL changefile; completed files under "
+            "recs/changefiles/ move to its archive/ after a live run"
+        ),
     )
     args = parser.parse_args()
     run(
