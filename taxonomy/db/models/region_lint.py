@@ -88,6 +88,9 @@ _OSM_NAME_ALIASES = {
     "Magallanes Region": {"Magallanes and Chilean Antarctica Region"},
     "Mordovia": {"Republic of Mordovia"},
     "Naso Tjër Di Comarca": {"Naso Tjër Di"},
+    "Navassa Island": {
+        "United States of America (Minor Outlying Islands), Navassa Island (Disputed area USA-HAITI)"
+    },
     "Ngäbe-Buglé Comarca": {"Ngäbe-Buglé"},
     "North Aegean": {"Northern Aegean"},
     "North Caribbean Coast Autonomous Region": {"North Caribbean Coast"},
@@ -432,8 +435,22 @@ def _has_acceptable_admin_level(region: Region, result: nominatim.SearchResult) 
     return actual in expected
 
 
+# OSM uses boundary=region for the individual US Minor Outlying Islands.
+_OUTLYING_ISLAND_CODES = {
+    "Baker Island": "UM-81",
+    "Howland Island": "UM-84",
+    "Jarvis Island": "UM-86",
+    "Johnston Atoll": "UM-67",
+    "Kingman Reef": "UM-89",
+    "Midway Atoll": "UM-71",
+    "Navassa Island": "UM-76",
+    "Palmyra Atoll": "UM-95",
+    "Wake Island": "UM-79",
+}
+
+
 def _is_supported_administrative_boundary(
-    region: Region, *, category: str, feature_type: str
+    region: Region, *, category: str, feature_type: str, subdivision_codes: set[str]
 ) -> bool:
     if category != "boundary":
         return False
@@ -441,6 +458,9 @@ def _is_supported_administrative_boundary(
         return True
     if region.kind is RegionKind.country and feature_type == "disputed":
         return True
+    if region.kind is RegionKind.country and feature_type == "region":
+        code = _OUTLYING_ISLAND_CODES.get(region.name)
+        return code is not None and code in subdivision_codes
     # Connecticut's abolished counties, and some comparable county-level
     # divisions, remain useful geographic Regions even though OSM correctly
     # represents their boundaries as historical rather than current. English
@@ -479,14 +499,9 @@ def _address_names(result: nominatim.GeocodeResult) -> set[str]:
 
 
 def _is_matching_result(region: Region, result: nominatim.GeocodeResult) -> bool:
-    if (
-        result.osm_type is None
-        or result.osm_id is None
-        or not _is_supported_administrative_boundary(
-            region, category=result.category, feature_type=result.feature_type
-        )
-        or result.address_type not in _preferred_address_types(region)
-    ):
+    if result.osm_type is None or result.osm_id is None:
+        return False
+    if result.address_type not in _preferred_address_types(region):
         return False
     admin_level = _result_admin_level(result)
     if (
@@ -497,6 +512,24 @@ def _is_matching_result(region: Region, result: nominatim.GeocodeResult) -> bool
         return False
     expected_names = {_normalize_name(name) for name in get_region_name_aliases(region)}
     if _normalize_name(result.name) not in expected_names:
+        return False
+    codes: set[str] = set()
+    if (
+        region.kind is RegionKind.country
+        and region.name in _OUTLYING_ISLAND_CODES
+        and result.category == "boundary"
+        and result.feature_type == "region"
+    ):
+        # GeocodeJSON omits the subdivision code. Verify the candidate by ID.
+        key = (result.osm_type, result.osm_id)
+        if hit := nominatim.lookup_many([key]).get(key):
+            codes = _get_iso_subdivision_codes(hit)
+    if not _is_supported_administrative_boundary(
+        region,
+        category=result.category,
+        feature_type=result.feature_type,
+        subdivision_codes=codes,
+    ):
         return False
     address_names = _address_names(result)
     return all(
@@ -658,7 +691,10 @@ def _validate_openstreetmap_result(
             f"category {result.category!r} for {tag.osm_type} {tag.osm_id}"
         )
     is_valid_administrative_feature = _is_supported_administrative_boundary(
-        region, category=result.category, feature_type=result.feature_type
+        region,
+        category=result.category,
+        feature_type=result.feature_type,
+        subdivision_codes=_get_iso_subdivision_codes(result),
     )
     if (
         region.kind in _ADMINISTRATIVE_REGION_KINDS
@@ -765,7 +801,10 @@ def _validate_direct_openstreetmap_element(
     elif (
         region.kind in _ADMINISTRATIVE_REGION_KINDS
         and not _is_supported_administrative_boundary(
-            region, category=tag.category, feature_type=feature_type
+            region,
+            category=tag.category,
+            feature_type=feature_type,
+            subdivision_codes={element.tags.get("ISO3166-2", "")},
         )
     ):
         yield (

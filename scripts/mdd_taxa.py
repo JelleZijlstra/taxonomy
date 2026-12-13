@@ -19,6 +19,7 @@ import Levenshtein
 
 from scripts import mdd_refs_match
 from taxonomy import getinput
+from taxonomy.apis import plss
 from taxonomy.config import get_options
 from taxonomy.db.constants import (
     AgeClass,
@@ -229,13 +230,16 @@ COUNTRY_LIST = [
         "Algeria", continents={"Africa"}, realms={"Afrotropic", "Palearctic"}, code="DZ"
     ),
     CountryInfo(
-        "American Samoa", continents={"Oceania"}, realms={"Oceania"}, code="AS"
+        "American Samoa",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="AS",
     ),
     CountryInfo(
         "Andaman and Nicobar Islands",
         continents={"Asia"},
         realms={"Indomalaya"},
-        code=None,
+        code="IN-ANI",
         containing_code="IN",
     ),
     CountryInfo("Angola", continents={"Africa"}, realms={"Afrotropic"}, code="AO"),
@@ -268,14 +272,19 @@ COUNTRY_LIST = [
         code="ACI",
         containing_code="AU",
     ),
-    CountryInfo("Australia", continents={"Oceania"}, realms={"Australasia"}, code="AU"),
+    CountryInfo(
+        "Australia",
+        continents={"Oceania (Continent)"},
+        realms={"Australasia"},
+        code="AU",
+    ),
     CountryInfo("Austria", continents={"Europe"}, realms={"Palearctic"}, code="AT"),
     CountryInfo("Azerbaijan", continents={"Asia"}, realms={"Palearctic"}, code="AZ"),
     CountryInfo(
         "Azores",
         continents={"Europe"},
         realms={"Palearctic"},
-        code=None,
+        code="AZO",
         containing_code="PT",
     ),
     CountryInfo(
@@ -312,7 +321,7 @@ COUNTRY_LIST = [
         "Bonaire",
         continents={"South America"},
         realms={"Neotropic"},
-        code=None,
+        code="BON",
         containing_code="BQ",
     ),
     CountryInfo(
@@ -322,7 +331,13 @@ COUNTRY_LIST = [
         code="BA",
     ),
     CountryInfo("Botswana", continents={"Africa"}, realms={"Afrotropic"}, code="BW"),
-    CountryInfo("Bouvet Island", continents=set(), realms=set(), code="BV"),
+    CountryInfo(
+        "Bouvet Island",
+        continents=set(),
+        realms=set(),
+        code="BV",
+        local_region_names={"Bouvet"},
+    ),
     CountryInfo(
         "Brazil", continents={"South America"}, realms={"Neotropic"}, code="BR"
     ),
@@ -346,7 +361,7 @@ COUNTRY_LIST = [
         "Canary Islands",
         continents={"Africa"},
         realms={"Palearctic"},
-        code=None,
+        code="CNY",
         containing_code="ES",
     ),
     CountryInfo(
@@ -381,12 +396,19 @@ COUNTRY_LIST = [
         containing_code="FR",
         local_region_names={"Clipperton"},
     ),
-    CountryInfo("Cocos Islands", continents={"Asia"}, realms={"Indomalaya"}, code="CC"),
+    CountryInfo(
+        "Cocos Islands", continents={"Asia"}, realms={"Indomalaya"}, code="COC"
+    ),
     CountryInfo(
         "Colombia", continents={"South America"}, realms={"Neotropic"}, code="CO"
     ),
     CountryInfo("Comoros", continents={"Africa"}, realms={"Afrotropic"}, code="KM"),
-    CountryInfo("Cook Islands", continents={"Oceania"}, realms={"Oceania"}, code="CK"),
+    CountryInfo(
+        "Cook Islands",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="CK",
+    ),
     CountryInfo(
         "Coral Sea Islands",
         continents={"Oceania (Continent)"},
@@ -456,21 +478,29 @@ COUNTRY_LIST = [
         code="FK",
     ),
     CountryInfo("Faroe", continents={"Europe"}, realms={"Palearctic"}, code="FO"),
-    CountryInfo("Fiji", continents={"Oceania"}, realms={"Oceania"}, code="FJ"),
+    CountryInfo(
+        "Fiji",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="FJ",
+    ),
     CountryInfo("Finland", continents={"Europe"}, realms={"Palearctic"}, code="FI"),
     CountryInfo("France", continents={"Europe"}, realms={"Palearctic"}, code="FR"),
     CountryInfo(
         "French Guiana", continents={"South America"}, realms={"Neotropic"}, code="GF"
     ),
     CountryInfo(
-        "French Polynesia", continents={"Oceania"}, realms={"Oceania"}, code="PF"
+        "French Polynesia",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="PF",
     ),
     CountryInfo("Gabon", continents={"Africa"}, realms={"Afrotropic"}, code="GA"),
     CountryInfo(
         "Galápagos Islands",
         continents={"South America"},
         realms={"Neotropic"},
-        code=None,
+        code="EC-GAL",
         containing_code="EC",
         local_region_names={"Galápagos Province"},
     ),
@@ -488,7 +518,12 @@ COUNTRY_LIST = [
     CountryInfo(
         "Guadeloupe", continents={"North America"}, realms={"Neotropic"}, code="GP"
     ),
-    CountryInfo("Guam", continents={"Oceania"}, realms={"Oceania"}, code="GU"),
+    CountryInfo(
+        "Guam",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="GU",
+    ),
     CountryInfo(
         "Guatemala", continents={"North America"}, realms={"Neotropic"}, code="GT"
     ),
@@ -523,7 +558,7 @@ COUNTRY_LIST = [
     ),
     CountryInfo(
         "Indonesia",
-        continents={"Asia", "Oceania"},
+        continents={"Asia", "Oceania (Continent)"},
         realms={"Indomalaya", "Australasia"},
         code="ID",
     ),
@@ -575,14 +610,13 @@ COUNTRY_LIST = [
         code="UM-89",
         containing_code="UM",
     ),
-    CountryInfo("Kiribati", continents={"Oceania"}, realms={"Oceania"}, code="KI"),
     CountryInfo(
-        "Kosovo",
-        continents={"Europe"},
-        realms={"Palearctic"},
-        code=None,
-        containing_code="XK",
+        "Kiribati",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="KI",
     ),
+    CountryInfo("Kosovo", continents={"Europe"}, realms={"Palearctic"}, code="XK"),
     CountryInfo("Kuwait", continents={"Asia"}, realms={"Palearctic"}, code="KW"),
     CountryInfo("Kyrgyzstan", continents={"Asia"}, realms={"Palearctic"}, code="KG"),
     CountryInfo("Laos", continents={"Asia"}, realms={"Indomalaya"}, code="LA"),
@@ -601,7 +635,7 @@ COUNTRY_LIST = [
         "Madeira",
         continents={"Africa"},
         realms={"Palearctic"},
-        code=None,
+        code="MAD",
         containing_code="PT",
     ),
     CountryInfo("Malawi", continents={"Africa"}, realms={"Afrotropic"}, code="MW"),
@@ -612,7 +646,10 @@ COUNTRY_LIST = [
     ),
     CountryInfo("Malta", continents={"Europe"}, realms={"Palearctic"}, code="MT"),
     CountryInfo(
-        "Marshall Islands", continents={"Oceania"}, realms={"Oceania"}, code="MH"
+        "Marshall Islands",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="MH",
     ),
     CountryInfo(
         "Martinique", continents={"North America"}, realms={"Neotropic"}, code="MQ"
@@ -631,7 +668,12 @@ COUNTRY_LIST = [
         realms={"Nearctic", "Neotropic"},
         code="MX",
     ),
-    CountryInfo("Micronesia", continents={"Oceania"}, realms={"Oceania"}, code="FM"),
+    CountryInfo(
+        "Micronesia",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="FM",
+    ),
     CountryInfo(
         "Midway Atoll",
         continents={"Oceania (Continent)"},
@@ -653,7 +695,12 @@ COUNTRY_LIST = [
         "Myanmar", continents={"Asia"}, realms={"Indomalaya", "Palearctic"}, code="MM"
     ),
     CountryInfo("Namibia", continents={"Africa"}, realms={"Afrotropic"}, code="NA"),
-    CountryInfo("Nauru", continents={"Oceania"}, realms={"Oceania"}, code="NR"),
+    CountryInfo(
+        "Nauru",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="NR",
+    ),
     CountryInfo(
         "Navassa Island",
         continents={"North America"},
@@ -666,10 +713,16 @@ COUNTRY_LIST = [
     ),
     CountryInfo("Netherlands", continents={"Europe"}, realms={"Palearctic"}, code="NL"),
     CountryInfo(
-        "New Caledonia", continents={"Oceania"}, realms={"Australasia"}, code="NC"
+        "New Caledonia",
+        continents={"Oceania (Continent)"},
+        realms={"Australasia"},
+        code="NC",
     ),
     CountryInfo(
-        "New Zealand", continents={"Oceania"}, realms={"Australasia"}, code="NZ"
+        "New Zealand",
+        continents={"Oceania (Continent)"},
+        realms={"Australasia"},
+        code="NZ",
     ),
     CountryInfo(
         "Nicaragua", continents={"North America"}, realms={"Neotropic"}, code="NI"
@@ -678,16 +731,27 @@ COUNTRY_LIST = [
         "Niger", continents={"Africa"}, realms={"Afrotropic", "Palearctic"}, code="NE"
     ),
     CountryInfo("Nigeria", continents={"Africa"}, realms={"Afrotropic"}, code="NG"),
-    CountryInfo("Niue", continents={"Oceania"}, realms={"Oceania"}, code="NU"),
     CountryInfo(
-        "Norfolk Island", continents={"Oceania"}, realms={"Australasia"}, code="NF"
+        "Niue",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="NU",
+    ),
+    CountryInfo(
+        "Norfolk Island",
+        continents={"Oceania (Continent)"},
+        realms={"Australasia"},
+        code="NF",
     ),
     CountryInfo("North Korea", continents={"Asia"}, realms={"Palearctic"}, code="KP"),
     CountryInfo(
         "North Macedonia", continents={"Europe"}, realms={"Palearctic"}, code="MK"
     ),
     CountryInfo(
-        "Northern Marianas", continents={"Oceania"}, realms={"Oceania"}, code="MP"
+        "Northern Marianas",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="MP",
     ),
     CountryInfo("Norway", continents={"Europe"}, realms={"Palearctic"}, code="NO"),
     CountryInfo(
@@ -696,7 +760,12 @@ COUNTRY_LIST = [
     CountryInfo(
         "Pakistan", continents={"Asia"}, realms={"Indomalaya", "Palearctic"}, code="PK"
     ),
-    CountryInfo("Palau", continents={"Oceania"}, realms={"Oceania"}, code="PW"),
+    CountryInfo(
+        "Palau",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="PW",
+    ),
     CountryInfo(
         "Palmyra Atoll",
         continents={"Oceania (Continent)"},
@@ -709,7 +778,10 @@ COUNTRY_LIST = [
         "Panama", continents={"North America"}, realms={"Neotropic"}, code="PA"
     ),
     CountryInfo(
-        "Papua New Guinea", continents={"Oceania"}, realms={"Australasia"}, code="PG"
+        "Papua New Guinea",
+        continents={"Oceania (Continent)"},
+        realms={"Australasia"},
+        code="PG",
     ),
     CountryInfo(
         "Paraguay", continents={"South America"}, realms={"Neotropic"}, code="PY"
@@ -718,8 +790,8 @@ COUNTRY_LIST = [
     CountryInfo("Philippines", continents={"Asia"}, realms={"Indomalaya"}, code="PH"),
     CountryInfo(
         "Pitcairn",
-        continents={"Oceania"},
-        realms={"Oceania"},
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
         code="PN",
         local_region_names={"Pitcairn Islands"},
     ),
@@ -729,7 +801,7 @@ COUNTRY_LIST = [
         "Prince Edward Islands",
         continents={"Antarctica"},
         realms=set(),
-        code=None,
+        code="PEI",
         containing_code="ZA",
     ),
     CountryInfo(
@@ -749,7 +821,7 @@ COUNTRY_LIST = [
         "Saba",
         continents={"North America"},
         realms={"Neotropic"},
-        code=None,
+        code="SAB",
         containing_code="BQ",
     ),
     CountryInfo(
@@ -783,7 +855,12 @@ COUNTRY_LIST = [
         realms={"Neotropic"},
         code="VC",
     ),
-    CountryInfo("Samoa", continents={"Oceania"}, realms={"Oceania"}, code="WS"),
+    CountryInfo(
+        "Samoa",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="WS",
+    ),
     CountryInfo(
         "Saudi Arabia",
         continents={"Asia"},
@@ -801,7 +878,7 @@ COUNTRY_LIST = [
         "Sint Eustatius",
         continents={"North America"},
         realms={"Neotropic"},
-        code=None,
+        code="STE",
         containing_code="BQ",
     ),
     CountryInfo(
@@ -810,7 +887,10 @@ COUNTRY_LIST = [
     CountryInfo("Slovakia", continents={"Europe"}, realms={"Palearctic"}, code="SK"),
     CountryInfo("Slovenia", continents={"Europe"}, realms={"Palearctic"}, code="SI"),
     CountryInfo(
-        "Solomon Islands", continents={"Oceania"}, realms={"Australasia"}, code="SB"
+        "Solomon Islands",
+        continents={"Oceania (Continent)"},
+        realms={"Australasia"},
+        code="SB",
     ),
     CountryInfo("Somalia", continents={"Africa"}, realms={"Afrotropic"}, code="SO"),
     CountryInfo(
@@ -850,8 +930,18 @@ COUNTRY_LIST = [
     CountryInfo("Tanzania", continents={"Africa"}, realms={"Afrotropic"}, code="TZ"),
     CountryInfo("Thailand", continents={"Asia"}, realms={"Indomalaya"}, code="TH"),
     CountryInfo("Togo", continents={"Africa"}, realms={"Afrotropic"}, code="TG"),
-    CountryInfo("Tokelau", continents={"Oceania"}, realms={"Oceania"}, code="TK"),
-    CountryInfo("Tonga", continents={"Oceania"}, realms={"Oceania"}, code="TO"),
+    CountryInfo(
+        "Tokelau",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="TK",
+    ),
+    CountryInfo(
+        "Tonga",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="TO",
+    ),
     CountryInfo(
         "Trinidad and Tobago",
         continents={"South America"},
@@ -878,7 +968,12 @@ COUNTRY_LIST = [
         realms={"Neotropic"},
         code="TC",
     ),
-    CountryInfo("Tuvalu", continents={"Oceania"}, realms={"Oceania"}, code="TV"),
+    CountryInfo(
+        "Tuvalu",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="TV",
+    ),
     CountryInfo("Uganda", continents={"Africa"}, realms={"Afrotropic"}, code="UG"),
     CountryInfo("Ukraine", continents={"Europe"}, realms={"Palearctic"}, code="UA"),
     CountryInfo(
@@ -903,7 +998,9 @@ COUNTRY_LIST = [
         "Uruguay", continents={"South America"}, realms={"Neotropic"}, code="UY"
     ),
     CountryInfo("Uzbekistan", continents={"Asia"}, realms={"Palearctic"}, code="UZ"),
-    CountryInfo("Vanuatu", continents={"Oceania"}, realms={"Australasia"}, code="VU"),
+    CountryInfo(
+        "Vanuatu", continents={"Oceania (Continent)"}, realms={"Australasia"}, code="VU"
+    ),
     CountryInfo(
         "Venezuela", continents={"South America"}, realms={"Neotropic"}, code="VE"
     ),
@@ -916,7 +1013,10 @@ COUNTRY_LIST = [
         containing_code="UM",
     ),
     CountryInfo(
-        "Wallis and Futuna", continents={"Oceania"}, realms={"Oceania"}, code="WF"
+        "Wallis and Futuna",
+        continents={"Oceania (Continent)"},
+        realms={"Oceania (Biorealm)"},
+        code="WF",
     ),
     CountryInfo(
         "Western Sahara", continents={"Africa"}, realms={"Palearctic"}, code="EH"
@@ -932,7 +1032,13 @@ COUNTRY_LIST = [
     CountryInfo("NA", continents={"NA"}, realms={"NA"}, code=None),
 ]
 COUNTRIES = {c.name: c for c in COUNTRY_LIST}
-COUNTRY_BY_CODE = {c.code: c for c in COUNTRY_LIST if c.code}
+SUBREGION_CODES = {
+    "United States": {code for code, _ in plss.US_STATE_CODES.values()},
+    "Australia": {"ACT", "NSW", "NT", "QLD", "SA", "TAS", "VIC", "WA"},
+}
+# NA is a whole-field placeholder. Keep Namibia spelled out in coded output.
+COUNTRY_BY_CODE = {c.code: c for c in COUNTRY_LIST if c.code and c.code != "NA"}
+COUNTRY_BY_CODE["CC"] = COUNTRIES["Cocos Islands"]
 MDD_COUNTRY_BY_REGION_NAME = {country.name: country.name for country in COUNTRY_LIST}
 for country in COUNTRY_LIST:
     for local_region_name in country.local_region_names:
@@ -1296,11 +1402,19 @@ def _country_for_location(location: Any) -> str | None:
     return None
 
 
+def _distribution_code(country: str) -> str:
+    code = COUNTRIES[country].code
+    return code if code and code != "NA" else country
+
+
 def _mdd_distribution_has_country(country: str, mdd_countries: Container[str]) -> bool:
     if country in mdd_countries:
         return True
-    code = COUNTRIES[country].code
-    return USE_ISO_3166 and code is not None and code in mdd_countries
+    if not USE_ISO_3166:
+        return False
+    return _distribution_code(country) in mdd_countries or (
+        country == "Cocos Islands" and "CC" in mdd_countries
+    )
 
 
 _NON_DISTRIBUTION_VALIDITIES = {
@@ -1509,7 +1623,12 @@ def _sort_subregions(item: str) -> str:
     )
     if match is None:
         return item
-    subregions = sorted(match["subregions"].split(","), key=_distribution_sort_key)
+    subregions = sorted(
+        (part.strip() for part in match["subregions"].split(",") if part.strip()),
+        key=_distribution_sort_key,
+    )
+    if not subregions:
+        return item
     return f"{match['country']}({','.join(subregions)}){match['suffix']}"
 
 
@@ -1693,33 +1812,95 @@ class MDDSpecies:
         if not countries:
             yield self.make_issue("countryDistribution", "missing country distribution")
         yield from self.lint_distribution_order()
+        raw = self.row.get("countryDistribution") or ""
+        entries = [part.strip() for part in raw.split("|") if part.strip()]
+        if len(entries) > len(countries):
+            confirmed = {part for part in entries if not part.endswith("?")}
+            unique = [name if name in confirmed else name + "?" for name in countries]
+            yield self.make_issue(
+                "countryDistribution",
+                "country listed more than once",
+                "|".join(sorted(unique, key=_distribution_sort_key)),
+            )
+        subregions: defaultdict[str, Counter[str]] = defaultdict(Counter)
+        for item in (self.row.get("subregionDistribution") or "").split("|"):
+            if not item or item == "NA":
+                continue
+            match = re.fullmatch(r"([^()]+)\(([^()]+)\)\??", item)
+            if match is None:
+                yield self.make_issue(
+                    "subregionDistribution", f"invalid subregion list {item!r}"
+                )
+                continue
+            parent = match[1].strip()
+            if parent == "USA":
+                parent = "United States"
+            codes = [code.strip() for code in match[2].split(",")]
+            if parent in SUBREGION_CODES:
+                invalid = sorted(
+                    {
+                        code
+                        for code in codes
+                        if code.removesuffix("?") not in SUBREGION_CODES[parent]
+                    }
+                )
+                if invalid:
+                    yield self.make_issue(
+                        "subregionDistribution",
+                        f"invalid subregion codes for {parent}: {', '.join(map(repr, invalid))}",
+                    )
+            subregions[parent].update(
+                code.removesuffix("?").strip().upper() for code in codes if code
+            )
+            if parent in COUNTRIES and not _mdd_distribution_has_country(
+                parent, countries
+            ):
+                yield self.make_issue(
+                    "subregionDistribution",
+                    f"subregions listed for absent country {parent!r}",
+                )
+            elif (
+                parent + "?" in entries
+                and parent not in entries
+                and not item.endswith("?")
+                and any(code and not code.endswith("?") for code in codes)
+            ):
+                yield self.make_issue(
+                    "subregionDistribution",
+                    f"confirmed subregion of predicted country {parent!r}",
+                )
+        for parent, counts in subregions.items():
+            duplicates = sorted(code for code, n in counts.items() if code and n > 1)
+            if duplicates:
+                yield self.make_issue(
+                    "subregionDistribution",
+                    f"duplicate subregion codes for {parent}: {', '.join(duplicates)}",
+                )
 
         if USE_ISO_3166:
             # Suggest converting country names to ISO or MDD codes, preserving
             # existing codes and dropping unrecognized entries.
-            raw = self.row.get("countryDistribution") or ""
-            parts = [p.strip() for p in raw.split("|") if p.strip()]
             # Accept existing codes and map known names where a code is available.
             # Preserve uncertainty marker '?' per-part if present in the original.
             code_to_uncertain: dict[str, bool] = {}
             unrecognized: list[str] = []
-            for p in parts:
+            for p in entries:
                 uncertain = "?" in p
                 base = p.replace("?", "").strip()
                 code: str | None = None
-                if base in COUNTRY_BY_CODE or (
-                    len(base) == 2 and base.isupper() and base.isalpha()
-                ):
+                if base in COUNTRY_BY_CODE:
+                    code = COUNTRY_BY_CODE[base].code
+                elif len(base) == 2 and base.isupper() and base.isalpha():
                     code = base
                 elif base in COUNTRIES:
                     # Keep a named unit when it has no independent code.
-                    code = COUNTRIES[base].code or base
+                    code = _distribution_code(base)
                 if code is None:
                     unrecognized.append(p)
                     continue
-                # Prefer preserving '?' if any occurrence had it
+                # A confirmed record takes precedence over a prediction.
                 code_to_uncertain[code] = (
-                    code_to_uncertain.get(code, False) or uncertain
+                    code_to_uncertain.get(code, True) and uncertain
                 )
             if code_to_uncertain:
                 items = sorted(
@@ -1992,8 +2173,8 @@ class SpeciesWithSyns:
             if _mdd_distribution_has_country(country, mdd_countries):
                 continue
             mdd_country = country
-            if USE_ISO_3166 and country in COUNTRIES and COUNTRIES[country].code:
-                mdd_country = cast(str, COUNTRIES[country].code)
+            if USE_ISO_3166 and country in COUNTRIES:
+                mdd_country = _distribution_code(country)
             current_distribution = self.species.row.get("countryDistribution", "")
             entries = [
                 part.strip() for part in current_distribution.split("|") if part.strip()

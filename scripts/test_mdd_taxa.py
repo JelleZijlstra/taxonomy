@@ -1818,3 +1818,132 @@ def test_apply_changefile_dry_run_does_not_require_worksheet(
     assert "[manual review required; no suggested replacement]" in output
     assert "printed 1 applicable suggested changes, 1 manual reviews" in output
     assert "no changes applied" in output
+
+
+def test_country_registry_consistency(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mdd_taxa, "USE_ISO_3166", True)
+    assert (
+        mdd_taxa._country_for_location(_location_with_regions("Bouvet"))
+        == "Bouvet Island"
+    )
+    codes = set()
+    for country in mdd_taxa.COUNTRY_LIST:
+        assert country.continents <= mdd_taxa.CONTINENTS
+        assert country.realms <= mdd_taxa.REALMS
+        if country.name in {"NA", "Domesticated"}:
+            continue
+        assert country.code and country.code not in codes
+        codes.add(country.code)
+        assert country.code != country.containing_code
+        code = mdd_taxa._distribution_code(country.name)
+        assert mdd_taxa._mdd_distribution_has_country(country.name, {code})
+    assert not mdd_taxa._mdd_distribution_has_country("Namibia", {"NA"})
+    assert not mdd_taxa._mdd_distribution_has_country("Galápagos Islands", {"EC"})
+    assert mdd_taxa._mdd_distribution_has_country("Cocos Islands", {"CC"})
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": (
+                    "CC|Cocos Islands?|Galápagos Islands|Namibia|Andaman and Nicobar Islands"
+                ),
+            },
+        ),
+    )
+    assert [
+        i.suggested_change
+        for i in species.lint_distribution_standalone()
+        if i.description.startswith("convert to ISO")
+    ] == ["COC|EC-GAL|IN-ANI|Namibia"]
+
+
+@pytest.mark.parametrize(
+    ("distribution", "subregions", "expected"),
+    [
+        ("Chile", "Argentina(ARR)|Chile(CLLL)", "absent country"),
+        ("United States?", "USA(AK,MD?)", "predicted country"),
+        (
+            "United States",
+            "USA(AK,AK)",
+            "duplicate subregion codes for United States: AK",
+        ),
+        ("United States", "USA(AK,CA,AK?,CA?)", "United States: AK, CA"),
+        ("United States", "USA(AK)|USA(AK?)", "United States: AK"),
+        ("Australia", "Australia(NSW, NSW?)", "Australia: NSW"),
+        ("Australia|United States", "Australia(WA)|USA(WA)", None),
+        ("United States", "USA(DC,HI,AK?)", None),
+        (
+            "United States",
+            "USA(AK,NSW?)",
+            "invalid subregion codes for United States: 'NSW?'",
+        ),
+        (
+            "United States",
+            "United States(ZZ)",
+            "invalid subregion codes for United States",
+        ),
+        (
+            "United States",
+            "USA(AK,,CA)",
+            "invalid subregion codes for United States: ''",
+        ),
+        ("United States", "USA(ak)", "invalid subregion codes for United States: 'ak'"),
+        ("Australia", "Australia(ACT,NSW,NT,QLD,SA,TAS,VIC,WA?)", None),
+        (
+            "Australia",
+            "Australia(AK,NSW??)",
+            "invalid subregion codes for Australia: 'AK', 'NSW??'",
+        ),
+        ("Argentina|Chile", "Argentina(ARR)|Chile(CLLL,CLLR)", None),
+        ("United States", "USA(WA,OR", "invalid subregion list"),
+        ("Nepal", "Author 2019. doi:10.123/example", "invalid subregion list"),
+        ("United States?", "USA(AK?)", None),
+    ],
+)
+def test_subregion_consistency(
+    distribution: str, subregions: str, expected: str | None
+) -> None:
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": distribution,
+                "subregionDistribution": subregions,
+            },
+        ),
+    )
+    messages = [
+        i.description
+        for i in species.lint_distribution_standalone()
+        if i.mdd_column == "subregionDistribution"
+    ]
+    if expected is None:
+        assert not messages
+    else:
+        assert any(expected in message for message in messages)
+
+
+def test_confirmed_country_takes_precedence() -> None:
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": "Iran|Iran?|Turkey?",
+            },
+        ),
+    )
+    assert [
+        i.suggested_change
+        for i in species.lint_distribution_standalone()
+        if i.mdd_column == "countryDistribution"
+    ] == ["Iran|Turkey?"]
+    assert mdd_taxa._sort_subregions("USA(,CA, CO)") == "USA(CA,CO)"
