@@ -97,7 +97,7 @@ def get_mdd_like_species_name(name: Name) -> str:
         return ""
 
 
-SYNONYM_VALIDITIES = {"synonym", "name_combination", "misspelling", "reranking"}
+SYNONYM_VALIDITIES = {"synonym", "name_combination", "variant_spelling", "reranking"}
 
 
 def get_mdd_status(name: Name, maybe_taxon: Taxon | None = None) -> str:
@@ -118,7 +118,7 @@ def get_mdd_status(name: Name, maybe_taxon: Taxon | None = None) -> str:
             match name.nomenclature_status:
                 case NomenclatureStatus.name_combination:
                     return "name_combination"
-                case NomenclatureStatus.reranking if name.group is not Group.species:
+                case NomenclatureStatus.reranking:
                     return "reranking"
                 case (
                     NomenclatureStatus.variant
@@ -126,8 +126,10 @@ def get_mdd_status(name: Name, maybe_taxon: Taxon | None = None) -> str:
                     | NomenclatureStatus.incorrect_subsequent_spelling
                     | NomenclatureStatus.justified_emendation
                     | NomenclatureStatus.unjustified_emendation
+                    | NomenclatureStatus.as_emended
+                    | NomenclatureStatus.mandatory_change
                 ):
-                    return "misspelling"
+                    return "variant_spelling"
                 case _:
                     return "synonym"
         case _:
@@ -1004,7 +1006,8 @@ def run_gspread_test() -> None:
 
 def _higher_name_rank(hesp_id: int, validity: str) -> Rank | None:
     validity = validity.lower()
-    if validity in SYNONYM_VALIDITIES:
+    # Accept the earlier spelling while sheets are being migrated.
+    if validity in SYNONYM_VALIDITIES or validity == "misspelling":
         try:
             return Name(hesp_id).taxon.rank
         except Name.DoesNotExist:

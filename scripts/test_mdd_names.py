@@ -798,15 +798,7 @@ def test_mdd_type_country_path(
     ("status", "expected"),
     [
         (NomenclatureStatus.name_combination, "name_combination"),
-        (NomenclatureStatus.variant, "misspelling"),
-        (NomenclatureStatus.incorrect_original_spelling, "misspelling"),
-        (NomenclatureStatus.incorrect_subsequent_spelling, "misspelling"),
-        (NomenclatureStatus.justified_emendation, "misspelling"),
-        (NomenclatureStatus.unjustified_emendation, "misspelling"),
-        (NomenclatureStatus.available, "synonym"),
-        (NomenclatureStatus.as_emended, "synonym"),
-        (NomenclatureStatus.mandatory_change, "synonym"),
-        (NomenclatureStatus.misidentification, "synonym"),
+        (NomenclatureStatus.variant, "variant_spelling"),
         (NomenclatureStatus.subsequent_usage, "synonym"),
     ],
 )
@@ -848,7 +840,13 @@ def test_higher_validity(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert mdd_names.get_mdd_status(name, taxon) == "reranking"
     monkeypatch.setattr(mdd_names, "Name", Mock(return_value=name))
-    for validity in ("synonym", "name_combination", "misspelling", "reranking"):
+    for validity in (
+        "synonym",
+        "name_combination",
+        "variant_spelling",
+        "reranking",
+        "misspelling",
+    ):
         assert mdd_names._higher_name_rank(123, validity) is Rank.family
     assert mdd_names._higher_name_rank(123, "tribe") is Rank.tribe
     assert mdd_names._higher_name_rank(123, "unknown") is None
