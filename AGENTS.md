@@ -122,8 +122,11 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
 - Do not edit the database unless expressly intructed to do so. By default, leave
   database changes to humans.
 - When evaluating a taxonomic question, prefer to use articles that are already in the
-  database and library. For relevant references missing from the database, place any
-  downloaded source files in `~/Desktop/PDFs/rec-staging/` by default, following the
+  database and library. Agents may open library PDFs that are not cached locally. Adding
+  those PDFs to the local cache and allowing the library to evict other cached copies as
+  part of its normal cache management are authorized without asking first. For relevant
+  references missing from the database, place any downloaded source files in
+  `~/Desktop/PDFs/rec-staging/` by default, following the
   [add-article intake guidance](skills/add-article/SKILL.md#2-establish-source-identity).
   If you are unable to download a copy, include a link to the article in your response.
 - `*Detail` tags must be only direct quotations from sources.
