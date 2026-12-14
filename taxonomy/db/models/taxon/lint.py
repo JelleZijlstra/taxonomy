@@ -407,26 +407,40 @@ def get_conservative_expected_base_name(taxon: Taxon) -> models.Name | None:
     names = set(taxon.get_names())
     if taxon.base_name.taxon != taxon:
         names |= set(taxon.base_name.taxon.get_names())
-    group = taxon.group()
-    # Don't worry about the case where there is an older name based on a different type
     available_names = {
         nam
         for nam in names
-        if nam.group == group
-        and nam.can_be_valid_base_name()
-        and nam.type == taxon.base_name.type
+        if nam.group is Group.family and nam.can_be_valid_base_name()
     }
-    if not available_names:
+    same_type = {nam for nam in available_names if nam.type == taxon.base_name.type}
+    if not same_type:
         return None
+    # Consider a different type genus only when an active Article 40.2 link
+    # connects it to one of the names based on this type genus.
+    predecessors = {
+        nam: set(nam.get_names_taking_priority()) for nam in available_names
+    }
+    candidates = same_type | {
+        nam for nam, replaced in predecessors.items() if replaced & same_type
+    }
+    candidates.update(
+        replaced
+        for nam in same_type
+        for replaced in predecessors[nam]
+        if replaced in available_names
+    )
+    superseded = {replaced for nam in candidates for replaced in predecessors[nam]}
     names_and_dates = sorted(
-        [(nam, nam.get_date_object()) for nam in available_names],
+        [(nam, nam.get_priority_date()) for nam in candidates - superseded],
         key=lambda pair: pair[1],
     )
+    if not names_and_dates:
+        return None
     selected_pair = names_and_dates[0]
     if selected_pair[0] != taxon.base_name:
         possible = {nam for nam, date in names_and_dates if date == selected_pair[1]}
         if taxon.base_name in possible:
-            # If there are multiple names from the same year, assume we got the priority right
+            # Leave an existing base name in place when priority is tied.
             return taxon.base_name
     return selected_pair[0]
 
@@ -454,13 +468,9 @@ class NameWithPriority:
         selection_of_spelling = list(
             name.get_tag_targets(models.name.NameTag.SelectionOfSpelling)
         )
-        dates = [
-            name.get_date_object(),
-            *[takes_prio.get_date_object() for takes_prio in takes_prio],
-        ]
         return cls(
             name=name,
-            priority_date=min(dates),
+            priority_date=name.get_priority_date(),
             takes_priority_of=takes_prio,
             nomen_oblitum=nomen_oblitum,
             reversal_of_priority=reversal_of_prio,

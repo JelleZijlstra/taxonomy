@@ -487,8 +487,15 @@ Tags include the following:
   - _Rejected_: The name was placed on one of the Official Indices by the Commission,
     without being explicitly suppressed.
 - Related to determination of priority among names
-  - _TakesPriorityOf_: This name takes the priority of another name, a situation that
-    the Code sometimes calls for in family-group names.
+  - _ReplacedFamilyGroupName_: A dated source before 1961 documents replacement of the
+    linked family-group name because its type genus was treated as a synonym (Article
+    40.2). Each replaced name gets its own link.
+  - _FamilyGroupPrevailingUsage_: A dated assessment with a separate evidence source
+    records whether the replacement is in prevailing usage across its coordinated ranks.
+    An absent assessment leaves the question open. An affirmative assessment gives the
+    replacement the priority of the earliest qualifying replaced name. The replacement
+    keeps its own author and publication date.
+  - _TakesPriorityOf_: Legacy Article 40.2 tag. Use the two preceding tags for new data.
   - _NomenOblitum_: The name has been formally identified as a _nomen oblitum_
     (forgotten name), relative to another name.
   - _SelectionOfPriority_: The name was selected to have priority over another,

@@ -705,6 +705,11 @@ def infer_reranking(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
     )
     if best_candidate.get_date_object() >= nam.get_date_object():
         return
+    historical_predecessors = set(nam.get_tag_targets(NameTag.ReplacedFamilyGroupName))
+    historical_predecessors.update(nam.get_tag_targets(NameTag.TakesPriorityOf))
+    if historical_predecessors.intersection(candidates):
+        yield "Article 40.2 predecessor has the same resolved type genus and needs review under Article 35.4 before inferring a reranking"
+        return
     tag = NameTag.RerankingOf(best_candidate)
     message = f"add RerankingOf tag: {tag}"
     yield add_tag_issue(message, nam, tag)

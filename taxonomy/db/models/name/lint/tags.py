@@ -2,6 +2,7 @@ import enum
 import re
 from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import date
 
 from taxonomy import adt, getinput
 from taxonomy.db.constants import ArticleType, Group, NomenclatureStatus, Rank, Status
@@ -23,7 +24,7 @@ from taxonomy.db.models.name.name import (
 
 from .base import LINT
 from .helpers import get_parent
-from .type_tags import check_selection_tag
+from .type_tags import check_selection_tag, check_tag_with_page
 
 TAG_TO_STATUS = {
     **{tag: status for status, tag in STATUS_TO_TAG.items()},
@@ -487,6 +488,27 @@ def _check_all_tags(
                 yield f"{tag} must set is_in_prevailing_usage"
             tag = yield from check_selection_tag(tag, tag.optional_source, cfg, nam)
 
+        case NameTag.ReplacedFamilyGroupName():
+            if issue := nam.get_family_group_replacement_issue(tag):
+                yield issue
+            tag = yield from check_tag_with_page(tag, tag.source, cfg, nam)
+
+        case NameTag.FamilyGroupPrevailingUsage():
+            if nam.group is not Group.family:
+                yield "FamilyGroupPrevailingUsage requires a family-group name"
+            try:
+                assessed_on = date.fromisoformat(tag.assessed_on)
+            except ValueError:
+                yield "FamilyGroupPrevailingUsage assessment date must be YYYY-MM-DD"
+            else:
+                if assessed_on.isoformat() != tag.assessed_on:
+                    yield (
+                        "FamilyGroupPrevailingUsage assessment date must be YYYY-MM-DD"
+                    )
+                if tag.source.numeric_year() > assessed_on.year:
+                    yield "FamilyGroupPrevailingUsage source postdates its assessment"
+            tag = yield from check_tag_with_page(tag, tag.source, cfg, nam)
+
         case NameTag.MappedClassificationEntry():
             return None  # deprecated
         case _:
@@ -516,6 +538,15 @@ def check_tags_for_name(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
         return
     if not tags:
         return
+
+    replacements = list(nam.get_tags(tags, NameTag.ReplacedFamilyGroupName))
+    assessments = list(nam.get_tags(tags, NameTag.FamilyGroupPrevailingUsage))
+    if assessments and not replacements:
+        yield "FamilyGroupPrevailingUsage has no historical replacement"
+    if len(assessments) > 1:
+        yield "FamilyGroupPrevailingUsage has multiple assessments that need reconciliation"
+    if (replacements or assessments) and nam.has_name_tag(NameTag.TakesPriorityOf):
+        yield "TakesPriorityOf is superseded by the separate Article 40.2 tags"
 
     new_tags = []
     for tag in tags:
