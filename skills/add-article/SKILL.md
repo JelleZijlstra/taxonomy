@@ -81,7 +81,7 @@ temporary descriptive intake name and keep downloads out of the catalog library.
 
 If the file is already present, inspect that exact file. For a file already under
 `config.get_options().downloads_path`, use `file.source_root: "downloads"` and its path
-relative to that root so successful application can remove the original intake copy.
+relative to that root. Application registers the input for verified library cleanup.
 
 For PDFs, open or render the first page and inspect extracted text. For ItemFile-backed
 Articles, inspect the first and last selected pages and any auxiliary plates; record
@@ -350,8 +350,8 @@ Existing CitationGroup example:
 `file.source_root` may be `"new_path"` (the default when omitted) or `"downloads"`.
 `file.source_path` is always relative to that configured root. On an exact retry where
 the catalog database row and destination bytes already exist, application verifies all
-guards and removes a still-present source from either root. Dry run and review never
-remove it.
+guards. Registered originals remain queued for cleanup by `check_new()`. Dry run and
+review never remove them.
 
 Before handoff, inventory every file downloaded, generated, or copied during the
 campaign, including under `rec-staging/` and in any other intake location used. Each
@@ -366,9 +366,9 @@ Account for whole-volume sources, alternate downloads, failed extracts, and reje
 reprints during the campaign. When useful content has already been retained elsewhere,
 use `move_to_not_cataloged`. When a whole volume is itself worth retaining, use
 `create_item_file`. After application, re-inventory the staging and other intake
-locations used by the campaign and verify each file's disposition. If application is
-partial, generate a new retry-safe cleanup manifest from the live database and
-filesystem state.
+locations used by the campaign and verify each file's disposition. A registered input
+awaiting library cleanup is expected. Only prepare a retry manifest for genuinely
+incomplete actions after checking the live database and filesystem state.
 
 Inline CitationGroup creation replaces `article.citation_group` with:
 
@@ -571,11 +571,16 @@ creates unchecked editor Persons and the BOOK, and records normal Article histor
 without touching the filesystem. A child then creates unchecked author Persons, points
 to that exact parent, and installs the file through a verified temporary copy. PDFs are
 then extracted into the configured text store and indexed for search; all formats
-receive the normal Article history entries. Only after those steps succeed does it
-remove the intake source, including a directly referenced Downloads source. An
-interrupted exact partial state can be rerun; an exact completed database-and-library
-state cleans up a still-present matching source, while any differing database value,
-parent, or file checksum blocks the action.
+receive the normal Article history entries. An interrupted exact partial state can be
+rerun. A differing database value, parent, or file checksum blocks the action.
+
+For Article and ItemFile intake, `check_new()` archives pending library files and
+retires verified, registered originals directly under `new_path` and Downloads and at
+any depth under `new_path/rec-staging/`. The interactive scan stays at the top level.
+Cleanup follows the library staging journals and checks the catalog association, archive
+and backup receipts, and file contents. Unregistered papers and changed originals stay
+in place. Do not propose duplicate cleanup actions solely because an applied manifest's
+intake files are still present.
 
 Source inspection, explicit overrides, and step 9 validation cover the checks that the
 traditional shell flow performs with `edittitle()`, `specify_authors()`, and

@@ -11,7 +11,7 @@ from typing import Any, Final
 
 import Levenshtein
 
-from scripts import mdd_diff, mdd_taxa
+from scripts import mdd_diff, mdd_names, mdd_taxa
 from taxonomy import getinput
 from taxonomy.db import export
 from taxonomy.db.constants import AgeClass, Group, Rank, Status
@@ -158,28 +158,6 @@ def get_mdd_like_species_name(name: Name) -> str:
         return name.taxon.parent_of_rank(Rank.species).valid_name
     except ValueError:
         return ""
-
-
-def get_mdd_status(name: Name) -> str:
-    match name.status:
-        case Status.valid:
-            match name.taxon.rank:
-                case Rank.species:
-                    return "species"
-                case Rank.subspecies:
-                    if name.taxon.parent.base_name == name:
-                        return "species"
-                    return "synonym"
-                case _:
-                    return f"unexpected ({name.taxon.rank})"
-        case Status.synonym:
-            match name.taxon.base_name.status:
-                case Status.valid:
-                    return "synonym"
-                case _:
-                    return name.taxon.base_name.status.name
-        case _:
-            return name.status.name
 
 
 def get_original_name_from_mdd(row: dict[str, str]) -> str:
@@ -542,7 +520,7 @@ def run(
                     )
 
                     # validity_status
-                    expected_mdd_status = get_mdd_status(name)
+                    expected_mdd_status = mdd_names.get_mdd_status(name)
                     compare_column(
                         single_row,
                         hesp_column=ComputedValue(expected_mdd_status),

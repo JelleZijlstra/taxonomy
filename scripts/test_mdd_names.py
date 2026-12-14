@@ -22,11 +22,13 @@ from taxonomy.db.constants import (
     AgeClass,
     ArticleType,
     EmendationJustification,
+    Group,
     NamingConvention,
     NomenclatureStatus,
     PersonType,
     Rank,
     RegionKind,
+    Status,
 )
 from taxonomy.db.models import Article, Period, Person, Region, Taxon
 from taxonomy.db.models.location import Location
@@ -790,3 +792,63 @@ def test_mdd_type_country_path(
     assert mdd_name_diff.get_type_locality_region(name) == ": ".join(
         filter(None, parts)
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (NomenclatureStatus.name_combination, "name_combination"),
+        (NomenclatureStatus.variant, "misspelling"),
+        (NomenclatureStatus.incorrect_original_spelling, "misspelling"),
+        (NomenclatureStatus.incorrect_subsequent_spelling, "misspelling"),
+        (NomenclatureStatus.justified_emendation, "misspelling"),
+        (NomenclatureStatus.unjustified_emendation, "misspelling"),
+        (NomenclatureStatus.available, "synonym"),
+        (NomenclatureStatus.as_emended, "synonym"),
+        (NomenclatureStatus.mandatory_change, "synonym"),
+        (NomenclatureStatus.misidentification, "synonym"),
+        (NomenclatureStatus.subsequent_usage, "synonym"),
+    ],
+)
+def test_synonym_validity(status: NomenclatureStatus, expected: str) -> None:
+    taxon = Taxon.virtual(base_name=Name.virtual(status=Status.valid))
+    name = Name.virtual(status=Status.synonym, taxon=taxon, nomenclature_status=status)
+    assert mdd_names.get_mdd_status(name) == expected
+
+
+def test_validity_preserves_rank_and_special_status() -> None:
+    base = Name.virtual(status=Status.valid)
+    taxon = Taxon.virtual(rank=Rank.species, base_name=base)
+    name = Name.virtual(
+        status=Status.valid,
+        taxon=taxon,
+        nomenclature_status=NomenclatureStatus.justified_emendation,
+    )
+    assert mdd_names.get_mdd_status(name) == "species"
+    name.taxon = Taxon.virtual(rank=Rank.subspecies, parent=taxon)
+    assert mdd_names.get_mdd_status(name) == "synonym"
+    taxon.base_name = name
+    assert mdd_names.get_mdd_status(name) == "species"
+    name.status = Status.nomen_dubium
+    synonym = Name.virtual(
+        status=Status.synonym,
+        taxon=taxon,
+        nomenclature_status=NomenclatureStatus.name_combination,
+    )
+    assert mdd_names.get_mdd_status(synonym) == "nomen_dubium"
+
+
+def test_higher_validity(monkeypatch: pytest.MonkeyPatch) -> None:
+    taxon = Taxon.virtual(rank=Rank.family, base_name=Name.virtual(status=Status.valid))
+    name = Name.virtual(
+        group=Group.family,
+        status=Status.synonym,
+        taxon=taxon,
+        nomenclature_status=NomenclatureStatus.reranking,
+    )
+    assert mdd_names.get_mdd_status(name, taxon) == "reranking"
+    monkeypatch.setattr(mdd_names, "Name", Mock(return_value=name))
+    for validity in ("synonym", "name_combination", "misspelling", "reranking"):
+        assert mdd_names._higher_name_rank(123, validity) is Rank.family
+    assert mdd_names._higher_name_rank(123, "tribe") is Rank.tribe
+    assert mdd_names._higher_name_rank(123, "unknown") is None

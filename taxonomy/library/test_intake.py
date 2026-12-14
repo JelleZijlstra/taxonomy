@@ -55,14 +55,18 @@ def library(
 
 
 def stage(
-    library: Library, tmp_path: Path, *, identities: tuple[int, ...] = (1, 2)
+    library: Library,
+    tmp_path: Path,
+    *,
+    identities: tuple[int, ...] = (1, 2),
+    source_dir: Path | None = None,
 ) -> None:
     for identity in identities:
         library.catalog.connection.execute(
             "INSERT OR REPLACE INTO article(id,name,path) VALUES (?,?,'papers')",
             (identity, f"paper{identity}.pdf"),
         )
-        path = tmp_path / f"paper{identity}.pdf"
+        path = (source_dir or tmp_path) / f"paper{identity}.pdf"
         path.write_bytes(f"PDF {identity}".encode())
         ref = library.stage(path)
         library.catalog.promote(
@@ -385,6 +389,51 @@ def test_cleanup_preserves_unverified_input(
             finish_intake(library, [tmp_path], tmp_path / "launchers")
     assert path.exists()
     assert library.cache.staging_path(library.catalog.files()[0]).exists()
+
+
+@pytest.mark.parametrize("folder", ["rec-staging", "rec-staging/campaign/papers"])
+def test_check_new_cleans_registered_recommendations_without_prompting(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    sources = tmp_path / folder
+    sources.mkdir(parents=True)
+    (tmp_path / "downloads").mkdir()
+    stage(library, tmp_path, source_dir=sources)
+    library.archive_pending()  # Backlog from a previous check_new().
+    (sources / "paper2.pdf").write_bytes(b"changed")
+    (sources / "pending.pdf").write_bytes(b"PDF 1")  # Same bytes, no journal entry.
+    (tmp_path / "manual.pdf").write_bytes(b"manual")
+    add = Mock()
+    monkeypatch.setattr(check, "newcheck", real_newcheck)
+    monkeypatch.setattr(check, "add_new_file", add)
+
+    check.check_new()
+
+    assert [call.args[0].name for call in add.call_args_list] == ["manual.pdf"]
+    assert not (sources / "paper1.pdf").exists()
+    assert (sources / "paper2.pdf").read_bytes() == b"changed"
+    assert (sources / "pending.pdf").read_bytes() == b"PDF 1"
+    assert not list((library.cache.root / "staging").iterdir())
+
+
+def test_check_new_limits_nested_cleanup_to_real_recommendation_paths(
+    library: Library, tmp_path: Path
+) -> None:
+    campaign = tmp_path / "rec-staging/campaign"
+    campaign.mkdir(parents=True)
+    stage(library, tmp_path, identities=(1,), source_dir=campaign)
+    other = tmp_path / "other"
+    campaign.rename(other)
+    campaign.symlink_to(other, target_is_directory=True)
+    stage(library, tmp_path, identities=(2,), source_dir=other)
+
+    check.check_new()
+
+    assert (other / "paper1.pdf").exists()
+    assert (other / "paper2.pdf").exists()
+    assert all(
+        library.cache.staging_path(ref).exists() for ref in library.catalog.files()
+    )
 
 
 def test_unrelated_staged_originals_are_not_retired(

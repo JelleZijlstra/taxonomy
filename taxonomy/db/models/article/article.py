@@ -1064,6 +1064,18 @@ class Article(BaseModel):
     def get_pdf_reference(self) -> PDFBacking | None:
         return library_integration.pdf_reference(self)
 
+    def export_for_sharing(self) -> Path:
+        """Export this Article's PDF to for-sharing without replacing an existing copy."""
+        from taxonomy.library.service import configured_library
+        from taxonomy.library.sharing import download_name
+
+        reference = self.get_pdf_reference()
+        if reference is None:
+            raise ValueError("Article has no managed PDF to export")
+        target = _options.new_path / "for-sharing" / download_name(self.name, ".pdf")
+        with configured_library() as library:
+            return library.export(reference, target)
+
     def share_link(self, *, expires_in: int = 604800, whole_file: bool = False) -> str:
         """Return a download URL; page-backed Articles must opt into sharing the source."""
         from taxonomy.library.sharing import share_link

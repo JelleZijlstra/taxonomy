@@ -145,7 +145,12 @@ def _check_new(*, fast: bool) -> None:
             _check_new_files(registered)
         try:
             library.archive_pending()
-            finish_intake(library, roots, _options.launcher_path)
+            finish_intake(
+                library,
+                roots,
+                _options.launcher_path,
+                rec_staging=_options.new_path.resolve() / "rec-staging",
+            )
         except Exception:
             print(
                 "Library intake did not finish. Unfinished files are retained; "

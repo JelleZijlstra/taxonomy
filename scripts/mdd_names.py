@@ -47,7 +47,15 @@ from scripts import mdd_diff, mdd_taxa
 from taxonomy import coordinates, getinput
 from taxonomy.config import get_options, is_network_available
 from taxonomy.db import coordinate_lint, export, helpers, models
-from taxonomy.db.constants import AgeClass, Group, NomenclatureStatus, Rank, Status
+from taxonomy.db.constants import (
+    AgeClass,
+    ArticleKind,
+    ArticleType,
+    Group,
+    NomenclatureStatus,
+    Rank,
+    Status,
+)
 from taxonomy.db.models import Article, Name, Region, Taxon
 from taxonomy.db.models.classification_entry.ce import (
     ClassificationEntry,
@@ -89,7 +97,10 @@ def get_mdd_like_species_name(name: Name) -> str:
         return ""
 
 
-def get_mdd_status(name: Name, maybe_taxon: Taxon | None) -> str:
+SYNONYM_VALIDITIES = {"synonym", "name_combination", "misspelling", "reranking"}
+
+
+def get_mdd_status(name: Name, maybe_taxon: Taxon | None = None) -> str:
     match name.status:
         case Status.valid:
             if maybe_taxon is not None:
@@ -102,11 +113,23 @@ def get_mdd_status(name: Name, maybe_taxon: Taxon | None) -> str:
                 case rank:
                     return rank.name.strip("_")
         case Status.synonym:
-            match name.taxon.base_name.status:
-                case Status.valid:
-                    return "synonym"
+            if name.taxon.base_name.status is not Status.valid:
+                return name.taxon.base_name.status.name
+            match name.nomenclature_status:
+                case NomenclatureStatus.name_combination:
+                    return "name_combination"
+                case NomenclatureStatus.reranking if name.group is not Group.species:
+                    return "reranking"
+                case (
+                    NomenclatureStatus.variant
+                    | NomenclatureStatus.incorrect_original_spelling
+                    | NomenclatureStatus.incorrect_subsequent_spelling
+                    | NomenclatureStatus.justified_emendation
+                    | NomenclatureStatus.unjustified_emendation
+                ):
+                    return "misspelling"
                 case _:
-                    return name.taxon.base_name.status.name
+                    return "synonym"
         case _:
             return name.status.name
 
@@ -276,10 +299,41 @@ def get_authority_parens(nam: Name) -> str:
     assert False, "unreachable"
 
 
+def _has_electronic_volumes(work: Article) -> bool:
+    # Separately issued parts may be bound in a different order across
+    # volumes. Count only books, since individual chapters can also have PDFs.
+    if work.type is not ArticleType.BOOK or work.has_tag(
+        models.article.ArticleTag.Incomplete
+    ):
+        return False
+    volumes = [child for child in work.get_children() if child.type is ArticleType.BOOK]
+    return len(volumes) > 1 and all(
+        volume.has_pdf() and not volume.has_tag(models.article.ArticleTag.Incomplete)
+        for volume in volumes
+    )
+
+
+def _citation_availability(article: Article) -> ArticleKind:
+    """Report holdings even when the cited part has no mapped PDF pages."""
+    seen: set[int] = set()
+    while True:
+        if article.id in seen:
+            raise ValueError("Cycle in Article parent chain")
+        seen.add(article.id)
+        kind = article.get_effective_kind()
+        if kind is not ArticleKind.part:
+            return kind
+        if article.parent is None:
+            return ArticleKind.no_copy
+        if article.type is ArticleType.PART and _has_electronic_volumes(article.parent):
+            return ArticleKind.electronic
+        article = article.parent
+
+
 def get_citation_kind(name: Name) -> str:
     if name.original_citation is None:
         return ""
-    kind = name.original_citation.get_effective_kind().name
+    kind = _citation_availability(name.original_citation).name
     if name.original_citation.has_tag(models.article.ArticleTag.NonOriginal):
         kind += " (non-original)"
     if name.original_citation.has_tag(models.article.ArticleTag.Incomplete):
@@ -948,6 +1002,16 @@ def run_gspread_test() -> None:
     worksheet.update_cell(1, 1, "MDD_syn_ID_test")
 
 
+def _higher_name_rank(hesp_id: int, validity: str) -> Rank | None:
+    validity = validity.lower()
+    if validity in SYNONYM_VALIDITIES:
+        try:
+            return Name(hesp_id).taxon.rank
+        except Name.DoesNotExist:
+            return None
+    return Rank.__members__.get(validity)
+
+
 def combine_rank_and_id(rank: Rank, id: int) -> int:
     value = f"{rank.value + 100}{id}"
     return int(value)
@@ -1063,18 +1127,7 @@ def run(
             missing_in_hesp.append(("missing in H", row_idx, mdd_row))
             continue
         if hesp_id not in unused_hesp_ids and higher:
-            validity = mdd_row.get("MDD_validity", "").lower()
-            if validity == "synonym":
-                name = Name(hesp_id)
-                try:
-                    rank = name.taxon.rank
-                except Name.DoesNotExist:
-                    rank = None
-            else:
-                try:
-                    rank = Rank[mdd_row.get("MDD_validity", "").lower()]
-                except KeyError:
-                    rank = None
+            rank = _higher_name_rank(hesp_id, mdd_row.get("MDD_validity", ""))
             if rank is not None:
                 combined_id = combine_rank_and_id(rank, hesp_id)
                 if combined_id in unused_hesp_ids:

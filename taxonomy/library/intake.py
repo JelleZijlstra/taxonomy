@@ -8,9 +8,23 @@ from .references import FileRef
 from .service import Library
 
 
-def intake_sources(library: Library, roots: list[Path]) -> dict[FileRef, list[Path]]:
+def intake_sources(
+    library: Library, roots: list[Path], *, rec_staging: Path | None = None
+) -> dict[FileRef, list[Path]]:
     """Use staging as the retry queue, including after an input was removed."""
     roots = [root.resolve() for root in roots]
+
+    def in_scope(path: Path) -> bool:
+        if path.parent in roots:
+            return True
+        # Manifest originals are journaled as resolved paths. Allow campaign
+        # subdirectories only when no parent has since become a symlink.
+        return (
+            rec_staging is not None
+            and path.parent.is_relative_to(rec_staging)
+            and path.parent.resolve() == path.parent
+        )
+
     sources = {}
     for staged in (library.cache.root / "staging").glob("*"):
         if staged.is_symlink() or not staged.is_file():
@@ -31,7 +45,7 @@ def intake_sources(library: Library, roots: list[Path]) -> dict[FileRef, list[Pa
         inputs = [
             Path(path)
             for path, owner in originals.items()
-            if Path(path).parent in roots
+            if in_scope(Path(path))
             and library.catalog.connection.execute(
                 "SELECT 1 FROM library_association WHERE owner_type=? AND owner_id=? AND file_id=?",
                 (owner["owner"], owner["owner_id"], ref.file_id),
@@ -42,9 +56,15 @@ def intake_sources(library: Library, roots: list[Path]) -> dict[FileRef, list[Pa
     return sources
 
 
-def finish_intake(library: Library, roots: list[Path], launchers: Path) -> None:
+def finish_intake(
+    library: Library,
+    roots: list[Path],
+    launchers: Path,
+    *,
+    rec_staging: Path | None = None,
+) -> None:
     library.organize_operations()
-    sources = intake_sources(library, roots)
+    sources = intake_sources(library, roots, rec_staging=rec_staging)
     total = len(sources)
     noun = "file" if total == 1 else "files"
     library.report(f"Cleaning up {total} staged library {noun}...")

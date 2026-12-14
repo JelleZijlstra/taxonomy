@@ -590,9 +590,42 @@ def test_mdd_kind_preserves_qualifiers(library: ItemFile) -> None:
     assert get_citation_kind(name) == "electronic (non-original) (incomplete)"
     part = make_article(library, kind=ArticleKind.part, parent=art, tags=())
     name.original_citation = part
-    assert get_citation_kind(name) == "part"
+    assert get_citation_kind(name) == "electronic"
     part.tags = (ArticleTag.PartLocation(art, 1, 2),)  # type: ignore[assignment]
     assert get_citation_kind(name) == "electronic"
+
+
+def test_mdd_part_availability(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import mdd_names
+    from taxonomy.db.models import Name
+
+    work = make_article(library, type=ArticleType.BOOK, tags=())
+    part = make_article(
+        library, type=ArticleType.PART, kind=ArticleKind.part, parent=work, tags=()
+    )
+    name = Name.virtual(original_citation=part)
+    first = make_article(library, type=ArticleType.BOOK, parent=work)
+    second = make_article(library, type=ArticleType.BOOK, parent=work)
+    chapter = make_article(library, type=ArticleType.CHAPTER, parent=work)
+    children = [part, first, chapter]
+    monkeypatch.setattr(Article, "get_children", lambda self: children)
+    assert mdd_names.get_citation_kind(name) == "reference"
+    children.append(second)
+    assert mdd_names.get_citation_kind(name) == "electronic"
+    assert not part.has_pdf()
+    part.type = ArticleType.CHAPTER
+    assert mdd_names.get_citation_kind(name) == "reference"
+    part.type = ArticleType.PART
+    second.tags = (*second.tags, ArticleTag.Incomplete())  # type: ignore[assignment]
+    assert mdd_names.get_citation_kind(name) == "reference"
+    second.tags = ()  # type: ignore[assignment]
+    assert mdd_names.get_citation_kind(name) == "reference"
+    work.kind = ArticleKind.physical
+    assert mdd_names.get_citation_kind(name) == "physical"
+    work.kind = ArticleKind.no_copy
+    assert mdd_names.get_citation_kind(name) == "no_copy"
 
 
 def test_explicit_item_matching_is_deduplicated(

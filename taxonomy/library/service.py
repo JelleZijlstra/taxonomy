@@ -27,6 +27,7 @@ from .references import (
     FileRef,
     IntegrityError,
     MultiPDFReference,
+    PDFBacking,
     PDFReference,
     decode_pdf_backing,
     digest,
@@ -308,35 +309,40 @@ class Library:
             yield PDFSource(path, immutable_key=reference.cache_key())
 
     def _compose_pdf(
-        self,
-        reference: MultiPDFReference,
-        target: Path,
-        *,
-        policy: DownloadPolicy,
-        use: bool,
+        self, reference: PDFBacking, target: Path, *, policy: DownloadPolicy, use: bool
     ) -> None:
         import pymupdf
 
+        parts: list[tuple[PDFReference, str]]
+        if isinstance(reference, MultiPDFReference):
+            parts = [(s.reference, s.locator) for s in reference.segments]
+        else:
+            parts = [(reference, "")]
+            parts.extend(
+                (PDFReference(reference.file, start, end), "")
+                for start, end in reference.auxiliary_ranges
+            )
         with pymupdf.open() as combined:
             bookmarks = []
-            for file, segments in groupby(
-                reference.segments, key=lambda s: s.reference.file
-            ):
+            for file, segments in groupby(parts, key=lambda part: part[0].file):
                 with (
                     self.local_file(file, policy=policy, use=use) as path,
                     pymupdf.open(path) as pdf,
                 ):
-                    for segment in segments:
-                        ref = segment.reference
-                        assert ref.end_page is not None
-                        if not pdf.is_pdf or pdf.needs_pass or ref.end_page > len(pdf):
+                    for ref, locator in segments:
+                        end = ref.end_page if ref.end_page is not None else len(pdf)
+                        if (
+                            not pdf.is_pdf
+                            or pdf.needs_pass
+                            or not ref.start_page <= end <= len(pdf)
+                        ):
                             raise ValueError(
-                                f"Invalid source PDF range: {segment.locator or ref}"
+                                f"Invalid source PDF range: {locator or ref}"
                             )
-                        if segment.locator:
-                            bookmarks.append([1, segment.locator, len(combined) + 1])
+                        if locator:
+                            bookmarks.append([1, locator, len(combined) + 1])
                         combined.insert_pdf(
-                            pdf, from_page=ref.start_page - 1, to_page=ref.end_page - 1
+                            pdf, from_page=ref.start_page - 1, to_page=end - 1
                         )
             if bookmarks:
                 combined.set_toc(bookmarks)
@@ -433,26 +439,36 @@ class Library:
 
     def export(
         self,
-        reference: FileRef,
+        reference: FileRef | PDFBacking,
         target: Path,
         *,
         policy: DownloadPolicy = DownloadPolicy.ALLOW,
     ) -> Path:
+        """Copy a whole file byte for byte, or assemble only the requested PDF pages."""
         if target.exists() or target.is_symlink():
             raise FileExistsError(target)
         target.parent.mkdir(parents=True, exist_ok=True)
-        with (
-            self.local_file(reference, policy=policy) as source,
-            tempfile.TemporaryDirectory(dir=target.parent) as directory,
+        if (
+            isinstance(reference, PDFReference)
+            and reference.start_page == 1
+            and reference.end_page is None
         ):
-            temporary = Path(directory) / "export"
-            with source.open("rb") as stream:
-                receive(
-                    iter(lambda: stream.read(1024 * 1024), b""),
-                    reference,
-                    temporary,
-                    min_free_bytes=self.cache.min_free_bytes,
-                )
+            reference = reference.file
+        with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+            temporary = Path(directory) / "export.pdf"
+            if isinstance(reference, FileRef):
+                with (
+                    self.local_file(reference, policy=policy) as source,
+                    source.open("rb") as stream,
+                ):
+                    receive(
+                        iter(lambda: stream.read(1024 * 1024), b""),
+                        reference,
+                        temporary,
+                        min_free_bytes=self.cache.min_free_bytes,
+                    )
+            else:
+                self._compose_pdf(reference, temporary, policy=policy, use=True)
             os.link(temporary, target)
         return target
 

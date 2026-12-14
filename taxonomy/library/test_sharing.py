@@ -11,6 +11,7 @@ import boto3
 import pytest
 from botocore.config import Config
 from botocore.credentials import Credentials
+from botocore.exceptions import ProfileNotFound
 
 from taxonomy import config
 
@@ -138,6 +139,17 @@ def test_missing_credentials(signer: tuple[Mock, Mock, Mock]) -> None:
     with pytest.raises(ValueError, match="No credentials"):
         share_link(archived(), name="paper.pdf")
     signer[1].client.assert_not_called()
+
+
+def test_missing_sharing_profile(signer: tuple[Mock, Mock, Mock]) -> None:
+    factory, _, network = signer
+    factory.side_effect = ProfileNotFound(profile="hesperomys-library-share")
+    with pytest.raises(
+        ValueError, match=r"hesperomys-library-share.*export_for_sharing"
+    ):
+        share_link(archived(), name="paper.pdf")
+    factory.assert_called_once()
+    network.assert_not_called()
 
 
 def test_offline_signing_respects_network_setting(

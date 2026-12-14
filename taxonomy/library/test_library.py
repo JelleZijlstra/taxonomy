@@ -104,6 +104,57 @@ def test_catalog_readonly(catalog: Catalog) -> None:
         readonly.register(reference(b"x"))
 
 
+def test_article_export_for_sharing(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from taxonomy import config
+    from taxonomy.db.models.article import article
+
+    from . import service
+
+    library = Library(catalog, Cache(tmp_path / "state", min_free_bytes=0))
+    monkeypatch.setattr(service, "configured_library", lambda: nullcontext(library))
+    monkeypatch.setattr(article, "_options", config.Options(new_path=tmp_path))
+    source = tmp_path / "volume.pdf"
+    with pymupdf.open() as pdf:
+        for n in range(1, 5):
+            pdf.new_page().insert_text((50, 50), f"Page {n}")
+        pdf.save(source)
+    file = catalog.register(FileRef(*digest(source)))
+    library.cache.register_source(file, source)
+    ref: PDFReference | None = PDFReference(file)
+    art: Any = SimpleNamespace(name="Müller (2026).pdf", get_pdf_reference=lambda: ref)
+    exported = article.Article.export_for_sharing(art)
+    assert exported == tmp_path / "for-sharing" / art.name
+    assert exported.read_bytes() == source.read_bytes()
+    assert not exported.samefile(source)
+    exported.write_bytes(b"Existing copy")
+    with pytest.raises(FileExistsError):
+        article.Article.export_for_sharing(art)
+    assert exported.read_bytes() == b"Existing copy"
+
+    art.name = "Chapter"
+    ref = PDFReference(file, 3, 4, ((1, 1),))
+    chapter = article.Article.export_for_sharing(art)
+    assert chapter.name == "Chapter.pdf"
+    with pymupdf.open(chapter) as pdf:
+        assert [p.get_text().strip() for p in pdf] == ["Page 3", "Page 4", "Page 1"]
+    art.name = "../outside.pdf"
+    with pytest.raises(ValueError, match="filename"):
+        article.Article.export_for_sharing(art)
+    art.name = "Missing.pdf"
+    ref = PDFReference(file, 5)
+    with pytest.raises(ValueError, match="Invalid source PDF range"):
+        article.Article.export_for_sharing(art)
+    assert not (tmp_path / "for-sharing" / art.name).exists()
+    ref = None
+    with pytest.raises(ValueError, match="no managed PDF"):
+        article.Article.export_for_sharing(art)
+
+
 def test_multi_pdf_backing(
     catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -162,6 +213,7 @@ def test_multi_pdf_backing(
         path = local.path
         check_reading_copy(path)
     assert not path.exists()
+    check_reading_copy(library.export(backing, tmp_path / "combined.pdf"))
 
     opener = Mock()
     monkeypatch.setattr(subprocess, "run", opener)
