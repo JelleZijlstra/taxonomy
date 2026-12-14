@@ -303,9 +303,10 @@ def get_past_treatments(taxon: Taxon, ces: set[tuple[str, ClassificationEntry]])
             past_authors.append(f"{name} ({', '.join(sorted_labels)})")
         texts.append(f"Author: {'; '.join(past_authors)}.")
 
-    years = {ce.year for _, ce in ces if ce.year} | {
-        str(taxon.base_name.numeric_year())
-    }
+    years = (
+        {ce.year for _, ce in ces if ce.year}
+        | {str(taxon.base_name.numeric_year())}
+    )
     if len(years) > 1:
         years_grouped: dict[str, list[str]] = {}
         for label, ce in ces:
@@ -873,16 +874,14 @@ def sync_sheet() -> None:
         if len(rows_to_add) > 5:
             print(f"and {len(rows_to_add) - 5} more")
         if getinput.yes_no("Add these rows?"):
-            worksheet.append_rows(
+            worksheet.append_rows([
                 [
-                    [
-                        process_value_for_sheets(csv_row.get(column, ""))
-                        for column in headings
-                    ]
-                    for row in rows_to_add
-                    for csv_row in [row.to_csv()]
+                    process_value_for_sheets(csv_row.get(column, ""))
+                    for column in headings
                 ]
-            )
+                for row in rows_to_add
+                for csv_row in [row.to_csv()]
+            ])
 
     rows_to_remove += [
         row for row in sheet_row_dict.values() if row.get_key() not in row_dict

@@ -73,11 +73,11 @@ def make_dict(refs: Iterable[str]) -> dict[Key, str]:
         )
         bits = re.split(r"(\d{4}( [a-z])?)(?=\. )", rest)
         print(bits)
-        out[(author_list, year)] = f"{raw_authors} {year}. {bits[0]}"
+        out[author_list, year] = f"{raw_authors} {year}. {bits[0]}"
         for i, bit in enumerate(bits[1:]):
             if i % 3 == 0:
                 rest_of_ref = bits[1 + i + 2]
-                out[(author_list, bit)] = f"{raw_authors} {bit}{rest_of_ref}"
+                out[author_list, bit] = f"{raw_authors} {bit}{rest_of_ref}"
     return out
 
 

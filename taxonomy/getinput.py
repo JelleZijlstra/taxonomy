@@ -709,7 +709,7 @@ def _get_adt_member_field(
     is_required = arg_name in member_cls.__required_attrs__
     if (member_cls, arg_name) in completers:
         while True:
-            value = completers[(member_cls, arg_name)](f"{arg_name}> ", existing_value)
+            value = completers[member_cls, arg_name](f"{arg_name}> ", existing_value)
             if value is not None or not is_required:
                 break
         return value

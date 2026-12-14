@@ -132,17 +132,15 @@ def test_classification_entry_create_rejects_malformed_raw_page(page: str) -> No
 def test_create_object_and_reference_it_from_later_action() -> None:
     child = _make_location(name="Broad site", latitude=None)
     set_parent = _common(recommendations.SET_FIELD, "parent")
-    set_parent.update(
-        {
-            "object": {"model": "Location", "id": 2300, "label": "Broad site"},
-            "old_value": None,
-            "new_value": {
-                "model": "Location",
-                "ref": "precise_site",
-                "label": "Precise site",
-            },
-        }
-    )
+    set_parent.update({
+        "object": {"model": "Location", "id": 2300, "label": "Broad site"},
+        "old_value": None,
+        "new_value": {
+            "model": "Location",
+            "ref": "precise_site",
+            "label": "Precise site",
+        },
+    })
     rows = [
         recommendations.parse_recommendation(_create_location_row(), 1),
         recommendations.parse_recommendation(set_parent, 2),
@@ -217,13 +215,11 @@ def test_schema_v2_create_object_allows_forward_references() -> None:
 def test_create_object_rejects_unique_collision_hidden_by_detailed_match() -> None:
     existing = _make_location(name="Precise site", latitude=None)
     data = _create_location_row()
-    data.update(
-        {
-            "schema_version": 2,
-            "match": {"name": "Precise site", "latitude": "37°N"},
-            "values": {"name": "Precise site", "latitude": "37°N"},
-        }
-    )
+    data.update({
+        "schema_version": 2,
+        "match": {"name": "Precise site", "latitude": "37°N"},
+        "values": {"name": "Precise site", "latitude": "37°N"},
+    })
 
     with pytest.raises(
         recommendations.RecommendationError,
@@ -243,21 +239,17 @@ def test_create_object_rejects_unique_collision_hidden_by_detailed_match() -> No
 def test_create_object_allows_unique_value_freed_by_earlier_update() -> None:
     existing = _make_location(name="Precise site", latitude=None)
     rename = _common(recommendations.SET_FIELD, "name")
-    rename.update(
-        {
-            "object": {"model": "Location", "id": 2300, "label": "Precise site"},
-            "old_value": "Precise site",
-            "new_value": "Renamed site",
-        }
-    )
+    rename.update({
+        "object": {"model": "Location", "id": 2300, "label": "Precise site"},
+        "old_value": "Precise site",
+        "new_value": "Renamed site",
+    })
     create = _create_location_row()
-    create.update(
-        {
-            "schema_version": 2,
-            "match": {"name": "Precise site", "latitude": "37°N"},
-            "values": {"name": "Precise site", "latitude": "37°N"},
-        }
-    )
+    create.update({
+        "schema_version": 2,
+        "match": {"name": "Precise site", "latitude": "37°N"},
+        "values": {"name": "Precise site", "latitude": "37°N"},
+    })
 
     plan = recommendations.build_plan(
         [
@@ -380,17 +372,15 @@ def test_review_expands_create_object_fields_and_match_guards(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     data = _create_location_row()
-    data.update(
-        {
-            "schema_version": 2,
-            "match": {"name": "Precise site"},
-            "values": {
-                "name": "Precise site",
-                "latitude": "37°N",
-                "tags": [LocationTag.General.serialize()],
-            },
-        }
-    )
+    data.update({
+        "schema_version": 2,
+        "match": {"name": "Precise site"},
+        "values": {
+            "name": "Precise site",
+            "latitude": "37°N",
+            "tags": [LocationTag.General.serialize()],
+        },
+    })
     row = recommendations.parse_recommendation(data, 1)
 
     recommendations.print_review_table([row])
@@ -549,25 +539,23 @@ def _merge_collection_row() -> dict[str, object]:
         "evidence": [{"kind": "registry", "text": "OLD is obsolete as NEW."}],
         "object": {"model": "Collection", "id": 1, "label": "OLD"},
         "target": {"model": "Collection", "id": 2, "label": "NEW"},
-        "object_updates": [
-            {
-                "object": {"model": "Name", "id": 3, "label": "Test name"},
-                "changes": [
-                    {
-                        "operation": "set",
-                        "field": "collection",
-                        "old_value": {"model": "Collection", "id": 1, "label": "OLD"},
-                        "new_value": {"model": "Collection", "id": 2, "label": "NEW"},
-                    },
-                    {
-                        "operation": "set",
-                        "field": "type_specimen",
-                        "old_value": "OLD 123",
-                        "new_value": "NEW 123",
-                    },
-                ],
-            }
-        ],
+        "object_updates": [{
+            "object": {"model": "Name", "id": 3, "label": "Test name"},
+            "changes": [
+                {
+                    "operation": "set",
+                    "field": "collection",
+                    "old_value": {"model": "Collection", "id": 1, "label": "OLD"},
+                    "new_value": {"model": "Collection", "id": 2, "label": "NEW"},
+                },
+                {
+                    "operation": "set",
+                    "field": "type_specimen",
+                    "old_value": "OLD 123",
+                    "new_value": "NEW 123",
+                },
+            ],
+        }],
     }
 
 
@@ -585,7 +573,7 @@ def _build_collection_merge_plan(
 
     def get_object(model: type[BaseModel], object_id: int) -> BaseModel:
         return {(Collection, 1): source, (Collection, 2): target, (Name, 3): name}[
-            (model, object_id)
+            model, object_id
         ]
 
     monkeypatch.setattr(recommendations, "_get_object", get_object)
@@ -625,7 +613,7 @@ def test_merge_collection_updates_references_and_specimen_text(
             (Collection, 1): source,
             (Collection, 2): target,
             (Name, 3): name,
-        }[(model, object_id)],
+        }[model, object_id],
         find_collection_references=lambda _source: [],
     )
     assert rebuilt.actions[0].already_applied
@@ -665,7 +653,7 @@ def test_merge_collection_rejects_unaccounted_reference(
 
     def get_object(model: type[BaseModel], object_id: int) -> BaseModel:
         return {(Collection, 1): source, (Collection, 2): target, (Name, 3): name}[
-            (model, object_id)
+            model, object_id
         ]
 
     monkeypatch.setattr(recommendations, "_get_object", get_object)
@@ -718,7 +706,7 @@ def test_merge_collection_composes_with_target_label_change(
 
     def get_object(model: type[BaseModel], object_id: int) -> BaseModel:
         return {(Collection, 1): source, (Collection, 2): target, (Name, 3): name}[
-            (model, object_id)
+            model, object_id
         ]
 
     monkeypatch.setattr(recommendations, "_get_object", get_object)
@@ -729,14 +717,12 @@ def test_merge_collection_composes_with_target_label_change(
         "reason": "Use the registered code.",
         "evidence": [{"kind": "registry", "text": "FINAL is current."}],
         "object": {"model": "Collection", "id": 2, "label": "NEW"},
-        "changes": [
-            {
-                "operation": "set",
-                "field": "label",
-                "old_value": "NEW",
-                "new_value": "FINAL",
-            }
-        ],
+        "changes": [{
+            "operation": "set",
+            "field": "label",
+            "old_value": "NEW",
+            "new_value": "FINAL",
+        }],
     }
     merge = _merge_collection_row()
     merge["target"] = {"model": "Collection", "id": 2, "label": "FINAL"}
@@ -807,12 +793,10 @@ def _merge_person_row(source: Person, target: Person) -> dict[str, object]:
         "action": recommendations.MERGE_PERSON,
         "confidence": "high",
         "reason": "The shared ORCID and publication record establish one identity.",
-        "evidence": [
-            {
-                "kind": "ORCID and article author evidence",
-                "text": "Both records map to ORCID 0000-0001-2345-6789.",
-            }
-        ],
+        "evidence": [{
+            "kind": "ORCID and article author evidence",
+            "text": "Both records map to ORCID 0000-0001-2345-6789.",
+        }],
         "object": {"model": "Person", "id": 1, "label": source.family_name},
         "target": {"model": "Person", "id": 2, "label": target.family_name},
         "guard": {
@@ -849,7 +833,7 @@ def _build_person_merge_plan(
     monkeypatch.setattr(Person, "select", classmethod(lambda _cls: EmptyQuery()))
 
     def get_object(model: type[BaseModel], object_id: int) -> BaseModel:
-        return {(Person, 1): source, (Person, 2): target}[(model, object_id)]
+        return {(Person, 1): source, (Person, 2): target}[model, object_id]
 
     row = recommendations.parse_recommendation(_merge_person_row(source, target), 1)
     plan = recommendations.build_plan(
@@ -1148,12 +1132,10 @@ def _reassign_person_references_row(
             "The shared ORCID verifies these existing references, but the abbreviated "
             "source name is not globally identity-safe."
         ),
-        "evidence": [
-            {
-                "kind": "ORCID and Article author evidence",
-                "text": "Both records map to ORCID 0000-0001-9748-2947.",
-            }
-        ],
+        "evidence": [{
+            "kind": "ORCID and Article author evidence",
+            "text": "Both records map to ORCID 0000-0001-9748-2947.",
+        }],
         "object": {"model": "Person", "id": 1, "label": source.family_name},
         "target": {"model": "Person", "id": 2, "label": target.family_name},
         "orcid": "0000-0001-9748-2947",
@@ -1384,7 +1366,7 @@ def test_merge_region_composes_with_target_rename_and_is_restart_safe(
     location = Location.virtual(name="Referenced site", region=source, tags=())
 
     def get_object(model: type[BaseModel], object_id: int) -> BaseModel:
-        return {(Region, 1): source, (Region, 2): target}[(model, object_id)]
+        return {(Region, 1): source, (Region, 2): target}[model, object_id]
 
     monkeypatch.setattr(
         Region,
@@ -1400,14 +1382,12 @@ def test_merge_region_composes_with_target_rename_and_is_restart_safe(
         "reason": "Use the current administrative name.",
         "evidence": [{"kind": "official boundary", "text": "The target was renamed."}],
         "object": {"model": "Region", "id": 2, "label": "Canonical Region"},
-        "changes": [
-            {
-                "operation": "set",
-                "field": "name",
-                "old_value": "Canonical Region",
-                "new_value": "Renamed Region",
-            }
-        ],
+        "changes": [{
+            "operation": "set",
+            "field": "name",
+            "old_value": "Canonical Region",
+            "new_value": "Renamed Region",
+        }],
     }
     rows = [
         recommendations.parse_recommendation(rename, 1),
@@ -1688,17 +1668,11 @@ def test_normalized_name_preserves_manifest_and_storage_compatibility(
 
 def test_later_action_can_edit_created_object_by_ref() -> None:
     edit = _common(recommendations.SET_FIELD, "comment")
-    edit.update(
-        {
-            "object": {
-                "model": "Location",
-                "ref": "precise_site",
-                "label": "Precise site",
-            },
-            "old_value": None,
-            "new_value": "Reviewed after creation.",
-        }
-    )
+    edit.update({
+        "object": {"model": "Location", "ref": "precise_site", "label": "Precise site"},
+        "old_value": None,
+        "new_value": "Reviewed after creation.",
+    })
     plan = recommendations.build_plan(
         [
             recommendations.parse_recommendation(_create_location_row(), 1),
@@ -1725,17 +1699,15 @@ def test_later_action_can_edit_created_object_by_ref() -> None:
 def test_create_object_participates_in_virtual_lint_proposal_graph() -> None:
     child = _make_location(name="Broad site", latitude=None)
     set_parent = _common(recommendations.SET_FIELD, "parent")
-    set_parent.update(
-        {
-            "object": {"model": "Location", "id": 2300, "label": "Broad site"},
-            "old_value": None,
-            "new_value": {
-                "model": "Location",
-                "ref": "precise_site",
-                "label": "Precise site",
-            },
-        }
-    )
+    set_parent.update({
+        "object": {"model": "Location", "id": 2300, "label": "Broad site"},
+        "old_value": None,
+        "new_value": {
+            "model": "Location",
+            "ref": "precise_site",
+            "label": "Precise site",
+        },
+    })
     plan = recommendations.build_plan(
         [
             recommendations.parse_recommendation(_create_location_row(), 1),
@@ -1912,15 +1884,11 @@ def test_virtual_tag_removal_remaps_existing_references(schema: int) -> None:
     data = _common(recommendations.REMOVE_TAG, "type_tags")
     data.update({"object": {"model": "Name", "id": 3, "label": "Original"}, "tag": tag})
     if schema == 2:
-        data.update(
-            {
-                "schema_version": 2,
-                "action": recommendations.UPDATE_OBJECT,
-                "changes": [
-                    {"field": "type_tags", "operation": "remove", "value": tag}
-                ],
-            }
-        )
+        data.update({
+            "schema_version": 2,
+            "action": recommendations.UPDATE_OBJECT,
+            "changes": [{"field": "type_tags", "operation": "remove", "value": tag}],
+        })
         del data["field"]
         del data["tag"]
     else:
@@ -1983,12 +1951,10 @@ def test_rejects_stale_field() -> None:
 
 def test_reference_values_are_snapshotted() -> None:
     data = _common(recommendations.SET_FIELD, "region")
-    data.update(
-        {
-            "old_value": {"model": "Region", "id": 1, "label": "Old"},
-            "new_value": {"model": "Region", "id": 2, "label": "New"},
-        }
-    )
+    data.update({
+        "old_value": {"model": "Region", "id": 1, "label": "Old"},
+        "new_value": {"model": "Region", "id": 2, "label": "New"},
+    })
     row = recommendations.parse_recommendation(data, 1)
 
     assert row.old_value == {"model": "Region", "id": 1, "label": "Old"}
@@ -2060,12 +2026,10 @@ def test_review_prints_manual_review_evidence(
 ) -> None:
     data = _common(recommendations.MANUAL_REVIEW, "unused")
     data.pop("field")
-    data["evidence"] = [
-        {
-            "kind": "source_page",
-            "text": "First line of exact evidence.\nSecond line of exact evidence.",
-        }
-    ]
+    data["evidence"] = [{
+        "kind": "source_page",
+        "text": "First line of exact evidence.\nSecond line of exact evidence.",
+    }]
     row = recommendations.parse_recommendation(data, 1)
 
     recommendations.print_review_table([row])
@@ -2158,14 +2122,12 @@ def test_manual_review_retries_with_guarded_companion_rename(name: str) -> None:
     update = _common(recommendations.UPDATE_OBJECT, "unused")
     update["schema_version"] = 2
     update.pop("field")
-    update["changes"] = [
-        {
-            "field": "name",
-            "operation": "set",
-            "old_value": "Borchers Fauna",
-            "new_value": "Renamed Borchers Fauna",
-        }
-    ]
+    update["changes"] = [{
+        "field": "name",
+        "operation": "set",
+        "old_value": "Borchers Fauna",
+        "new_value": "Renamed Borchers Fauna",
+    }]
     rows = [
         recommendations.parse_recommendation(manual, 1),
         recommendations.parse_recommendation(update, 2),

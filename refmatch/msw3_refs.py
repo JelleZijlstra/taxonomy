@@ -244,13 +244,11 @@ def write_csv(references: Iterable[Reference], output: Path) -> None:
         writer = csv.DictWriter(f, ["section", "reference", "formatted_reference"])
         writer.writeheader()
         for reference in references:
-            writer.writerow(
-                {
-                    "section": reference.section,
-                    "reference": reference.text,
-                    "formatted_reference": reference.formatted_text,
-                }
-            )
+            writer.writerow({
+                "section": reference.section,
+                "reference": reference.text,
+                "formatted_reference": reference.formatted_text,
+            })
 
 
 def empty_parsed_row(reference: Reference) -> dict[str, str]:

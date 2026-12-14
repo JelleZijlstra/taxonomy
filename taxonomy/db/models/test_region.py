@@ -1407,10 +1407,8 @@ def test_validate_openstreetmap_reports_missing_lookup(
             ),
         )
     ) == [
-        (
-            "OpenStreetMap relation 999 is not returned by Nominatim and does not "
-            "exist in the OpenStreetMap API"
-        )
+        "OpenStreetMap relation 999 is not returned by Nominatim and does not "
+        "exist in the OpenStreetMap API"
     ]
 
 

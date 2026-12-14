@@ -519,9 +519,10 @@ def dup_citation_groups() -> list[dict[object, list[CitationGroup]]]:
     for cg in CitationGroup.select_valid():
         if cg.type == constants.ArticleType.REDIRECT:
             continue
-        issns = {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSN)} | {
-            tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSNOnline)
-        }
+        issns = (
+            {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSN)}
+            | {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSNOnline)}
+        )
         key = (helpers.simplify_string(cg.name), tuple(sorted(issns)))
         cgs[key].append(cg)
     return [cgs]
@@ -542,17 +543,15 @@ def dup_taxa() -> list[dict[str, list[Taxon]]]:
         if txn.rank == Rank.subgenus and taxa[txn.valid_name]:
             continue
         taxa[txn.valid_name].append(txn)
-    return [
-        {
-            label: [
-                t
-                for t in ts
-                if t.base_name.nomenclature_status != NomenclatureStatus.preoccupied
-            ]
-            for label, ts in taxa.items()
-            if len(ts) > 1
-        }
-    ]
+    return [{
+        label: [
+            t
+            for t in ts
+            if t.base_name.nomenclature_status != NomenclatureStatus.preoccupied
+        ]
+        for label, ts in taxa.items()
+        if len(ts) > 1
+    }]
 
 
 @_duplicate_finder
@@ -700,11 +699,10 @@ class ScoreHolder:
             print(f"{taxon}: {num_missing}/{total}")
 
     def completion_rate(self) -> None:
-        fields = {field for data in self.data.values() for field in data} - {
-            "total",
-            "count",
-            "score",
-        }
+        fields = (
+            {field for data in self.data.values() for field in data}
+            - {"total", "count", "score"}
+        )
         counts: dict[str, int] = defaultdict(int)
         for data in self.data.values():
             for field_name in fields:
@@ -1708,13 +1706,11 @@ def most_common_unchecked_names(
             if max_num_names is not None:
                 name_counter[person.family_name] += 1
     if max_num_names is not None:
-        counter = Counter(
-            {
-                family_name: count
-                for family_name, count in counter.items()
-                if name_counter[family_name] <= max_num_names
-            }
-        )
+        counter = Counter({
+            family_name: count
+            for family_name, count in counter.items()
+            if name_counter[family_name] <= max_num_names
+        })
     for value, count in counter.most_common(num_to_display):
         print(value, count)
     return counter
@@ -1921,13 +1917,11 @@ def check_expected_base_name() -> Iterable[Taxon]:
 @command
 def fix_justified_emendations() -> None:
     query = Name.select_valid().filter(
-        Name.nomenclature_status.is_in(
-            (
-                NomenclatureStatus.as_emended,
-                NomenclatureStatus.justified_emendation,
-                NomenclatureStatus.incorrect_original_spelling,
-            )
-        )
+        Name.nomenclature_status.is_in((
+            NomenclatureStatus.as_emended,
+            NomenclatureStatus.justified_emendation,
+            NomenclatureStatus.incorrect_original_spelling,
+        ))
     )
     run_linter_and_fix(Name, models.name.lint.tags.check_justified_emendations, query)
 
@@ -3075,12 +3069,10 @@ def report_missing_requiredness(
         f"{affected}/{checked} names have missing requirements at the selected levels"
     )
     print(f"{sum(map(len, missing.values()))} missing obligations")
-    getinput.print_table(
-        [
-            ["Requirement", "Missing names"],
-            *[[label, str(len(names))] for label, names in rows],
-        ]
-    )
+    getinput.print_table([
+        ["Requirement", "Missing names"],
+        *[[label, str(len(names))] for label, names in rows],
+    ])
     if show_names:
         for label, names in rows:
             getinput.print_header(label)

@@ -134,7 +134,7 @@ def get_cached_value(domain: CacheDomain, key: str) -> str | None:
 
 
 def set_cached_value(domain: CacheDomain, key: str, value: str) -> None:
-    _LOCAL_CACHE[(domain, key)] = value
+    _LOCAL_CACHE[domain, key] = value
     run_query(
         """
         INSERT INTO url_cache(domain, key, content)

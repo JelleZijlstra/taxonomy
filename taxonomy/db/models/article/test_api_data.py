@@ -22,14 +22,12 @@ def test_get_doi_authors_preserves_orcid_metadata(
         Mock(
             return_value={
                 "message": {
-                    "author": [
-                        {
-                            "family": "Smith",
-                            "given": "Jane A",
-                            "ORCID": "https://orcid.org/0000-0002-1694-233X",
-                            "authenticated-orcid": True,
-                        }
-                    ]
+                    "author": [{
+                        "family": "Smith",
+                        "given": "Jane A",
+                        "ORCID": "https://orcid.org/0000-0002-1694-233X",
+                        "authenticated-orcid": True,
+                    }]
                 }
             }
         ),
@@ -74,16 +72,14 @@ def test_doi_lookup_does_not_fall_back_to_unmatched_result(
 def test_metadata_lookup_rejects_nonmatching_title(
     monkeypatch: pytest.MonkeyPatch, lookup: Callable[..., str | None]
 ) -> None:
-    response = _search_results(
-        {
-            "title": (
-                "Erratum: Gray wolf mortality patterns in Wisconsin from 1979 to 2012."
-            ),
-            "pubYear": "2019",
-            "pmcid": "PMC6394112",
-            "pmid": "30837778",
-        }
-    )
+    response = _search_results({
+        "title": (
+            "Erratum: Gray wolf mortality patterns in Wisconsin from 1979 to 2012."
+        ),
+        "pubYear": "2019",
+        "pmcid": "PMC6394112",
+        "pmid": "30837778",
+    })
     cached = Mock(return_value=json.dumps(response))
     monkeypatch.setattr(api_data, "_europe_pmc_cached", cached)
 

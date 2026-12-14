@@ -124,7 +124,7 @@ def build_refs_dict(refs: DataT) -> RefsDictT:
             f"duplicate key ({authors!r}, {year!r}) (new: {text}, existing:"
             f" {refs_dict[(authors, year)]}"
         )
-        refs_dict[(authors, year)] = text
+        refs_dict[authors, year] = text
     # for key, value in refs_dict.items():
     #     print(key)
     #     print(value)

@@ -47,9 +47,10 @@ ALLOWED_TUSSENVOEGSELS = {
     NamingConvention.english_peer: {"de"},
     NamingConvention.spanish: {"de", "de la", "de los", "del"},
 }
-ALLOWED_TUSSENVOEGSELS[NamingConvention.unspecified] = {
-    tv for group in ALLOWED_TUSSENVOEGSELS.values() for tv in group
-} | {"v.d."}
+ALLOWED_TUSSENVOEGSELS[NamingConvention.unspecified] = (
+    {tv for group in ALLOWED_TUSSENVOEGSELS.values() for tv in group}
+    | {"v.d."}
+)
 ALLOWS_SUFFIXES = {
     NamingConvention.mononym,
     NamingConvention.spanish,

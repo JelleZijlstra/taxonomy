@@ -591,14 +591,12 @@ def execute_plan(
                 if cg is None:
                     cg = create_citation_group(action.citation_group)
                     created_citation_groups[action.citation_group.spec.name] = cg
-            item_file = create_item_file(
-                {
-                    "filename": action.recommendation.filename,
-                    "citation_group": cg,
-                    "tags": action.tags,
-                    **_expected_fields(action.fields),
-                }
-            )
+            item_file = create_item_file({
+                "filename": action.recommendation.filename,
+                "citation_group": cg,
+                "tags": action.tags,
+                **_expected_fields(action.fields),
+            })
         resolved.append(item_file)
         if action.source_path.exists():
             action.source_path.unlink()

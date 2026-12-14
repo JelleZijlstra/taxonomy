@@ -102,12 +102,10 @@ def upsheet(
     expected_headings = list(data[0]) if data else [matching_column]
     if not raw_rows or not raw_rows[0]:
         headings = expected_headings
-        worksheet.update_cells(
-            [
-                gspread.cell.Cell(row=1, col=idx, value=heading)
-                for idx, heading in enumerate(headings, start=1)
-            ]
-        )
+        worksheet.update_cells([
+            gspread.cell.Cell(row=1, col=idx, value=heading)
+            for idx, heading in enumerate(headings, start=1)
+        ])
         raw_rows = [headings]
     else:
         headings = raw_rows[0]
@@ -116,12 +114,10 @@ def upsheet(
         ]
         if missing_headings:
             start_idx = len(headings) + 1
-            worksheet.update_cells(
-                [
-                    gspread.cell.Cell(row=1, col=idx, value=heading)
-                    for idx, heading in enumerate(missing_headings, start=start_idx)
-                ]
-            )
+            worksheet.update_cells([
+                gspread.cell.Cell(row=1, col=idx, value=heading)
+                for idx, heading in enumerate(missing_headings, start=start_idx)
+            ])
             headings = [*headings, *missing_headings]
             raw_rows[0] = headings
     column_to_idx = {heading: i for i, heading in enumerate(headings, start=1)}

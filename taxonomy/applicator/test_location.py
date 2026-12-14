@@ -147,10 +147,10 @@ def test_read_recommendations(tmp_path: Path) -> None:
 
     rows = recommendations.read_recommendations(path)
 
-    assert [row.action for row in rows] == [
-        recommendations.RENAME_LOCATION,
-        recommendations.MERGE_LOCATION,
-    ]
+    assert (
+        [row.action for row in rows]
+        == [recommendations.RENAME_LOCATION, recommendations.MERGE_LOCATION]
+    )
     assert rows[0].new_name == "Mount Example"
     assert rows[1].source is not None
     assert rows[1].source.location_id == 2
@@ -273,10 +273,10 @@ def test_allows_rename_of_merge_target(tmp_path: Path, *, rename_first: bool) ->
 
     parsed = recommendations.read_recommendations(path)
 
-    assert {row.action for row in parsed} == {
-        recommendations.RENAME_LOCATION,
-        recommendations.MERGE_LOCATION,
-    }
+    assert (
+        {row.action for row in parsed}
+        == {recommendations.RENAME_LOCATION, recommendations.MERGE_LOCATION}
+    )
 
 
 @pytest.mark.parametrize("edit_first", [False, True])
@@ -289,10 +289,10 @@ def test_allows_edit_of_merge_target(tmp_path: Path, *, edit_first: bool) -> Non
 
     parsed = recommendations.read_recommendations(path)
 
-    assert {row.action for row in parsed} == {
-        recommendations.EDIT_LOCATION,
-        recommendations.MERGE_LOCATION,
-    }
+    assert (
+        {row.action for row in parsed}
+        == {recommendations.EDIT_LOCATION, recommendations.MERGE_LOCATION}
+    )
 
 
 @pytest.mark.parametrize("edit_first", [False, True])
@@ -305,10 +305,10 @@ def test_allows_edit_of_merge_source(tmp_path: Path, *, edit_first: bool) -> Non
 
     parsed = recommendations.read_recommendations(path)
 
-    assert {row.action for row in parsed} == {
-        recommendations.EDIT_LOCATION,
-        recommendations.MERGE_LOCATION,
-    }
+    assert (
+        {row.action for row in parsed}
+        == {recommendations.EDIT_LOCATION, recommendations.MERGE_LOCATION}
+    )
 
 
 def test_build_plan_rejects_stale_name() -> None:
@@ -747,10 +747,10 @@ def test_separate_target_region_edit_composes_with_merge(
         rows, get_location=locations.__getitem__, find_location_by_name=lambda _: None
     )
 
-    assert [type(action) for action in plan.actions] == [
-        recommendations.PlannedEdit,
-        recommendations.PlannedMerge,
-    ]
+    assert (
+        [type(action) for action in plan.actions]
+        == [recommendations.PlannedEdit, recommendations.PlannedMerge]
+    )
     recommendations.execute_plan(plan, apply=True, clear_caches=lambda: None)
     assert target.region is new_region
     assert source.parent is target
@@ -777,10 +777,10 @@ def test_apply_rename_of_merge_target_is_ordered_and_idempotent(
         rows, get_location=locations.__getitem__, find_location_by_name=find_by_name
     )
 
-    assert [type(action) for action in plan.actions] == [
-        recommendations.PlannedRename,
-        recommendations.PlannedMerge,
-    ]
+    assert (
+        [type(action) for action in plan.actions]
+        == [recommendations.PlannedRename, recommendations.PlannedMerge]
+    )
     recommendations.execute_plan(plan, apply=True, clear_caches=lambda: None)
     assert target.name == "Example Cavern"
     assert source.deleted is LocationStatus.alias
@@ -816,10 +816,10 @@ def test_apply_edit_of_merge_target_is_ordered_and_idempotent(
         rows, get_location=locations.__getitem__, find_location_by_name=lambda _: None
     )
 
-    assert [type(action) for action in plan.actions] == [
-        recommendations.PlannedEdit,
-        recommendations.PlannedMerge,
-    ]
+    assert (
+        [type(action) for action in plan.actions]
+        == [recommendations.PlannedEdit, recommendations.PlannedMerge]
+    )
     recommendations.execute_plan(plan, apply=True, clear_caches=lambda: None)
     assert (target.latitude, target.longitude) == ("1°N-2°N", "3°E-4°E")
     assert target.tags == (LocationTag.General,)
@@ -866,10 +866,10 @@ def test_apply_edit_of_merge_source_is_ordered_and_idempotent(
         rows, get_location=locations.__getitem__, find_location_by_name=lambda _: None
     )
 
-    assert [type(action) for action in plan.actions] == [
-        recommendations.PlannedEdit,
-        recommendations.PlannedMerge,
-    ]
+    assert (
+        [type(action) for action in plan.actions]
+        == [recommendations.PlannedEdit, recommendations.PlannedMerge]
+    )
     recommendations.execute_plan(plan, apply=True, clear_caches=lambda: None)
     assert source.region is new_region
     assert source.deleted is LocationStatus.alias
@@ -1053,9 +1053,9 @@ def test_virtual_target_edit_and_merge_share_one_final_proposal() -> None:
     proposed_source = proposals[1].model
     assert isinstance(proposed_target, Location)
     assert isinstance(proposed_source, Location)
-    assert (proposed_target.latitude, proposed_target.longitude) == (
-        "1°N-2°N",
-        "3°E-4°E",
+    assert (
+        (proposed_target.latitude, proposed_target.longitude)
+        == ("1°N-2°N", "3°E-4°E")
     )
     assert proposed_target.tags == (LocationTag.General,)
     assert proposed_target.location_detail == "Source evidence."

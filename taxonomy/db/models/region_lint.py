@@ -15,20 +15,18 @@ from taxonomy.db.models.lint import IgnoreLint, Lint, add_tag_issue
 from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.region import Region, RegionTag
 
-_ADMINISTRATIVE_REGION_KINDS = frozenset(
-    {
-        RegionKind.country,
-        RegionKind.subnational,
-        RegionKind.county,
-        RegionKind.state,
-        RegionKind.province,
-        RegionKind.department,
-        RegionKind.region,
-        RegionKind.canton,
-        RegionKind.prefecture,
-        RegionKind.territory,
-    }
-)
+_ADMINISTRATIVE_REGION_KINDS = frozenset({
+    RegionKind.country,
+    RegionKind.subnational,
+    RegionKind.county,
+    RegionKind.state,
+    RegionKind.province,
+    RegionKind.department,
+    RegionKind.region,
+    RegionKind.canton,
+    RegionKind.prefecture,
+    RegionKind.territory,
+})
 
 _REGION_KIND_DESIGNATORS = {
     RegionKind.canton: "Canton",
@@ -239,11 +237,9 @@ def _get_nominatim_query(
     region: Region, *, canonical: bool, local_name: str | None = None
 ) -> str:
     components = [
-        (
-            local_name
-            if local_name is not None
-            else _query_name(region, canonical=canonical)
-        )
+        local_name
+        if local_name is not None
+        else _query_name(region, canonical=canonical)
     ]
     seen = {_normalize_name(components[0])}
     for parent in _administrative_parents_for_matching(region):
@@ -318,21 +314,19 @@ def _expected_address_types(region: Region) -> frozenset[str]:
         # database may be lower-level administrative objects in OSM. Nominatim
         # also derives address types from linked place features, so island
         # countries and disputed boundaries need not be exposed as ``country``.
-        return frozenset(
-            {
-                "administrative",
-                "archipelago",
-                "city",
-                "country",
-                "county",
-                "disputed",
-                "district",
-                "locality",
-                "municipality",
-                "region",
-                "state",
-            }
-        )
+        return frozenset({
+            "administrative",
+            "archipelago",
+            "city",
+            "country",
+            "county",
+            "disputed",
+            "district",
+            "locality",
+            "municipality",
+            "region",
+            "state",
+        })
     if region.kind is RegionKind.county:
         address_types: set[str] = {"city", "county", "district"}
         if _is_english_county(region):
@@ -596,7 +590,7 @@ def _get_openstreetmap_tag_owners() -> dict[tuple[str, int], tuple[Region, ...]]
     for region in Region.select_valid():
         for tag in region.tags:
             if isinstance(tag, RegionTag.OpenStreetMap):
-                owners[(tag.osm_type, tag.osm_id)].append(region)
+                owners[tag.osm_type, tag.osm_id].append(region)
     return {key: tuple(regions) for key, regions in owners.items()}
 
 

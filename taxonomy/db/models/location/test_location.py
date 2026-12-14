@@ -458,9 +458,10 @@ def test_neotype_coordinate_choices_ignore_original_location_detail(
 
     choices = Location._get_coordinate_choices(loc)
 
-    assert [(choice.latitude, choice.longitude) for choice in choices] == [
-        ("11°N", "21°E")
-    ]
+    assert (
+        [(choice.latitude, choice.longitude) for choice in choices]
+        == [("11°N", "21°E")]
+    )
 
 
 def test_neotype_name_provenance_uses_only_designation_source() -> None:
@@ -1881,15 +1882,13 @@ def _plss_county() -> Region:
 def _plss_polygon() -> dict[str, object]:
     return {
         "type": "Polygon",
-        "coordinates": [
-            [
-                [-119.1, 42.9],
-                [-119.0, 42.9],
-                [-119.0, 43.0],
-                [-119.1, 43.0],
-                [-119.1, 42.9],
-            ]
-        ],
+        "coordinates": [[
+            [-119.1, 42.9],
+            [-119.0, 42.9],
+            [-119.0, 43.0],
+            [-119.1, 43.0],
+            [-119.1, 42.9],
+        ]],
     }
 
 
@@ -5980,18 +5979,14 @@ def test_region_consistency_reports_unique_containing_sibling(
     loc.latitude = "1°N"
     loc.longitude = "4°E"
     geometries = {
-        1: coordinates.parse_geojson_geometry(
-            {
-                "type": "Polygon",
-                "coordinates": [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]],
-            }
-        ),
-        2: coordinates.parse_geojson_geometry(
-            {
-                "type": "Polygon",
-                "coordinates": [[[3, 0], [5, 0], [5, 2], [3, 2], [3, 0]]],
-            }
-        ),
+        1: coordinates.parse_geojson_geometry({
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]],
+        }),
+        2: coordinates.parse_geojson_geometry({
+            "type": "Polygon",
+            "coordinates": [[[3, 0], [5, 0], [5, 2], [3, 2], [3, 0]]],
+        }),
     }
 
     def lookup(

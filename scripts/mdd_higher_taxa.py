@@ -268,7 +268,7 @@ def generate_match(
     for syn in syns:
         if syn["MDD_validity"] in POSSIBLE_VALIDITIES:
             sci_name_to_validity_to_sins[
-                (_clean_mdd_taxon(syn), syn["MDD_validity"])
+                _clean_mdd_taxon(syn), syn["MDD_validity"]
             ].append(syn)
     remaining_sci_names = set(sci_name_to_validity_to_sins)
     output: list[TaxonWithSyns] = []
@@ -295,7 +295,7 @@ def generate_match(
         default=0,
     )
     for sci_name, rank in sorted(remaining_sci_names):
-        syns = sci_name_to_validity_to_sins[(sci_name, rank)]
+        syns = sci_name_to_validity_to_sins[sci_name, rank]
         if len(syns) != 1:
             yield Issue(
                 0,
@@ -390,12 +390,10 @@ def maybe_add_rows(
                     should_add = True
         if should_add:
             assert issue.suggested_row is not None
-            rows_to_add.append(
-                [
-                    process_value_for_sheets(issue.suggested_row.get(heading, ""))
-                    for heading in headings
-                ]
-            )
+            rows_to_add.append([
+                process_value_for_sheets(issue.suggested_row.get(heading, ""))
+                for heading in headings
+            ])
 
     if dry_run:
         print("Add rows:", rows_to_add)
@@ -540,16 +538,14 @@ def write_grouped_differences(backup_path: Path, issues: list[Issue]) -> None:
         grouped.setdefault(key, []).append(issue.sci_name)
     with (backup_path / "grouped_differences.csv").open("w") as f:
         writer = csv.writer(f)
-        writer.writerow(
-            [
-                "column",
-                "MDD_value",
-                "Hesp_value",
-                "species",
-                "comment_Jelle",
-                "comment_Connor",
-            ]
-        )
+        writer.writerow([
+            "column",
+            "MDD_value",
+            "Hesp_value",
+            "species",
+            "comment_Jelle",
+            "comment_Connor",
+        ])
         for (column, value, suggested_change, _), species_list in grouped.items():
             writer.writerow(
                 [column, value or "", suggested_change or "", ", ".join(species_list)]

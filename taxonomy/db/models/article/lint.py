@@ -2938,9 +2938,10 @@ def _doi_author_matches_person(doi_author: VirtualPerson, person: Person) -> boo
     if (
         _has_abbreviated_name_part(doi_author) or _has_abbreviated_name_part(person)
     ) and _full_name_initials(doi_author) == _full_name_initials(person):
-        shared_full_tokens = {token for token in doi_significant if len(token) > 1} & {
-            token for token in person_significant if len(token) > 1
-        }
+        shared_full_tokens = (
+            {token for token in doi_significant if len(token) > 1}
+            & {token for token in person_significant if len(token) > 1}
+        )
         if shared_full_tokens:
             # This covers citation forms such as V. Deepak and N.S. Achyuthan while
             # requiring both a shared unabbreviated token and the same complete set
@@ -3210,14 +3211,12 @@ def infer_author_orcids_from_orcid(
                 f"ORCID DOI author is ambiguous: {_format_orcid_search_result(result)} "
                 f"matches multiple article authors: {people}"
             )
-        elif any(
-            (
-                result.given_names,
-                result.family_names,
-                result.credit_name,
-                result.other_names,
-            )
-        ):
+        elif any((
+            result.given_names,
+            result.family_names,
+            result.credit_name,
+            result.other_names,
+        )):
             closest = _closest_article_author(result, local_authors)
             comparison = (
                 "article has no authors"

@@ -1172,25 +1172,23 @@ def run(
                         )
                     elif should_add_to_hesp:
                         diff.apply_to_hesp(dry_run=dry_run)
-                    dict_writer.writerow(
-                        {
-                            "row_idx": diff.row_idx,
-                            "col_idx": diff.col_idx,
-                            "explanation": diff.explanation,
-                            "mdd_column": diff.mdd_column,
-                            "hesp_value": diff.hesp_value,
-                            "mdd_value": diff.mdd_value,
-                            "hesp_id": diff.hesp_name.id,
-                            "mdd_id": diff.mdd_row["MDD_syn_ID"],
-                            "MDD_species": diff.mdd_row.get(
-                                "MDD_species", diff.mdd_row.get("MDD_taxon", "")
-                            ),
-                            "MDD_original_combination": diff.mdd_row[
-                                "MDD_original_combination"
-                            ],
-                            "applied": str(int(should_add_to_hesp)),
-                        }
-                    )
+                    dict_writer.writerow({
+                        "row_idx": diff.row_idx,
+                        "col_idx": diff.col_idx,
+                        "explanation": diff.explanation,
+                        "mdd_column": diff.mdd_column,
+                        "hesp_value": diff.hesp_value,
+                        "mdd_value": diff.mdd_value,
+                        "hesp_id": diff.hesp_name.id,
+                        "mdd_id": diff.mdd_row["MDD_syn_ID"],
+                        "MDD_species": diff.mdd_row.get(
+                            "MDD_species", diff.mdd_row.get("MDD_taxon", "")
+                        ),
+                        "MDD_original_combination": diff.mdd_row[
+                            "MDD_original_combination"
+                        ],
+                        "applied": str(int(should_add_to_hesp)),
+                    })
 
                 if dry_run:
                     print("Make change:", updates_to_make)
@@ -1213,12 +1211,10 @@ def run(
             missing_in_hesp_headings = ["match_status", *missing_in_hesp[0][2]]
             writer.writerow(missing_in_hesp_headings)
             for match_status, _, row in missing_in_hesp:
-                writer.writerow(
-                    [
-                        match_status,
-                        *[row.get(column, "") for column in missing_in_hesp[0][2]],
-                    ]
-                )
+                writer.writerow([
+                    match_status,
+                    *[row.get(column, "") for column in missing_in_hesp[0][2]],
+                ])
 
         fixable, _unfixable = split_missing(missing_in_hesp)
 

@@ -581,13 +581,11 @@ def infer_unavailable_version(nam: Name, cfg: LintConfig) -> Iterable[LintResult
         sibling
         for sibling in nam.taxon.get_names().filter(
             Name.year >= nam.year,
-            Name.nomenclature_status.is_in(
-                (
-                    NomenclatureStatus.available,
-                    NomenclatureStatus.preoccupied,
-                    NomenclatureStatus.nomen_novum,
-                )
-            ),
+            Name.nomenclature_status.is_in((
+                NomenclatureStatus.available,
+                NomenclatureStatus.preoccupied,
+                NomenclatureStatus.nomen_novum,
+            )),
             Name.group == nam.group,
             Name.corrected_original_name == nam.corrected_original_name,
         )

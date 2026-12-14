@@ -156,12 +156,9 @@ def wikidata_entity_type(person: Person, cfg: LintConfig) -> Iterable[str]:
         return
     qids = wikidata_evidence.stored_qids(person)
     if not qids:
-        for url in sorted(
-            {
-                tag.text
-                for tag in person.get_tags(person.tags, models.tags.PersonTag.Wiki)
-            }
-        ):
+        for url in sorted({
+            tag.text for tag in person.get_tags(person.tags, models.tags.PersonTag.Wiki)
+        }):
             link = wikidata.resolve_wikipedia(url)
             if not link.needs_review and link.qid is not None:
                 qids.add(link.qid)
@@ -451,14 +448,12 @@ def orcid_profile(person: Person, cfg: LintConfig) -> Iterable[str]:
                 f"ORCID {stored_orcid} redirects to public record {profile.orcid}; "
                 "review the stored identifier"
             )
-        has_public_name = any(
-            (
-                profile.given_names,
-                profile.family_names,
-                profile.credit_name,
-                profile.other_names,
-            )
-        )
+        has_public_name = any((
+            profile.given_names,
+            profile.family_names,
+            profile.credit_name,
+            profile.other_names,
+        ))
         if has_public_name and not public_identity_matches_person(
             given_names=profile.given_names,
             family_names=profile.family_names,

@@ -142,15 +142,13 @@ class Specimen:
         )
 
     def __hash__(self) -> int:
-        return hash(
-            (
-                self.base,
-                self.comment,
-                tuple(self.future_texts),
-                tuple(self.extra_texts),
-                tuple(self.former_texts),
-            )
-        )
+        return hash((
+            self.base,
+            self.comment,
+            tuple(self.future_texts),
+            tuple(self.extra_texts),
+            tuple(self.former_texts),
+        ))
 
 
 @dataclass(frozen=True)

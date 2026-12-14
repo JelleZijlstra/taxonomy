@@ -1,6 +1,4 @@
-from taxonomy.db.models.article.publication_date import (
-    extract_publication_date_evidence,
-)
+from taxonomy.db.models.article.publication_date import extract_publication_date_evidence
 
 
 def test_extracts_explicit_publication_date_without_stored_date() -> None:
@@ -16,10 +14,8 @@ def test_extracts_explicit_publication_date_without_stored_date() -> None:
 def test_extracts_unlabelled_date_from_first_page_header() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "JOURNAL OF MAMMALOGY Volume 75 June 1994\n"
-                "The intended article title and subtitle"
-            )
+            "JOURNAL OF MAMMALOGY Volume 75 June 1994\n"
+            "The intended article title and subtitle"
         ],
         "The intended article title and subtitle",
     )
@@ -31,10 +27,8 @@ def test_extracts_unlabelled_date_from_first_page_header() -> None:
 def test_volume_number_is_not_mistaken_for_day() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "JOURNAL OF MAMMALOGY Volume 15 June 1994\n"
-                "The intended article title and subtitle"
-            )
+            "JOURNAL OF MAMMALOGY Volume 15 June 1994\n"
+            "The intended article title and subtitle"
         ],
         "The intended article title and subtitle",
     )
@@ -45,11 +39,9 @@ def test_volume_number_is_not_mistaken_for_day() -> None:
 def test_number_on_previous_line_is_not_mistaken_for_day() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "JOURNAL OF MAMMALOGY Number 5\n"
-                "June 1976\n"
-                "The intended article title and subtitle"
-            )
+            "JOURNAL OF MAMMALOGY Number 5\n"
+            "June 1976\n"
+            "The intended article title and subtitle"
         ],
         "The intended article title and subtitle",
     )
@@ -69,11 +61,9 @@ def test_unlabelled_header_without_article_title_is_not_evidence() -> None:
 def test_date_on_separate_header_line_is_evidence() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "JOURNAL OF MAMMALOGY Volume 75\n"
-                "June 1994\n"
-                "The intended article title and subtitle"
-            )
+            "JOURNAL OF MAMMALOGY Volume 75\n"
+            "June 1994\n"
+            "The intended article title and subtitle"
         ],
         "The intended article title and subtitle",
     )
@@ -84,10 +74,8 @@ def test_date_on_separate_header_line_is_evidence() -> None:
 def test_unlabelled_repository_date_before_title_is_not_evidence() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Uploaded by a user on 17 June 2013\n"
-                "The intended article title and subtitle"
-            )
+            "Uploaded by a user on 17 June 2013\n"
+            "The intended article title and subtitle"
         ],
         "The intended article title and subtitle",
     )
@@ -118,10 +106,8 @@ def test_more_precise_explicit_date_wins_over_header() -> None:
 def test_jstor_cover_date_is_not_pdf_publication_evidence() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "This content downloaded from www.jstor.org/stable/123. "
-                "Journal of Mammalogy, June 1994."
-            )
+            "This content downloaded from www.jstor.org/stable/123. "
+            "Journal of Mammalogy, June 1994."
         ],
         None,
     )
@@ -176,11 +162,9 @@ def test_acceptance_for_publication_is_not_publication_date() -> None:
 def test_punctuated_received_date_is_not_publication_date() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Z. zool. Syst. Evolut.-forsch. 29 (1991) 304-311\n"
-                "Received on 18. January 1991\n"
-                "Adult tooth crown morphology in the Typhlonectidae"
-            )
+            "Z. zool. Syst. Evolut.-forsch. 29 (1991) 304-311\n"
+            "Received on 18. January 1991\n"
+            "Adult tooth crown morphology in the Typhlonectidae"
         ],
         "Adult tooth crown morphology in the Typhlonectidae",
     )
@@ -191,11 +175,9 @@ def test_punctuated_received_date_is_not_publication_date() -> None:
 def test_dotted_day_in_issue_header_is_publication_date() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Zoologischer Anzeiger XXXVII. Band.\n"
-                "30. Mai 1911\n"
-                "Über einige Säugetiere von Celebes"
-            )
+            "Zoologischer Anzeiger XXXVII. Band.\n"
+            "30. Mai 1911\n"
+            "Über einige Säugetiere von Celebes"
         ],
         "Über einige Säugetiere von Celebes",
     )
@@ -206,10 +188,8 @@ def test_dotted_day_in_issue_header_is_publication_date() -> None:
 def test_comma_after_day_in_issue_header_is_publication_date() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Zoologische Abhandlungen\nAusgegeben: 30, April 1980\n"
-                "Example title long enough for matching"
-            )
+            "Zoologische Abhandlungen\nAusgegeben: 30, April 1980\n"
+            "Example title long enough for matching"
         ],
         "Example title long enough for matching",
     )
@@ -247,10 +227,8 @@ def test_month_range_is_not_exact_month_evidence() -> None:
 def test_body_citation_after_title_is_not_header_evidence() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Museum Bulletin\nExample article title\n"
-                "In March 1930 this Bulletin published an earlier catalogue."
-            )
+            "Museum Bulletin\nExample article title\n"
+            "In March 1930 this Bulletin published an earlier catalogue."
         ],
         "Example article title",
     )
@@ -261,10 +239,8 @@ def test_body_citation_after_title_is_not_header_evidence() -> None:
 def test_sitzungsbericht_date_is_not_publication_evidence() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Nr. 3. Sitzungs-Bericht der Gesellschaft naturforschender Freunde "
-                "zu Berlin vom 20. März 1900.\nExample article title"
-            )
+            "Nr. 3. Sitzungs-Bericht der Gesellschaft naturforschender Freunde "
+            "zu Berlin vom 20. März 1900.\nExample article title"
         ],
         "Example article title",
     )
@@ -275,10 +251,8 @@ def test_sitzungsbericht_date_is_not_publication_evidence() -> None:
 def test_library_accession_stamp_is_not_publication_evidence() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "UNIV. OF IOWA LIBRARIES - SHELVE WITH BOUND VOLUMES\n"
-                "JUL 12 1930\nMuseum Bulletin\nExample article title"
-            )
+            "UNIV. OF IOWA LIBRARIES - SHELVE WITH BOUND VOLUMES\n"
+            "JUL 12 1930\nMuseum Bulletin\nExample article title"
         ],
         "Example article title",
     )
@@ -305,10 +279,8 @@ def test_bulletin_number_is_not_mistaken_for_day() -> None:
 def test_day_interrupted_by_issue_number_is_recovered() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Zoologischer Anzeiger Band 23. 19. No. 610. März 1900\n"
-                "Example article title"
-            )
+            "Zoologischer Anzeiger Band 23. 19. No. 610. März 1900\n"
+            "Example article title"
         ],
         "Example article title",
     )
@@ -336,10 +308,8 @@ def test_ocr_damaged_two_digit_days_are_recovered() -> None:
 def test_day_split_from_month_by_running_title_is_recovered() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "SALAMANDRA 55(2) 15Stumpffia May 2019 ISSN 0036-3375\n"
-                "Diversity of Stumpffia frogs"
-            )
+            "SALAMANDRA 55(2) 15Stumpffia May 2019 ISSN 0036-3375\n"
+            "Diversity of Stumpffia frogs"
         ],
         "Diversity of Stumpffia frogs",
     )
@@ -359,10 +329,8 @@ def test_ocr_one_after_issue_number_is_day() -> None:
 def test_ocr_template_noise_between_day_and_month_is_recovered() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Special Publications Number 77 xx xx31 XXXX May 2023\n"
-                "Example title long enough"
-            )
+            "Special Publications Number 77 xx xx31 XXXX May 2023\n"
+            "Example title long enough"
         ],
         "Example title long enough",
     )
@@ -370,10 +338,8 @@ def test_ocr_template_noise_between_day_and_month_is_recovered() -> None:
 
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Special Publications Number 80 xx 18 XXXX July2010 2024\n"
-                "Example title long enough"
-            )
+            "Special Publications Number 80 xx 18 XXXX July2010 2024\n"
+            "Example title long enough"
         ],
         "Example title long enough",
     )
@@ -383,10 +349,8 @@ def test_ocr_template_noise_between_day_and_month_is_recovered() -> None:
 def test_typesetting_timestamp_split_across_lines_is_not_evidence() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Katalog Eck!!! 19.10.2004\n13:34 Uhr Seite 1\n"
-                "Zoologische Abhandlungen\nExample article title"
-            )
+            "Katalog Eck!!! 19.10.2004\n13:34 Uhr Seite 1\n"
+            "Zoologische Abhandlungen\nExample article title"
         ],
         "Example article title",
     )
@@ -397,11 +361,9 @@ def test_typesetting_timestamp_split_across_lines_is_not_evidence() -> None:
 def test_retrospective_online_publication_date_is_not_print_evidence() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "Transactions Volume 94 Issue 02 June 2003\n"
-                "Conohyus giganteus\n"
-                "Published online: 26 July 2007."
-            )
+            "Transactions Volume 94 Issue 02 June 2003\n"
+            "Conohyus giganteus\n"
+            "Published online: 26 July 2007."
         ],
         "Conohyus giganteus",
     )
@@ -418,14 +380,12 @@ def test_iso_day_is_not_truncated() -> None:
 def test_typesetting_timestamp_is_not_publication_date() -> None:
     evidence = extract_publication_date_evidence(
         [
-            (
-                "AMNH NOVITATES\n"
-                "Wednesday Jul 25 2001 01:36 PM 2000\n"
-                "Allen Press - DTPro System\n"
-                "Number 3327, 15 pp., 8 figures, 1 table\n"
-                "April 26, 2001\n"
-                "Persistent Fontanelles in Rodent Skulls"
-            )
+            "AMNH NOVITATES\n"
+            "Wednesday Jul 25 2001 01:36 PM 2000\n"
+            "Allen Press - DTPro System\n"
+            "Number 3327, 15 pp., 8 figures, 1 table\n"
+            "April 26, 2001\n"
+            "Persistent Fontanelles in Rodent Skulls"
         ],
         "Persistent Fontanelles in Rodent Skulls",
     )

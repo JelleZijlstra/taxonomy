@@ -107,14 +107,12 @@ def test_order_by_family_traverses_intermediate_ranks() -> None:
 
 
 def test_families_by_order_groups_sorts_and_deduplicates() -> None:
-    assert generate_order_families_data(
-        [
-            {"family": "Muridae", "order": "Rodentia"},
-            {"family": "Felidae", "order": "Carnivora"},
-            {"family": "Cricetidae", "order": "Rodentia"},
-            {"family": "Muridae", "order": "Rodentia"},
-        ]
-    ) == [
+    assert generate_order_families_data([
+        {"family": "Muridae", "order": "Rodentia"},
+        {"family": "Felidae", "order": "Carnivora"},
+        {"family": "Cricetidae", "order": "Rodentia"},
+        {"family": "Muridae", "order": "Rodentia"},
+    ]) == [
         {"order": "Carnivora", "families": ["Felidae"]},
         {"order": "Rodentia", "families": ["Cricetidae", "Muridae"]},
     ]

@@ -262,7 +262,7 @@ def can_add_to_type_specimen(nam: Name, row: Row) -> bool:
             parts = type_specimen.parse_type_specimen(nam.type_specimen)
             if not all(
                 isinstance(part, type_specimen.Specimen)
-                and part.base.institution_code in (("RMNH.", "ZMA.", "RGM."))
+                and part.base.institution_code in ("RMNH.", "ZMA.", "RGM.")
                 for part in parts
             ):
                 return False

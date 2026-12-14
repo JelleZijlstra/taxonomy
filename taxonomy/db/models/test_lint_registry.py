@@ -171,9 +171,10 @@ def test_linter_error_preserves_ignore() -> None:
 
     messages = list(lint.run(obj, LintConfig(autofix=True, interactive=False)))
 
-    assert [str(message) for message in messages] == [
-        "FakeObject(1): error running problem linter: broken linter"
-    ]
+    assert (
+        [str(message) for message in messages]
+        == ["FakeObject(1): error running problem linter: broken linter"]
+    )
     assert obj.tags == [FakeIgnore("problem", "earlier review")]
 
 
@@ -251,9 +252,10 @@ def test_linter_can_skip_virtual_objects_and_preserve_ignore() -> None:
 
     messages = list(lint.run(obj, LintConfig(autofix=True, interactive=False)))
 
-    assert [str(message) for message in messages] == [
-        "FakeObject(1): has problem [problem]"
-    ]
+    assert (
+        [str(message) for message in messages]
+        == ["FakeObject(1): has problem [problem]"]
+    )
     assert calls == []
     assert obj.tags == [FakeIgnore("persisted_only", "requires database state")]
 

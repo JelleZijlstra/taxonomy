@@ -305,9 +305,10 @@ def populate_abbreviated_title(
     if cg.get_tag(CitationGroupTag.AbbreviatedTitle) is not None:
         return
     # Prefer ISSN-based lookup to avoid title-ambiguity false positives
-    issns = {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSN)} | {
-        tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSNOnline)
-    }
+    issns = (
+        {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSN)}
+        | {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSNOnline)}
+    )
     abbr = ""
     for issn in issns:
         abbr = _get_medline_ta_for_issn(issn)

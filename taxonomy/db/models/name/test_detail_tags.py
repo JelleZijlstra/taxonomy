@@ -14,9 +14,7 @@ from taxonomy.db.models.classification_entry.ce import (
     ClassificationEntryTag,
     DetailTagCons,
 )
-from taxonomy.db.models.classification_entry.lint import (
-    check_duplicate_details as check_duplicate_ce_details,
-)
+from taxonomy.db.models.classification_entry.lint import check_duplicate_details as check_duplicate_ce_details
 from taxonomy.db.models.classification_entry.lint import (
     check_tags,
     infer_data_from_mapped,
@@ -380,9 +378,10 @@ def test_all_specimen_quotations_are_synced(monkeypatch: pytest.MonkeyPatch) -> 
         ClassificationEntryTag.TypeSpecimenData("Second"),
     )
     _apply(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG))
-    assert {
-        tag.text for tag in name.get_tags(name.type_tags, TypeTag.SpecimenDetail)
-    } == {"First", "Second"}
+    assert (
+        {tag.text for tag in name.get_tags(name.type_tags, TypeTag.SpecimenDetail)}
+        == {"First", "Second"}
+    )
 
 
 def test_definition_cleanup_preserves_metadata(monkeypatch: pytest.MonkeyPatch) -> None:

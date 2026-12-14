@@ -60,18 +60,19 @@ def test_parser_rejects_non_plss_section_number() -> None:
         "SE 1/4, sec. 29, T32N, R30W (stratigraphic section 63 on fig. 23)"
     )
 
-    assert [item.description.canonical_text for item in extracted] == [
-        "T32N R30W Sec. 29 SE¼"
-    ]
+    assert (
+        [item.description.canonical_text for item in extracted]
+        == ["T32N R30W Sec. 29 SE¼"]
+    )
 
 
 def test_parser_prefers_each_prefix_section_in_township_list() -> None:
     extracted = plss.extract_plss("Sec. 36, T33N R56W; Sec. 2, T32N R56W")
 
-    assert [item.description.canonical_text for item in extracted] == [
-        "T33N R56W Sec. 36",
-        "T32N R56W Sec. 2",
-    ]
+    assert (
+        [item.description.canonical_text for item in extracted]
+        == ["T33N R56W Sec. 36", "T32N R56W Sec. 2"]
+    )
 
 
 def test_parser_does_not_combine_aliquots_from_two_sections() -> None:
@@ -236,20 +237,18 @@ def test_get_townships_expands_numeric_meridian_name(
     description = plss.PLSSDescription(3, "", "S", 8, "", "W")
     response = {
         "type": "FeatureCollection",
-        "features": [
-            {
-                "type": "Feature",
-                "properties": {
-                    "STATEABBR": "MS",
-                    "PRINMERCD": "25",
-                    "PRINMER": "25",
-                    "TWNSHPFRAC": "0",
-                    "RANGEFRAC": "0",
-                    "PLSSID": "MS250030S0080W0",
-                },
-                "geometry": _polygon(-88.84, 30.73, -88.73, 30.83),
-            }
-        ],
+        "features": [{
+            "type": "Feature",
+            "properties": {
+                "STATEABBR": "MS",
+                "PRINMERCD": "25",
+                "PRINMER": "25",
+                "TWNSHPFRAC": "0",
+                "RANGEFRAC": "0",
+                "PLSSID": "MS250030S0080W0",
+            },
+            "geometry": _polygon(-88.84, 30.73, -88.73, 30.83),
+        }],
     }
     monkeypatch.setattr(plss, "_get_api_data", Mock(return_value=json.dumps(response)))
 
@@ -414,18 +413,14 @@ def test_section_lookup_zero_pads_ordinary_section_numbers(
         section=3,
     )
     get_data = Mock(
-        return_value=json.dumps(
-            {
-                "type": "FeatureCollection",
-                "features": [
-                    {
-                        "type": "Feature",
-                        "properties": {},
-                        "geometry": _polygon(-122, 37, -121.99, 37.01),
-                    }
-                ],
-            }
-        )
+        return_value=json.dumps({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {},
+                "geometry": _polygon(-122, 37, -121.99, 37.01),
+            }],
+        })
     )
     monkeypatch.setattr(plss, "_get_api_data", get_data)
 

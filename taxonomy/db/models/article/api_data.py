@@ -55,15 +55,13 @@ def clear_doi_cache(doi: str) -> None:
 def clear_crossref_memory_caches() -> None:
     """Drop in-process CrossRef caches without deleting persistent URL-cache rows."""
     get_doi_json.cache_clear()
-    clear_memory_cache(
-        {
-            CacheDomain.doi,
-            CacheDomain.crossref_openurl,
-            CacheDomain.crossref_search_by_journal,
-            CacheDomain.doi_resolution,
-            CacheDomain.is_doi_valid,
-        }
-    )
+    clear_memory_cache({
+        CacheDomain.doi,
+        CacheDomain.crossref_openurl,
+        CacheDomain.crossref_search_by_journal,
+        CacheDomain.doi_resolution,
+        CacheDomain.is_doi_valid,
+    })
 
 
 @cached(CacheDomain.doi)

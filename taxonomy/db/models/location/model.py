@@ -152,17 +152,15 @@ def merge_location_data(source: Location, target: Location) -> None:
 
     target_tags = tuple(target.tags or ())
     merged_tags = tuple(
-        sorted(
-            {
-                *target_tags,
-                *(
-                    tag
-                    for tag in source.tags or ()
-                    if coordinates_merged
-                    or not models.tags.is_coordinate_provenance_tag(tag)
-                ),
-            }
-        )
+        sorted({
+            *target_tags,
+            *(
+                tag
+                for tag in source.tags or ()
+                if coordinates_merged
+                or not models.tags.is_coordinate_provenance_tag(tag)
+            ),
+        })
     )
     if merged_tags != target_tags:
         print(f"adding {len(merged_tags) - len(target_tags)} tag(s) from {source}")

@@ -1921,11 +1921,9 @@ def get_string_cleanup_options(obj: object) -> frozenset[StringCleanupOption]:
             meta for meta in obj.__metadata__ if isinstance(meta, StringCleanupOption)
         )
     if origin is types.UnionType:
-        return frozenset().union(
-            *(
-                get_string_cleanup_options(elt)
-                for elt in get_args(obj)
-                if elt is not types.NoneType
-            )
-        )
+        return frozenset().union(*(
+            get_string_cleanup_options(elt)
+            for elt in get_args(obj)
+            if elt is not types.NoneType
+        ))
     return frozenset()

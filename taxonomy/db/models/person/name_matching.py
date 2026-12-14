@@ -225,9 +225,10 @@ def author_name_matches_person(external: VirtualPerson, person: Person) -> bool:
     if (
         _has_abbreviated_name_part(external) or _has_abbreviated_name_part(person)
     ) and _full_name_initials(external) == _full_name_initials(person):
-        shared_full_tokens = {
-            token for token in external_significant if len(token) > 1
-        } & {token for token in person_significant if len(token) > 1}
+        shared_full_tokens = (
+            {token for token in external_significant if len(token) > 1}
+            & {token for token in person_significant if len(token) > 1}
+        )
         if shared_full_tokens:
             return True
     if person.suffix and sorted(_full_name_tokens(external)) == sorted(
@@ -326,9 +327,10 @@ def _unsplit_name_matches_person(name: str, person: Person) -> bool:
             return True
     external_initials = sorted(token[0] for token in external_tokens)
     person_initials = sorted(token[0] for token in person_tokens)
-    shared_full_tokens = {token for token in external_tokens if len(token) > 1} & {
-        token for token in person_tokens if len(token) > 1
-    }
+    shared_full_tokens = (
+        {token for token in external_tokens if len(token) > 1}
+        & {token for token in person_tokens if len(token) > 1}
+    )
     return external_initials == person_initials and bool(shared_full_tokens)
 
 

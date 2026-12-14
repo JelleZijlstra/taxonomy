@@ -58,14 +58,12 @@ class FakeZenodo:
         self.draft["files"] = [
             file for file in self.draft["files"] if file["filename"] != name
         ]
-        self.draft["files"].append(
-            {
-                "id": f"id-{name}",
-                "filename": name,
-                "filesize": len(data),
-                "checksum": digest(data),
-            }
-        )
+        self.draft["files"].append({
+            "id": f"id-{name}",
+            "filename": name,
+            "filesize": len(data),
+            "checksum": digest(data),
+        })
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = unquote(request.url.path)

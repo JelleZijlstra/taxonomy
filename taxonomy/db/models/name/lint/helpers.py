@@ -15,13 +15,11 @@ def get_parent(nam: Name, rank: Rank = Rank.genus) -> Taxon | None:
 
 
 def fix_type_specimen_link(url: str) -> str:
-    if url.startswith(
-        (
-            "http://arctos.database.museum/",
-            "http://researcharchive.calacademy.org/",
-            "http://ucmpdb.berkeley.edu/cgi/",
-        )
-    ):
+    if url.startswith((
+        "http://arctos.database.museum/",
+        "http://researcharchive.calacademy.org/",
+        "http://ucmpdb.berkeley.edu/cgi/",
+    )):
         return url.replace("http://", "https://")
     return url
 

@@ -370,21 +370,19 @@ def test_builder_validates_verbatim_genus_parent(
         tags=(
             []
             if problem == "no_verbatim_parent"
-            else [
-                {
-                    "tag": "VerbatimParent",
-                    "arguments": {
-                        "ce": {
-                            "model": "ClassificationEntry",
-                            "ref": (
-                                "ce:other:genus"
-                                if problem == "unknown_ref"
-                                else auxiliary.ref
-                            ),
-                        }
-                    },
-                }
-            ]
+            else [{
+                "tag": "VerbatimParent",
+                "arguments": {
+                    "ce": {
+                        "model": "ClassificationEntry",
+                        "ref": (
+                            "ce:other:genus"
+                            if problem == "unknown_ref"
+                            else auxiliary.ref
+                        ),
+                    }
+                },
+            }]
         ),
     )
     if expected_error is not None:
