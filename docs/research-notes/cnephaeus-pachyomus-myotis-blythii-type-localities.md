@@ -83,6 +83,27 @@ _Allen's Indian Mail_ for 1854 reported the death of "Capt. W. J. E. Boys, 6th L
 Almorah, now Almora in Uttarakhand, on 21 March 1854; official notices in the same
 volume recorded the appointment of his successors.
 
+Boys collected beetles at both Nusseerabad and Almorah. His account of _Paussus_
+appeared under the name "Capt. W. J. E. Boyes, 6th Light Cavalry"
+([Boyes, 1843:421](https://upload.wikimedia.org/wikipedia/commons/a/ae/Journal_of_the_Asiatic_Society_of_Bengal_Vol_12_Part_1.pdf#page=475)).
+[Westwood (1845:179)](https://upload.wikimedia.org/wikipedia/commons/a/ab/Arcana_entomologica%3B_or%2C_Illustrations_of_new%2C_rare%2C_and_interesting_insects_%28IA_arcanaentomologi02west%29.pdf#page=189)
+cited the first entry by page and figure number and thanked Captain Boys for sending him
+the specimen.
+
+In this entry, dated at Mhow on 19 July 1839, Boys compared a beetle taken near Mhow
+with "the one I captured at Nusseerabad"
+([Boyes, 1843:426–427](https://upload.wikimedia.org/wikipedia/commons/a/ae/Journal_of_the_Asiatic_Society_of_Bengal_Vol_12_Part_1.pdf#page=480)).
+He did not date the Nusseerabad capture. In entries dated at Almorah on 29 and 30 July
+1842, he described catching beetles attracted to the lights at his table
+([pp. 434–435](https://upload.wikimedia.org/wikipedia/commons/a/ae/Journal_of_the_Asiatic_Society_of_Bengal_Vol_12_Part_1.pdf#page=488)).
+
+On 2 June 1845 the Entomological Society heard an extract from a letter from Boys to
+Westwood. The
+[report of the meeting (1846:354–355)](https://www.biodiversitylibrary.org/partpdf/23279#page=4)
+mentions _Lucanus_ that Boys obtained near Almorah and a _Megacephala_ he caught at
+Nusseerabad. These records predate the registration of the types of _pachyomus_ and
+_blythii_ at the British Museum, but do not establish where either bat was collected.
+
 Zoological specimens associated with Boys include:
 
 - The _Nyctinomus plicatus_ specimens from Ludhiana, Punjab, discussed above
@@ -150,6 +171,14 @@ distributions and Boys's association with specimens from several localities.
   [1849](https://archive.org/details/eastindiaregister1849-2e), and
   [1854](https://archive.org/details/dli.ministry.12158), service-list context for
   William John Edward Boys.
+- [Boyes (1843)](https://upload.wikimedia.org/wikipedia/commons/a/ae/Journal_of_the_Asiatic_Society_of_Bengal_Vol_12_Part_1.pdf#page=475),
+  _Extract from Note Book regarding the Genus Paussus_, Journal of the Asiatic Society
+  of Bengal 12:421–437.
+- [Westwood (1845:179)](https://upload.wikimedia.org/wikipedia/commons/a/ab/Arcana_entomologica%3B_or%2C_Illustrations_of_new%2C_rare%2C_and_interesting_insects_%28IA_arcanaentomologi02west%29.pdf#page=189),
+  _Arcana Entomologica_, vol. 2, attribution of Boyes's first _Paussus_ specimen to
+  Captain Boys.
+- [Entomological Society (1846:354–355)](https://doi.org/10.1080/037454809496596),
+  report of a letter from Boys to Westwood.
 - [_Allen's Indian Mail_ (1854)](https://archive.org/details/allensindianmail1854),
   death notice for Capt. W. J. E. Boys at Almorah on 21 March 1854.
 - [1911 _Encyclopaedia Britannica_ entry for Nasirabad](https://en.wikisource.org/wiki/1911_Encyclop%C3%A6dia_Britannica/Nasirabad),
