@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from taxonomy.apis import zoobank
+from taxonomy.applicator import generic, library_merge
 from taxonomy.db.constants import ArticleKind, ArticleType
 from taxonomy.db.models.article import (
     Article,
@@ -31,6 +32,37 @@ def test_clear_zoobank_caches_is_adt_callback() -> None:
     callbacks = article.get_adt_callbacks()
 
     assert callbacks["clear_zoobank_caches"] == article.clear_zoobank_caches
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_consolidate_copy_callback(
+    monkeypatch: pytest.MonkeyPatch, *, confirm: bool
+) -> None:
+    preferred = Article.virtual(name="Final.pdf", kind=ArticleKind.reference)
+    preferred._clirm_virtual_values["id"] = 2
+    copy = Article.virtual(
+        name="Proof.pdf", kind=ArticleKind.alternative_version, parent=preferred
+    )
+    copy._clirm_virtual_values["id"] = 1
+    guard: dict[str, object] = {"source": {}, "target": {}, "references": {}}
+    snapshot = Mock(return_value=guard)
+    consolidate = Mock()
+    monkeypatch.setattr(library_merge, "snapshot", snapshot)
+    monkeypatch.setattr(library_merge, "consolidate_copy", consolidate)
+    monkeypatch.setattr("taxonomy.getinput.yes_no", lambda *_, **__: confirm)
+
+    callbacks = copy.get_adt_callbacks()
+    assert "make_alternative_version" not in callbacks
+    callbacks["consolidate_copy"]()
+
+    snapshot.assert_called_once_with(copy, preferred)
+    if confirm:
+        row, source, target = consolidate.call_args.args
+        assert row.action == generic.CONSOLIDATE_ARTICLE_COPY
+        assert row.match == guard
+        assert (source, target) == (copy, preferred)
+    else:
+        consolidate.assert_not_called()
 
 
 def test_article_comment_page_title_does_not_expose_filename() -> None:

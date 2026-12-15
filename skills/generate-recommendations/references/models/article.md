@@ -165,17 +165,22 @@ in place, and replaces the part's search index with its selected pages.
 ## Consolidating copies of the same publication
 
 Use the schema-version-2 `consolidate_article_copy` action to consolidate a reviewed
-`alternative_version` into the electronic Article it already points to. Set `object` and
-`target` to their exact ID and name, and populate `guard` with
-`taxonomy.applicator.library_merge.snapshot(source, target)`. Both records must have
-managed preferred files. Evidence should establish the shared publication, including any
+standalone copy into the preferred Article. An `alternative_version` can be consolidated
+into the Article it already points to. Set `object` and `target` to their exact ID and
+name, and populate `guard` with
+`taxonomy.applicator.library_merge.snapshot(source, target)`. The source must have a
+managed primary file. The survivor can have a managed primary file or a managed PDF
+selection, such as pages from an ItemFile. The guard records the selection's backing
+file and page ranges. Evidence should establish the shared publication, including any
 proof-to-final pagination change. A common DOI can accompany evidence from the title,
 byline, venue, and the copies' publication or proof statements.
 
 The preferred Article retains its citation and preferred file. The source becomes a
 redirect and retains its historical fields and file. Its file associations are available
-from the preferred Article's `open_secondary` command. The normal library `check()` can
-retire the redundant source launcher after verifying the preferred launcher.
+from the preferred Article's `open_secondary` command. In the Article shell,
+`consolidate_copy` asks for confirmation and uses the same operation. The normal library
+`check()` can retire the redundant source launcher after verifying the preferred
+launcher.
 
 ## Creation
 

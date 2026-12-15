@@ -543,7 +543,7 @@ class Article(BaseModel):
             "modernize_in_press": self.modernize_in_press,
             "remove": self.remove,
             "merge": self.merge,
-            "make_alternative_version": self.make_alternative_version,
+            "consolidate_copy": self.consolidate_copy,
             "add_child": self.add_child,
             "edittitle": self.edittitle,
             "change_folder": self.change_folder,
@@ -774,17 +774,42 @@ class Article(BaseModel):
                 continue
             target.add_tag(tag)
 
-    def make_alternative_version(self, target: Article | None = None) -> None:
-        """Make this version into an alternative version of another file."""
+    def consolidate_copy(self, target: Article | None = None) -> None:
+        """Retain this file as another copy of a reviewed publication and redirect."""
+        from taxonomy.applicator import generic, library_merge
+
         if target is None:
-            target = self.getter(None).get_one("target> ")
+            if self.kind is ArticleKind.alternative_version:
+                target = self.parent
+            if target is None:
+                target = self.getter(None).get_one("Preferred Article> ")
         if target is None:
             return
-        if self == target:
-            print("Can't merge into yourself")
+        guard = library_merge.snapshot(self, target)
+        if not getinput.yes_no(
+            f"Retain {self.name!r} as another copy of {target.name!r} and redirect its Article?",
+            default=False,
+        ):
             return
-        self.kind = ArticleKind.alternative_version
-        self.parent = target
+        reason = (
+            "Confirmed in the Article shell as another copy of the same publication."
+        )
+        row = generic.Recommendation(
+            line_number=1,
+            action=generic.CONSOLIDATE_ARTICLE_COPY,
+            confidence="high",
+            reason=reason,
+            evidence=(generic.Evidence("review", reason),),
+            object=generic.ObjectSpec("Article", self.id, None, self.name),
+            field=None,
+            match=guard,
+            target=generic.ObjectSpec("Article", target.id, None, target.name),
+            schema_version=2,
+        )
+        try:
+            library_merge.consolidate_copy(row, self, target)
+        except generic.RecommendationError as exc:
+            print(f"Copy consolidation skipped: {exc}")
 
     def change_folder(self, *, folder: Sequence[str] | None = None) -> None:
         if self.kind is not ArticleKind.electronic and not self.has_pdf():

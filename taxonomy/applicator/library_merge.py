@@ -24,18 +24,35 @@ def _fields(obj: LibraryObject) -> dict[str, Any]:
     }
 
 
-def _state(obj: LibraryObject) -> dict[str, Any]:
+def _state(obj: LibraryObject, *, include_backing: bool = False) -> dict[str, Any]:
     file = integration.primary(obj)
-    return {"fields": _fields(obj), "file": file.identity() if file else None}
+    state: dict[str, Any] = {
+        "fields": _fields(obj),
+        "file": file.identity() if file else None,
+    }
+    if (
+        file is None
+        and include_backing
+        and isinstance(obj, Article)
+        and obj.kind in (ArticleKind.reference, ArticleKind.part)
+        and (backing := obj.get_pdf_reference()) is not None
+        and all(ref.file_id is not None for ref in backing.files())
+    ):
+        state["backing"] = backing.cache_key()
+    return state
 
 
 def snapshot(source: LibraryObject, target: LibraryObject) -> dict[str, Any]:
-    """Capture all modeled metadata and each current primary file identity.
+    """Capture modeled metadata, primary files, and any preferred PDF selection.
 
     References stay on the source redirect until ordinary reference lint moves them;
     no reference is deleted or rewritten by these actions themselves.
     """
-    return {"source": _state(source), "target": _state(target), "references": {}}
+    return {
+        "source": _state(source),
+        "target": _state(target, include_backing=True),
+        "references": {},
+    }
 
 
 def _preview(
@@ -63,16 +80,19 @@ def _preview(
     left, right = copies
     if isinstance(left, Article) and isinstance(right, Article):
         if consolidate:
-            if (
-                left.kind is not ArticleKind.alternative_version
-                or left.parent is None
-                or left.parent.id != target.id
+            if left.kind is ArticleKind.alternative_version and (
+                left.parent is None or left.parent.id != target.id
             ):
                 raise generic.RecommendationError(
                     "copy must already be linked to its preferred Article"
                 )
+            if not left.kind.is_electronic():
+                raise generic.RecommendationError(
+                    "copy consolidation requires a standalone source Article"
+                )
             left.kind = ArticleKind.redirect
             left.path = None
+            left.parent = right
         else:
             left.merge(right)
     elif isinstance(left, ItemFile) and isinstance(right, ItemFile):
@@ -112,19 +132,34 @@ def plan(
     ):
         raise generic.RecommendationError("merge does not accept alternative versions")
     for role in ("source", "target"):
-        if set(guard[role]) != {"fields", "file"} or not isinstance(
+        required_keys = {"fields", "file"}
+        if consolidate and role == "target" and "backing" in guard[role]:
+            required_keys.add("backing")
+        if set(guard[role]) != required_keys or not isinstance(
             guard[role]["fields"], dict
         ):
             raise generic.RecommendationError("merge requires metadata and file guards")
     if consolidate:
+        target_guard = guard["target"]
         if (
             not isinstance(source, Article)
             or not isinstance(target, Article)
-            or target.kind is not ArticleKind.electronic
-            or not all(guard[role]["file"] for role in ("source", "target"))
+            or not guard["source"]["file"]
+            or not (
+                (
+                    target.kind is ArticleKind.electronic
+                    and target_guard["file"]
+                    and "backing" not in target_guard
+                )
+                or (
+                    target.kind in (ArticleKind.reference, ArticleKind.part)
+                    and target_guard["file"] is None
+                    and isinstance(target_guard.get("backing"), str)
+                )
+            )
         ):
             raise generic.RecommendationError(
-                "copy consolidation requires two managed files and an electronic survivor"
+                "copy consolidation requires a managed source file and a managed survivor document"
             )
     elif (
         not guard["source"]["file"]
@@ -132,8 +167,11 @@ def plan(
     ):
         raise generic.RecommendationError("merge requires identical primary files")
     for obj, role in ((source, "source"), (target, "target")):
-        if _state(obj)["file"] != guard[role]["file"]:
+        current = _state(obj, include_backing=consolidate and role == "target")
+        if current["file"] != guard[role]["file"]:
             raise generic.RecommendationError(f"merge {role} primary file changed")
+        if current.get("backing") != guard[role].get("backing"):
+            raise generic.RecommendationError(f"merge {role} PDF selection changed")
     proposed_source, proposed_target = _preview(
         source, target, guard, consolidate=consolidate
     )
