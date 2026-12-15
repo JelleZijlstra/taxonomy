@@ -206,6 +206,34 @@ Vietnamese material of [Kruskop & Vasenkov (2016)](/a/28926).
 figure, _N. labiata_ from China, the Philippines, and Vietnam forms the basal lineage of
 sampled _Nyctalus_, sister to the remaining _Nyctalus_ species.
 
+[Çetintürk et al. (2026)](https://doi.org/10.1038/s41598-026-46786-2) suggested that
+_plancyi_ might be a subspecies of _N. noctula_ because the two mitochondrial genomes
+they compared were nearly identical. However, both appear to belong to the eastern
+lineage.
+[Benda et al. (2016: 322, appendix II)](https://nm.cz/admin/files/PM/download/zivotopisy-publikace/benda2014/2016/Benda2016ac_Pipistrellus_dhofarensis.pdf#page=22)
+already listed the sequence used for "_N. noctula_",
+[KP273590.1](https://www.ncbi.nlm.nih.gov/nuccore/KP273590.1), as _N. plancyi_ (China
+5). The GenBank record gives no voucher or collecting locality, but all 955 bases of its
+ND1 sequence match a Chinese _N. plancyi_
+([EU005651.1](https://www.ncbi.nlm.nih.gov/nuccore/EU005651.1)) exactly. Over the same
+interval the sequence used for _N. plancyi_ in the 2026 study,
+[MG603757.1](https://www.ncbi.nlm.nih.gov/nuccore/MG603757.1), matches a different
+Chinese _plancyi_ sequence
+([EU005650.1](https://www.ncbi.nlm.nih.gov/nuccore/EU005650.1)).
+
+Across the 13 mitochondrial protein-coding genes, KP273590 and MG603757 differ at 34 of
+11,401 sites (0.30%). Each differs at 15.9–16.0% of sites from the two Danish _N.
+noctula_ ([MN122876.1](https://www.ncbi.nlm.nih.gov/nuccore/MN122876.1) and
+[MN122907.1](https://www.ncbi.nlm.nih.gov/nuccore/MN122907.1);
+[DM35](https://www.ncbi.nlm.nih.gov/biosample/SAMN14333372) and
+[DM12](https://www.ncbi.nlm.nih.gov/biosample/SAMN14333255) in the
+[DNAmark dataset](https://doi.org/10.1002/edn3.138), respectively), which differ from
+each other at only 20 sites. These are raw counts, not the distances reported in the
+paper. The genes were aligned by their annotated starts. Overlaps count in both genes,
+and the two extra codons in the Danish ND5 sequences (bases 73–78) were omitted. Thus
+the comparison in Çetintürk et al. does not test divergence between _plancyi_ and
+western _N. noctula_, nor does it help identify _labiatus_ from Nepal.
+
 ## Morphology
 
 [Bates & Harrison (1997)](/a/27903) treated Indian-subcontinent specimens as _N. noctula
