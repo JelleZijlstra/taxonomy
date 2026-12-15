@@ -206,6 +206,14 @@ Vietnamese material of [Kruskop & Vasenkov (2016)](/a/28926).
 figure, _N. labiata_ from China, the Philippines, and Vietnam forms the basal lineage of
 sampled _Nyctalus_, sister to the remaining _Nyctalus_ species.
 
+[Çetintürk et al. (2026)](/a/72808) suggested that _plancyi_ might be a subspecies of
+_N. noctula_ based on two nearly identical mitochondrial genomes. Both appear to be
+_plancyi_. [Benda et al. (2016: 322)](/a/30050) had already listed the putative _N.
+noctula_ (KP273590) as _N. plancyi_. At ND1, KP273590 and the other genome (MG603757)
+each match a different Chinese _plancyi_ sequence (EU005651 and EU005650, respectively)
+across all 955 bases. The comparison therefore tells us little about divergence from
+western _N. noctula_ or the identity of _labiatus_ from Nepal.
+
 ## Morphology
 
 [Bates & Harrison (1997)](/a/27903) treated Indian-subcontinent specimens as _N. noctula
