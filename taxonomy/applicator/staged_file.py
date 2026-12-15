@@ -640,9 +640,9 @@ def _execute_replacement(
         if (current.sha256, current.size_bytes) == (row.file.sha256, row.file.size):
             refresh_article(article)
             return
-        if (current.sha256, current.size_bytes) != (
-            spec.old_file.sha256,
-            spec.old_file.size,
+        if (
+            (current.sha256, current.size_bytes)
+            != (spec.old_file.sha256, spec.old_file.size)
         ):
             raise RecommendationError("Preferred file changed after planning")
         _check_file(

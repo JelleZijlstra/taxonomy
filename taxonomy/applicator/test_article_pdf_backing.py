@@ -60,14 +60,12 @@ def test_attach_pdf_backing_guards_and_retry(monkeypatch: pytest.MonkeyPatch) ->
                         "sha256": file.sha256,
                     }
                 },
-                "segments": [
-                    {
-                        "source": "I",
-                        "start_page": 2,
-                        "end_page": 3,
-                        "locator": "Pl. I-2",
-                    }
-                ],
+                "segments": [{
+                    "source": "I",
+                    "start_page": 2,
+                    "end_page": 3,
+                    "locator": "Pl. I-2",
+                }],
             },
         },
         1,

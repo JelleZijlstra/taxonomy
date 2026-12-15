@@ -173,9 +173,10 @@ def test_linter_error_preserves_ignore() -> None:
 
     messages = list(lint.run(obj, LintConfig(autofix=True, interactive=False)))
 
-    assert [str(message) for message in messages] == [
-        "error running problem linter: broken linter"
-    ]
+    assert (
+        [str(message) for message in messages]
+        == ["error running problem linter: broken linter"]
+    )
     assert obj.tags == [FakeIgnore("problem", "earlier review")]
 
 

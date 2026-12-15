@@ -28,7 +28,8 @@ import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar, cast
@@ -522,9 +523,10 @@ def dup_citation_groups() -> list[dict[object, list[CitationGroup]]]:
     for cg in CitationGroup.select_valid():
         if cg.type == constants.ArticleType.REDIRECT:
             continue
-        issns = {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSN)} | {
-            tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSNOnline)
-        }
+        issns = (
+            {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSN)}
+            | {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSNOnline)}
+        )
         key = (helpers.simplify_string(cg.name), tuple(sorted(issns)))
         cgs[key].append(cg)
     return [cgs]
@@ -545,17 +547,15 @@ def dup_taxa() -> list[dict[str, list[Taxon]]]:
         if txn.rank == Rank.subgenus and taxa[txn.valid_name]:
             continue
         taxa[txn.valid_name].append(txn)
-    return [
-        {
-            label: [
-                t
-                for t in ts
-                if t.base_name.nomenclature_status != NomenclatureStatus.preoccupied
-            ]
-            for label, ts in taxa.items()
-            if len(ts) > 1
-        }
-    ]
+    return [{
+        label: [
+            t
+            for t in ts
+            if t.base_name.nomenclature_status != NomenclatureStatus.preoccupied
+        ]
+        for label, ts in taxa.items()
+        if len(ts) > 1
+    }]
 
 
 @_duplicate_finder
@@ -703,11 +703,10 @@ class ScoreHolder:
             print(f"{taxon}: {num_missing}/{total}")
 
     def completion_rate(self) -> None:
-        fields = {field for data in self.data.values() for field in data} - {
-            "total",
-            "count",
-            "score",
-        }
+        fields = (
+            {field for data in self.data.values() for field in data}
+            - {"total", "count", "score"}
+        )
         counts: dict[str, int] = defaultdict(int)
         for data in self.data.values():
             for field_name in fields:
@@ -1711,13 +1710,11 @@ def most_common_unchecked_names(
             if max_num_names is not None:
                 name_counter[person.family_name] += 1
     if max_num_names is not None:
-        counter = Counter(
-            {
-                family_name: count
-                for family_name, count in counter.items()
-                if name_counter[family_name] <= max_num_names
-            }
-        )
+        counter = Counter({
+            family_name: count
+            for family_name, count in counter.items()
+            if name_counter[family_name] <= max_num_names
+        })
     for value, count in counter.most_common(num_to_display):
         print(value, count)
     return counter
@@ -1924,13 +1921,11 @@ def check_expected_base_name() -> Iterable[Taxon]:
 @command
 def fix_justified_emendations() -> None:
     query = Name.select_valid().filter(
-        Name.nomenclature_status.is_in(
-            (
-                NomenclatureStatus.as_emended,
-                NomenclatureStatus.justified_emendation,
-                NomenclatureStatus.incorrect_original_spelling,
-            )
-        )
+        Name.nomenclature_status.is_in((
+            NomenclatureStatus.as_emended,
+            NomenclatureStatus.justified_emendation,
+            NomenclatureStatus.incorrect_original_spelling,
+        ))
     )
     run_linter_and_fix(Name, models.name.lint.tags.check_justified_emendations, query)
 
@@ -2122,16 +2117,14 @@ def _get_lint_report_objects(
         if codes is not None:
             cfg = LintConfig(autofix=True, interactive=False, include_object=True)
             issues = list(obj.general_lint(cfg))
-            obj_codes = {
+            obj_codes = {(
                 (
-                    (
-                        issue.code
-                        if isinstance(issue, LintIssue) and issue.code is not None
-                        else "uncoded"
-                    )
-                    for issue in issues
+                    issue.code
+                    if isinstance(issue, LintIssue) and issue.code is not None
+                    else "uncoded"
                 )
-            }
+                for issue in issues
+            )}
             if not (codes & obj_codes):
                 continue
         yield obj
@@ -3251,12 +3244,10 @@ def report_missing_requiredness(
         f"{affected}/{checked} names have missing requirements at the selected levels"
     )
     print(f"{sum(map(len, missing.values()))} missing obligations")
-    getinput.print_table(
-        [
-            ["Requirement", "Missing names"],
-            *[[label, str(len(names))] for label, names in rows],
-        ]
-    )
+    getinput.print_table([
+        ["Requirement", "Missing names"],
+        *[[label, str(len(names))] for label, names in rows],
+    ])
     if show_names:
         for label, names in rows:
             getinput.print_header(label)
@@ -3677,7 +3668,7 @@ class OriginalCitationInventory:
     with_structured_verbatim_citation_url: int
     with_original_citation_search: int
     remaining: int
-    remaining_names: list[Name] = field(repr=False)
+    remaining_names: list[Name] = dataclass_field(repr=False)
 
 
 @command
@@ -3762,8 +3753,8 @@ def fill_in_type_localities() -> None:
 class _TagCount:
     total: int = 0
     unique_objs: int = 0
-    field_to_presence: Counter[str] = field(default_factory=Counter)
-    field_to_counts: dict[str, Counter[object]] = field(
+    field_to_presence: Counter[str] = dataclass_field(default_factory=Counter)
+    field_to_counts: dict[str, Counter[object]] = dataclass_field(
         default_factory=lambda: defaultdict(Counter)
     )
 

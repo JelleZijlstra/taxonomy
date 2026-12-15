@@ -158,9 +158,9 @@ def test_cli_registration_review_and_virtual_preview(
     assert renamed.path == data["values"]["path"]
     assert redirect.kind is ArticleKind.redirect and redirect.parent == renamed
     assert not redirect.missing_virtual_fields
-    assert (article.name, article.path) == (
-        data["match"]["name"],
-        data["match"]["path"],
+    assert (
+        (article.name, article.path)
+        == (data["match"]["name"], data["match"]["path"])
     )
 
 
@@ -256,9 +256,9 @@ def test_apply_launchers_redirects_and_retry(
     if collision:
         with pytest.raises(ConflictError):
             article_placement.execute(planned, apply=True, find=find)
-        assert (article.name, article.path) == (
-            data["match"]["name"],
-            data["match"]["path"],
+        assert (
+            (article.name, article.path)
+            == (data["match"]["name"], data["match"]["path"])
         )
         assert old.exists() and Launcher.read(target, uuid).article_id == 43
         assert len(objects) == 1
@@ -426,14 +426,12 @@ def test_companion_metadata_update_and_references_survive_rename_retry(
     update_data = row_data(article)
     update_data.update(
         action="update_object",
-        changes=[
-            {
-                "operation": "set",
-                "field": "title",
-                "old_value": None,
-                "new_value": "Reviewed title",
-            }
-        ],
+        changes=[{
+            "operation": "set",
+            "field": "title",
+            "old_value": None,
+            "new_value": "Reviewed title",
+        }],
     )
     update = generic.parse_recommendation(update_data, 2)
     rows = [relocation, update] if rename_first else [update, relocation]

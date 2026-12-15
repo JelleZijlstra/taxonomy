@@ -209,44 +209,42 @@ def test_snapshot_cleanup_sees_new_ces_creates_variant_and_transfers_details(
         ),
         ("original", "Mus testus", "species", 10, 1, None, "Quoted type locality"),
     ]:
-        rows.append(
-            {
-                "schema_version": 2,
-                "action": "create_object",
-                "confidence": "high",
-                "reason": "Regression fixture",
-                "evidence": [{"kind": "source", "text": "Fixture"}],
-                "object": {"model": "ClassificationEntry", "ref": ref, "label": name},
-                "match": {
-                    "article": {
-                        "model": "Article",
-                        "id": article,
-                        "label": f"Source {1800 if article == 10 else 1900}",
-                    },
-                    "name": name,
-                    "rank": rank,
-                    "page": "1",
-                    "parent": parent,
+        rows.append({
+            "schema_version": 2,
+            "action": "create_object",
+            "confidence": "high",
+            "reason": "Regression fixture",
+            "evidence": [{"kind": "source", "text": "Fixture"}],
+            "object": {"model": "ClassificationEntry", "ref": ref, "label": name},
+            "match": {
+                "article": {
+                    "model": "Article",
+                    "id": article,
+                    "label": f"Source {1800 if article == 10 else 1900}",
                 },
-                "values": {
-                    "article": {
-                        "model": "Article",
-                        "id": article,
-                        "label": f"Source {1800 if article == 10 else 1900}",
-                    },
-                    "mapped_name": {
-                        "model": "Name",
-                        "id": mapped_name,
-                        "label": "Mus testus" if mapped_name == 1 else "Rattus",
-                    },
-                    "name": name,
-                    "rank": rank,
-                    "page": "1",
-                    "parent": parent,
-                    "type_locality": locality,
+                "name": name,
+                "rank": rank,
+                "page": "1",
+                "parent": parent,
+            },
+            "values": {
+                "article": {
+                    "model": "Article",
+                    "id": article,
+                    "label": f"Source {1800 if article == 10 else 1900}",
                 },
-            }
-        )
+                "mapped_name": {
+                    "model": "Name",
+                    "id": mapped_name,
+                    "label": "Mus testus" if mapped_name == 1 else "Rattus",
+                },
+                "name": name,
+                "rank": rank,
+                "page": "1",
+                "parent": parent,
+                "type_locality": locality,
+            },
+        })
     (root / "recommendations.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in rows)
     )
@@ -321,16 +319,14 @@ def test_simulation_launcher_keeps_parent_readonly_and_discards_snapshot(
     manifest.write_text(
         ""
         if invalid
-        else json.dumps(
-            {
-                "schema_version": 2,
-                "action": "manual_review",
-                "confidence": "high",
-                "reason": "Fixture manual decision",
-                "evidence": [{"kind": "source", "text": "Fixture"}],
-                "object": {"model": "Name", "id": 1, "label": "Mus testus"},
-            }
-        )
+        else json.dumps({
+            "schema_version": 2,
+            "action": "manual_review",
+            "confidence": "high",
+            "reason": "Fixture manual decision",
+            "evidence": [{"kind": "source", "text": "Fixture"}],
+            "object": {"model": "Name", "id": 1, "label": "Mus testus"},
+        })
         + "\n"
     )
     monkeypatch.setattr(
@@ -424,33 +420,31 @@ def test_simulation_reads_shared_item_pdf_and_indexes_privately(
 
     manifest = tmp_path / "recommendations.jsonl"
     manifest.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "action": "create_article",
-                "confidence": "high",
-                "reason": "The paper is contained in the volume.",
-                "evidence": [{"kind": "first_page", "text": "Shared cache test text"}],
-                "article": {
-                    "name": "Shared cache test",
-                    "type": "JOURNAL",
-                    "fields": {
-                        "year": "1900",
-                        "title": "Shared cache test",
-                        "volume": "1",
-                        "start_page": "1",
-                        "end_page": "1",
-                    },
-                    "authors": [{"family_name": "Smith", "given_names": "John"}],
-                    "citation_group": {"id": 1, "name": "Test Journal"},
-                    "backing": {
-                        "item_file": {"id": 1, "filename": "volume.pdf"},
-                        "start_page": 1,
-                        "end_page": 1,
-                    },
+        json.dumps({
+            "schema_version": 1,
+            "action": "create_article",
+            "confidence": "high",
+            "reason": "The paper is contained in the volume.",
+            "evidence": [{"kind": "first_page", "text": "Shared cache test text"}],
+            "article": {
+                "name": "Shared cache test",
+                "type": "JOURNAL",
+                "fields": {
+                    "year": "1900",
+                    "title": "Shared cache test",
+                    "volume": "1",
+                    "start_page": "1",
+                    "end_page": "1",
                 },
-            }
-        )
+                "authors": [{"family_name": "Smith", "given_names": "John"}],
+                "citation_group": {"id": 1, "name": "Test Journal"},
+                "backing": {
+                    "item_file": {"id": 1, "filename": "volume.pdf"},
+                    "start_page": 1,
+                    "end_page": 1,
+                },
+            },
+        })
         + "\n"
     )
     monkeypatch.setattr(

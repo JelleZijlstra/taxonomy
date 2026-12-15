@@ -175,16 +175,14 @@ def plan(row: generic.Recommendation, article: Article) -> generic.PlannedAction
 
 def _updated_tags(article: Article, ranges: Ranges) -> tuple[ArticleTag, ...]:
     return tuple(
-        sorted(
-            [
-                *(
-                    tag
-                    for tag in article.tags
-                    if not isinstance(tag, ArticleTag.AuxiliaryPageRange)
-                ),
-                *(ArticleTag.AuxiliaryPageRange(start, end) for start, end in ranges),
-            ]
-        )
+        sorted([
+            *(
+                tag
+                for tag in article.tags
+                if not isinstance(tag, ArticleTag.AuxiliaryPageRange)
+            ),
+            *(ArticleTag.AuxiliaryPageRange(start, end) for start, end in ranges),
+        ])
     )
 
 

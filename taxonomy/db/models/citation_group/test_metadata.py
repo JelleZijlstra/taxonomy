@@ -154,10 +154,10 @@ def test_all_existing_identifiers_must_agree(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(nlmcatalog, "search", search)
     cg = group("Example", T.ISSN("0022-1503"), T.ISSNOnline("1937-2418"))
     assert list(lint.populate_abbreviated_title.linter(cg, LintConfig())) == []
-    assert [call.kwargs for call in search.call_args_list] == [
-        {"issn": "0022-1503"},
-        {"issn": "1937-2418"},
-    ]
+    assert (
+        [call.kwargs for call in search.call_args_list]
+        == [{"issn": "0022-1503"}, {"issn": "1937-2418"}]
+    )
 
 
 def test_metadata_warns_without_replacing_identifiers(

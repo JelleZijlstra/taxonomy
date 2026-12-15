@@ -574,9 +574,10 @@ def test_edit_lookup_filters_in_memory_migration_records(
         )
     with library.migration_operations():
         records = library.operation_records(edits_only=True)
-        assert [(path.name, data["kind"]) for path, data in records] == [
-            ("old-uuid.json", "edit")
-        ]
+        assert (
+            [(path.name, data["kind"]) for path, data in records]
+            == [("old-uuid.json", "edit")]
+        )
 
 
 def test_check_new_defaults_to_fast_lint_and_restores_shell_settings(

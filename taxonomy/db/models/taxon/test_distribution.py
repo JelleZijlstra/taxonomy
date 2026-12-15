@@ -40,14 +40,10 @@ def test_more_specific_regional_status_overrides_broad_status() -> None:
     continent = _region("North America")
     country = _region("Canada", continent)
     source = _source()
-    taxon = _taxon(
-        (
-            TaxonTag.RegionalPresence(
-                continent, DistributionPresence.extirpated, source
-            ),
-            TaxonTag.RegionalPresence(country, DistributionPresence.resident, source),
-        )
-    )
+    taxon = _taxon((
+        TaxonTag.RegionalPresence(continent, DistributionPresence.extirpated, source),
+        TaxonTag.RegionalPresence(country, DistributionPresence.resident, source),
+    ))
 
     tag = get_effective_regional_tag(taxon, country, TaxonTag.RegionalPresence)
 
@@ -92,12 +88,10 @@ def test_infraspecific_regional_status_overrides_species_status() -> None:
 def test_conflicting_statuses_for_same_region_are_linted() -> None:
     region = _region("Canada")
     source = _source()
-    taxon = _taxon(
-        (
-            TaxonTag.RegionalOrigin(region, DistributionOrigin.native, source),
-            TaxonTag.RegionalOrigin(region, DistributionOrigin.introduced, source),
-        )
-    )
+    taxon = _taxon((
+        TaxonTag.RegionalOrigin(region, DistributionOrigin.native, source),
+        TaxonTag.RegionalOrigin(region, DistributionOrigin.introduced, source),
+    ))
 
     messages = list(check_regional_distribution_tags(taxon, LintConfig()))
 

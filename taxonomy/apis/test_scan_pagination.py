@@ -67,14 +67,12 @@ def test_bavarian_iiif_uses_printed_labels_and_caches_by_scan(
     payload = {
         "@id": manifest,
         "@type": "sc:Manifest",
-        "sequences": [
-            {
-                "canvases": [
-                    {"@id": f"{base}/canvas/{i}", "label": label}
-                    for i, label in enumerate(labels, start=1)
-                ]
-            }
-        ],
+        "sequences": [{
+            "canvases": [
+                {"@id": f"{base}/canvas/{i}", "label": label}
+                for i, label in enumerate(labels, start=1)
+            ]
+        }],
     }
     get = Mock(
         return_value=httpx.Response(
@@ -146,16 +144,12 @@ def test_bavarian_iiif_issue_uses_the_bound_volume_canvas(
                 json={
                     "@id": manifest,
                     "@type": "sc:Manifest",
-                    "sequences": [
-                        {
-                            "canvases": [
-                                {
-                                    "@id": f"{base}/{volume}/canvas/155",
-                                    "label": "298 (0155)",
-                                }
-                            ]
-                        }
-                    ],
+                    "sequences": [{
+                        "canvases": [{
+                            "@id": f"{base}/{volume}/canvas/155",
+                            "label": "298 (0155)",
+                        }]
+                    }],
                 },
             )
         ),
@@ -191,16 +185,14 @@ def test_google_books_uses_viewer_labels_and_caches_by_volume(
 ) -> None:
     url = "https://books.google.com/books?id=scan"
     get = Mock(
-        return_value=_google_response(
-            [
-                _google_viewer_page("PR4", "iv", 4),
-                _google_viewer_page("PA1", "1", 7),
-                _google_viewer_page("PA2", "2", 8, flags=0),
-                _google_viewer_page("PA3", "3", 9),
-                _google_viewer_page("RA1-PA1", "1", 20),
-                _google_viewer_page("RA1-PA2", "2", 21),
-            ]
-        )
+        return_value=_google_response([
+            _google_viewer_page("PR4", "iv", 4),
+            _google_viewer_page("PA1", "1", 7),
+            _google_viewer_page("PA2", "2", 8, flags=0),
+            _google_viewer_page("PA3", "3", 9),
+            _google_viewer_page("RA1-PA1", "1", 20),
+            _google_viewer_page("RA1-PA2", "2", 21),
+        ])
     )
     monkeypatch.setattr(httpx, "get", get)
     assert dict(

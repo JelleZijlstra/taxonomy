@@ -18,16 +18,14 @@ SVG_NAMESPACE = {"svg": "http://www.w3.org/2000/svg"}
 def _write_base_map(path: Path) -> None:
     data = {
         "type": "FeatureCollection",
-        "features": [
-            {
-                "type": "Feature",
-                "properties": {},
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [[[-5, -5], [5, -5], [5, 5], [-5, 5], [-5, -5]]],
-                },
-            }
-        ],
+        "features": [{
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[-5, -5], [5, -5], [5, 5], [-5, 5], [-5, -5]]],
+            },
+        }],
     }
     path.write_text(json.dumps(data))
 

@@ -29,13 +29,9 @@ def _by_label(pages: Iterable[tuple[str, str]]) -> str:
     by_label: dict[str, list[str]] = defaultdict(list)
     for label, locator in pages:
         by_label[label.strip().casefold()].append(locator)
-    return json.dumps(
-        {
-            label: locators[0]
-            for label, locators in by_label.items()
-            if len(locators) == 1
-        }
-    )
+    return json.dumps({
+        label: locators[0] for label, locators in by_label.items() if len(locators) == 1
+    })
 
 
 @cached(CacheDomain.gallica_pagination)

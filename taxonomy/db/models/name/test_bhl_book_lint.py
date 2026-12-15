@@ -36,28 +36,24 @@ def book_example(monkeypatch: pytest.MonkeyPatch) -> BookExample:
         ),
         type_tags=(TypeTag.StructuredVerbatimCitation(volume="4"),),
     )
-    rows = [
-        {
-            "TitleID": "10",
-            "ShortTitle": "Mammals of North America",
-            "FullTitle": "The mammals of North America : an illustrated catalogue",
-            "MARCLeader": "00000nam",
-            "StartYear": "1912",
-            "EndYear": "1915",
-        }
-    ]
+    rows = [{
+        "TitleID": "10",
+        "ShortTitle": "Mammals of North America",
+        "FullTitle": "The mammals of North America : an illustrated catalogue",
+        "MARCLeader": "00000nam",
+        "StartYear": "1912",
+        "EndYear": "1915",
+    }]
     title = {
         "Authors": [{"Name": "Millais, John Guille"}],
         "Edition": "2nd ed.",
         "Items": [{"ItemID": 20, "Year": "1915", "Volume": "v.IV (1915)"}],
     }
-    pages: list[dict[str, Any]] = [
-        {
-            "PageID": 30,
-            "PageNumbers": [{"Prefix": "Page", "Number": "324"}],
-            "PageTypes": [{"PageTypeName": "Text"}],
-        }
-    ]
+    pages: list[dict[str, Any]] = [{
+        "PageID": 30,
+        "PageNumbers": [{"Prefix": "Page", "Number": "324"}],
+        "PageTypes": [{"PageTypeName": "Text"}],
+    }]
     page = {"OcrText": "Ovis canadensis\nNIGER.", "Names": []}
     monkeypatch.setattr(bhl, "get_titles_data", lambda: rows)
     monkeypatch.setattr(

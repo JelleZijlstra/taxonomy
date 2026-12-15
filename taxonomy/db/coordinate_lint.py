@@ -121,12 +121,10 @@ class CoordinateExtent:
         )
 
     def union(self, other: Self) -> Self:
-        west, east = coordinates.enclosing_longitude_range(
-            (
-                (self.longitude.minimum, self.longitude.maximum),
-                (other.longitude.minimum, other.longitude.maximum),
-            )
-        )
+        west, east = coordinates.enclosing_longitude_range((
+            (self.longitude.minimum, self.longitude.maximum),
+            (other.longitude.minimum, other.longitude.maximum),
+        ))
         endpoint_text = {180.0: "180°E", -180.0: "180°W"}
         for interval in (other.longitude, self.longitude):
             endpoint_text[interval.maximum] = interval.maximum_text

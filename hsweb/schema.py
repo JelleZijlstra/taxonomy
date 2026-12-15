@@ -265,12 +265,10 @@ def build_graphene_field(
                 else:
                     graphene_cls = build_adt_member(model_cls, adt_cls, type(adt))
                     out.append(
-                        graphene_cls(
-                            **{
-                                key: translate_adt_arg(value, key)
-                                for key, value in adt.__dict__.items()
-                            }
-                        )
+                        graphene_cls(**{
+                            key: translate_adt_arg(value, key)
+                            for key, value in adt.__dict__.items()
+                        })
                     )
             return out
 
@@ -376,7 +374,7 @@ def locations_resolver(
     ret = []
     for obj in query:
         ret.append(object_type(id=obj.id, oid=obj.id))
-        cache[(Location.call_sign, obj.id)] = obj
+        cache[Location.call_sign, obj.id] = obj
     return ret
 
 
@@ -402,7 +400,7 @@ def person_aliases_resolver(
     ret = []
     for obj in query:
         ret.append(object_type(id=obj.id, oid=obj.id))
-        cache[(Person.call_sign, obj.id)] = obj
+        cache[Person.call_sign, obj.id] = obj
     return ret
 
 
@@ -441,7 +439,7 @@ def names_missing_field_resolver(
     ret = []
     for obj in query:
         ret.append(object_type(id=obj.id, oid=obj.id))
-        cache[(Name.call_sign, obj.id)] = obj
+        cache[Name.call_sign, obj.id] = obj
     return ret
 
 
@@ -515,7 +513,7 @@ def build_reverse_rel_field(
         ret = []
         for obj in query:
             ret.append(object_type(id=obj.id, oid=obj.id))
-            cache[(call_sign, obj.id)] = obj
+            cache[call_sign, obj.id] = obj
         return ret
 
     return ConnectionField(
@@ -555,7 +553,7 @@ def location_region_path_resolver(
     cache = info.context["request"]
     regions = get_region_path(location.region)
     for region in regions:
-        cache[(Region.call_sign, region.id)] = region
+        cache[Region.call_sign, region.id] = region
     return [object_type(id=region.id, oid=region.id) for region in regions]
 
 
@@ -597,7 +595,7 @@ def citation_group_issue_dates_resolver(
     page = issue_dates[: first + _decode_after(after) + 1]
     cache = info.context["request"]
     for issue_date in page:
-        cache[(IssueDate.call_sign, issue_date.id)] = issue_date
+        cache[IssueDate.call_sign, issue_date.id] = issue_date
     return [object_type(id=date.id, oid=date.id) for date in page]
 
 
@@ -884,7 +882,7 @@ def ordered_classification_entries_resolver(
     ret: list[ObjectType] = []
     for ce in sliced:
         ret.append(object_type(id=ce.id, oid=ce.id))
-        cache[(ClassificationEntry.call_sign, ce.id)] = ce
+        cache[ClassificationEntry.call_sign, ce.id] = ce
     return ret
 
 
@@ -926,7 +924,7 @@ def resolve_by_call_sign(
             return []
         if obj.is_invalid() and not obj.get_redirect_target():
             return []
-        info.context["request"][(model_cls.call_sign, numeric_id)] = obj
+        info.context["request"][model_cls.call_sign, numeric_id] = obj
         return [object_type(oid=numeric_id, id=numeric_id)]
     else:
         if not model_cls.label_field_has_underscores:
@@ -994,7 +992,7 @@ def resolve_newest(
     cache = info.context["request"]
     for obj in query:
         ret.append(object_type(id=obj.id, oid=obj.id))
-        cache[(model_cls.call_sign, obj.id)] = obj
+        cache[model_cls.call_sign, obj.id] = obj
     return ret
 
 

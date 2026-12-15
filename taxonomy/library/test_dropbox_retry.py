@@ -210,10 +210,10 @@ def test_lost_batch_response_and_poll_retry_verify_destinations(
     else:
         assert backup.verify_copy(request, errors[0])["rev"] == "r"
     assert sleeps == [2, 2]
-    assert [call.args for call in full.files_copy_batch_check_v2.call_args_list] == [
-        (job,),
-        (job,),
-    ]
+    assert (
+        [call.args for call in full.files_copy_batch_check_v2.call_args_list]
+        == [(job,), (job,)]
+    )
 
 
 def test_exhausted_batch_retries_resume_without_reupload(

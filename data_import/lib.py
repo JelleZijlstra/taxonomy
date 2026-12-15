@@ -1795,7 +1795,7 @@ def validate_ce_parents(
             if drop_duplicates:
                 continue
             raise ValueError(f"duplicate name {full_name} {name['rank']!r}")
-        name_to_row[(full_name, name["rank"])] = name
+        name_to_row[full_name, name["rank"]] = name
         if (parent := name.get("parent")) and (parent_rank := name.get("parent_rank")):
             if (
                 parent,
@@ -1813,7 +1813,7 @@ def validate_ce_parents(
                     and parent_name["parent_rank"] is not None
                 ), (name, parent_name)
                 parent_name = name_to_row[
-                    (parent_name["parent"], parent_name["parent_rank"])
+                    parent_name["parent"], parent_name["parent_rank"]
                 ]
             if parent_name["name"] != genus_name:
                 raise ValueError(

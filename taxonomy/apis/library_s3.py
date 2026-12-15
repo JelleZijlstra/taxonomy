@@ -164,13 +164,11 @@ class S3Archive:
                                 Body=chunk,
                                 ChecksumSHA256=checksum,
                             )
-                            parts.append(
-                                {
-                                    "PartNumber": number,
-                                    "ETag": result["ETag"],
-                                    "ChecksumSHA256": checksum,
-                                }
-                            )
+                            parts.append({
+                                "PartNumber": number,
+                                "ETag": result["ETag"],
+                                "ChecksumSHA256": checksum,
+                            })
                     # S3's SHA-256 multipart checksum hashes the binary part
                     # digests, then appends the part count (not the file SHA).
                     expected_checksum = (

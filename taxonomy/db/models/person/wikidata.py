@@ -157,11 +157,9 @@ def _describe_time(value: Any) -> str:
         11: "day",
     }.get(precision if isinstance(precision, int) else -1)
     details = [
-        (
-            f"{precision_label} precision"
-            if precision_label
-            else f"precision {precision!r}"
-        )
+        f"{precision_label} precision"
+        if precision_label
+        else f"precision {precision!r}"
     ]
     if isinstance(time, str) and re.fullmatch(
         r"[+-][0-9]{4,}-[0-9]{2}-[0-9]{2}T00:00:00Z", time
@@ -393,24 +391,20 @@ def report_person(person: Person, sources: Iterable[Person]) -> dict[str, Any]:
             row["issues"].append(
                 f"Wikidata tag is on alias/redirect Person {source.id}"
             )
-    urls = sorted(
-        {
-            tag.text
-            for source in sources
-            for tag in source.get_tags(source.tags, models.tags.PersonTag.Wiki)
-        }
-    )
+    urls = sorted({
+        tag.text
+        for source in sources
+        for tag in source.get_tags(source.tags, models.tags.PersonTag.Wiki)
+    })
     for url in urls:
         try:
             link = api.resolve_wikipedia(url)
-            row["wikipedia"].append(
-                {
-                    "url": url,
-                    "qid": link.qid,
-                    "needs_review": link.needs_review,
-                    "snapshot": asdict(link.snapshot),
-                }
-            )
+            row["wikipedia"].append({
+                "url": url,
+                "qid": link.qid,
+                "needs_review": link.needs_review,
+                "snapshot": asdict(link.snapshot),
+            })
             if link.qid is None:
                 row["issues"].append(f"No Wikidata item for {url}")
             else:
@@ -496,16 +490,14 @@ def report_people(
                     or any(person.get_tags(person.tags, models.tags.PersonTag.Wiki))
                 )
             ):
-                rows.append(
-                    {
-                        "person": local_snapshot(person),
-                        "status": "error",
-                        "errors": [str(exc)],
-                        "issues": [],
-                        "items": [],
-                        "candidate_qid": None,
-                    }
-                )
+                rows.append({
+                    "person": local_snapshot(person),
+                    "status": "error",
+                    "errors": [str(exc)],
+                    "issues": [],
+                    "items": [],
+                    "candidate_qid": None,
+                })
             continue
         groups[identity.id].append(person)
         canonical[identity.id] = identity
@@ -525,16 +517,14 @@ def report_people(
             for source in sources
         ):
             if person_ids is not None:
-                rows.append(
-                    {
-                        "person": local_snapshot(canonical[person_id]),
-                        "status": "no_links",
-                        "errors": [],
-                        "issues": [],
-                        "items": [],
-                        "candidate_qid": None,
-                    }
-                )
+                rows.append({
+                    "person": local_snapshot(canonical[person_id]),
+                    "status": "no_links",
+                    "errors": [],
+                    "issues": [],
+                    "items": [],
+                    "candidate_qid": None,
+                })
             continue
         if limit is not None and selected >= limit:
             break

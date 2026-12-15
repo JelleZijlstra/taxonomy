@@ -640,45 +640,41 @@ def citation_audit_rows(
             else "proposed_structured" if has_proposed_fields else "manual_review"
         )
         citation_group = name.get_citation_group()
-        audit.append(
-            {
-                "name_id": str(name.id),
-                "name": str(name),
-                "status": status,
-                "reuse_count": str(reuse[name.verbatim_citation]),
-                "citation_group": str(citation_group or ""),
-                "page_described": name.page_described or "",
-                "series": parsed.series or "",
-                "volume": parsed.volume or "",
-                "issue": parsed.issue or "",
-                "start_page": parsed.start_page or "",
-                "end_page": parsed.end_page or "",
-                "existing_structured": repr(existing) if existing is not None else "",
-                "verbatim_citation": name.verbatim_citation,
-            }
-        )
+        audit.append({
+            "name_id": str(name.id),
+            "name": str(name),
+            "status": status,
+            "reuse_count": str(reuse[name.verbatim_citation]),
+            "citation_group": str(citation_group or ""),
+            "page_described": name.page_described or "",
+            "series": parsed.series or "",
+            "volume": parsed.volume or "",
+            "issue": parsed.issue or "",
+            "start_page": parsed.start_page or "",
+            "end_page": parsed.end_page or "",
+            "existing_structured": repr(existing) if existing is not None else "",
+            "verbatim_citation": name.verbatim_citation,
+        })
         if existing is None and has_proposed_fields:
-            manifest.append(
-                {
-                    "schema_version": 1,
-                    "action": "add_tag",
-                    "confidence": "high",
-                    "reason": (
-                        "Parse explicit series, volume, issue, or page fields from the "
-                        "preserved verbatim citation without altering its wording."
-                    ),
-                    "evidence": [
-                        {"kind": "verbatim_citation", "text": name.verbatim_citation}
-                    ],
-                    "object": {
-                        "model": "Name",
-                        "id": name.id,
-                        "label": name.corrected_original_name,
-                    },
-                    "field": "type_tags",
-                    "tag": proposed.serialize(),
-                }
-            )
+            manifest.append({
+                "schema_version": 1,
+                "action": "add_tag",
+                "confidence": "high",
+                "reason": (
+                    "Parse explicit series, volume, issue, or page fields from the "
+                    "preserved verbatim citation without altering its wording."
+                ),
+                "evidence": [
+                    {"kind": "verbatim_citation", "text": name.verbatim_citation}
+                ],
+                "object": {
+                    "model": "Name",
+                    "id": name.id,
+                    "label": name.corrected_original_name,
+                },
+                "field": "type_tags",
+                "tag": proposed.serialize(),
+            })
     return audit, manifest
 
 

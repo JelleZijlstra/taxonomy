@@ -203,14 +203,12 @@ def test_name_and_ce_share_the_inherited_bavarian_page_map(
             json={
                 "@id": str(request.url),
                 "@type": "sc:Manifest",
-                "sequences": [
-                    {
-                        "canvases": [
-                            {"@id": f"{api}/canvas/{i}", "label": f"{p} ({i:04d})"}
-                            for i, p in enumerate((69, 70, 71), 1)
-                        ]
-                    }
-                ],
+                "sequences": [{
+                    "canvases": [
+                        {"@id": f"{api}/canvas/{i}", "label": f"{p} ({i:04d})"}
+                        for i, p in enumerate((69, 70, 71), 1)
+                    ]
+                }],
             },
         )
     )

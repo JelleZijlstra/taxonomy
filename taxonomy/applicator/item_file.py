@@ -435,9 +435,9 @@ def build_plan(
             _check_field_snapshot(item_file, action)
         managed = primary(item_file) if item_file is not None else None
         if managed is not None:
-            if (managed.sha256, managed.size_bytes) != (
-                recommendation.file.sha256,
-                recommendation.file.size,
+            if (
+                (managed.sha256, managed.size_bytes)
+                != (recommendation.file.sha256, recommendation.file.size)
             ):
                 raise RecommendationError(
                     f"line {line}: existing preferred ItemFile differs"
@@ -561,22 +561,20 @@ def execute_plan(
                 if cg is None:
                     cg = create_citation_group(action.citation_group)
                     created_citation_groups[action.citation_group.spec.name] = cg
-            item_file = create_item_file(
-                {
-                    "filename": action.recommendation.filename,
-                    "citation_group": cg,
-                    "tags": action.tags,
-                    **_expected_fields(action.fields),
-                }
-            )
+            item_file = create_item_file({
+                "filename": action.recommendation.filename,
+                "citation_group": cg,
+                "tags": action.tags,
+                **_expected_fields(action.fields),
+            })
         current = primary(item_file)
         if current is None:
             item_file.promote_file(
                 action.source_path, reason="Reviewed ItemFile intake"
             )
-        elif (current.sha256, current.size_bytes) != (
-            action.recommendation.file.sha256,
-            action.recommendation.file.size,
+        elif (
+            (current.sha256, current.size_bytes)
+            != (action.recommendation.file.sha256, action.recommendation.file.size)
         ):
             raise RecommendationError(
                 "Preferred file changed since ItemFile intake planning"

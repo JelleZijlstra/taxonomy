@@ -149,15 +149,13 @@ class PDFReference:
                 raise ValueError("Overlapping PDF ranges")
 
     def cache_key(self) -> str:
-        return json.dumps(
-            [
-                "library-pdf-v1",
-                self.file.sha256,
-                self.start_page,
-                self.end_page,
-                self.auxiliary_ranges,
-            ]
-        )
+        return json.dumps([
+            "library-pdf-v1",
+            self.file.sha256,
+            self.start_page,
+            self.end_page,
+            self.auxiliary_ranges,
+        ])
 
     def select(self, start: int, end: int) -> PDFReference:
         from taxonomy.db.models.article.pdf import PDFSource
@@ -250,12 +248,10 @@ class MultiPDFReference:
         )
 
     def cache_key(self) -> str:
-        selection = json.dumps(
-            [
-                (segment.reference.cache_key(), segment.locator)
-                for segment in self.segments
-            ]
-        )
+        selection = json.dumps([
+            (segment.reference.cache_key(), segment.locator)
+            for segment in self.segments
+        ])
         return f"library-multi-pdf-v1:{hashlib.sha256(selection.encode()).hexdigest()}"
 
     def to_json(self) -> str:

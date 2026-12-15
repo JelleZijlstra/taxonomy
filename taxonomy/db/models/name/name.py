@@ -945,7 +945,7 @@ class Name(BaseModel):
                     for attribute, typ in tag._attributes.items():
                         if typ is str and attribute in ("lectotype", "neotype"):
                             completer = get_str_completer(Name, "type_specimen")
-                            completers[(tag, attribute)] = completer
+                            completers[tag, attribute] = completer
         return completers
 
     def get_empty_required_fields(self) -> Iterable[str]:
@@ -1061,12 +1061,10 @@ class Name(BaseModel):
                     yield tag.name
 
     def get_priority_date(self) -> datetime.date:
-        return min(
-            [
-                self.get_date_object(),
-                *(name.get_date_object() for name in self.get_names_taking_priority()),
-            ]
-        )
+        return min([
+            self.get_date_object(),
+            *(name.get_date_object() for name in self.get_names_taking_priority()),
+        ])
 
     def add_tag(self, tag: NameTag) -> None:
         tags = self.tags

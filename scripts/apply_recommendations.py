@@ -865,19 +865,17 @@ def read_recommendations(path: Path) -> Recommendations:
             staged_file_recommendations.RecommendationError,
         ) as exc:
             raise RecommendationError(str(exc)) from exc
-    if not any(
-        (
-            article_rows,
-            generic_rows,
-            location_rows,
-            type_rows,
-            taxon_rows,
-            coverage_rows,
-            item_file_rows,
-            staged_file_rows,
-            library_folder_rows,
-        )
-    ):
+    if not any((
+        article_rows,
+        generic_rows,
+        location_rows,
+        type_rows,
+        taxon_rows,
+        coverage_rows,
+        item_file_rows,
+        staged_file_rows,
+        library_folder_rows,
+    )):
         raise RecommendationError("recommendation file contains no rows")
     _validate_location_rows(location_rows)
     _validate_type_locality_rows(type_rows)
@@ -995,23 +993,7 @@ def print_review(
         print("COVERAGE ASSERTIONS")
         coverage_recommendations.print_review_table(coverage_rows)
     if library_folder_rows:
-        if any(
-            (
-                article_rows,
-                item_file_rows,
-                staged_file_rows,
-                generic_rows,
-                location_rows,
-                type_rows,
-                taxon_rows,
-                coverage_rows,
-            )
-        ):
-            print()
-        print("LIBRARY FOLDER RECOMMENDATIONS")
-        library_folder_recommendations.print_review_table(library_folder_rows)
-    if not any(
-        (
+        if any((
             article_rows,
             item_file_rows,
             staged_file_rows,
@@ -1020,9 +1002,21 @@ def print_review(
             type_rows,
             taxon_rows,
             coverage_rows,
-            library_folder_rows,
-        )
-    ):
+        )):
+            print()
+        print("LIBRARY FOLDER RECOMMENDATIONS")
+        library_folder_recommendations.print_review_table(library_folder_rows)
+    if not any((
+        article_rows,
+        item_file_rows,
+        staged_file_rows,
+        generic_rows,
+        location_rows,
+        type_rows,
+        taxon_rows,
+        coverage_rows,
+        library_folder_rows,
+    )):
         print("No recommendations match the requested actions.")
 
 
@@ -2636,19 +2630,17 @@ def _run(
         begin_output()
         print_manual_reviews(recommendations)
 
-    run_dry_run = args.dry_run or not any(
-        (
-            args.review,
-            args.review_manual,
-            args.review_classification,
-            args.review_reconciliation,
-            args.apply,
-            args.review_each,
-            args.edit_manual,
-            args.virtual_lint_issues_only,
-            args.simulate_apply,
-        )
-    )
+    run_dry_run = args.dry_run or not any((
+        args.review,
+        args.review_manual,
+        args.review_classification,
+        args.review_reconciliation,
+        args.apply,
+        args.review_each,
+        args.edit_manual,
+        args.virtual_lint_issues_only,
+        args.simulate_apply,
+    ))
     needs_complete_plan = bool(
         run_dry_run
         or args.apply

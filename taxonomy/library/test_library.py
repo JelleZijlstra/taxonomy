@@ -171,13 +171,11 @@ def test_multi_pdf_backing(
         return file
 
     first, second = source("first"), source("second")
-    backing = MultiPDFReference(
-        (
-            PDFSegment(PDFReference(first, 2, 3), "Pl. I-2"),
-            PDFSegment(PDFReference(second, 3, 3), "Pl. II-3"),
-            PDFSegment(PDFReference(first, 1, 1), "Letterpress"),
-        )
-    )
+    backing = MultiPDFReference((
+        PDFSegment(PDFReference(first, 2, 3), "Pl. I-2"),
+        PDFSegment(PDFReference(second, 3, 3), "Pl. II-3"),
+        PDFSegment(PDFReference(first, 1, 1), "Letterpress"),
+    ))
     catalog.rebind(1, backing, expected=None, reason="Bound-volume reading order")
     assert catalog.backing(1) == decode_pdf_backing(backing.to_json()) == backing
     assert decode_pdf_backing(PDFReference(first).to_json()) == PDFReference(first)
@@ -197,12 +195,10 @@ def test_multi_pdf_backing(
 
     def check_reading_copy(path: Path) -> None:
         with pymupdf.open(path) as pdf:
-            assert [page.get_text().strip() for page in pdf] == [
-                "first page 2",
-                "first page 3",
-                "second page 3",
-                "first page 1",
-            ]
+            assert (
+                [page.get_text().strip() for page in pdf]
+                == ["first page 2", "first page 3", "second page 3", "first page 1"]
+            )
             assert pdf.get_toc() == [
                 [1, "Pl. I-2", 1],
                 [1, "Pl. II-3", 3],
@@ -379,10 +375,10 @@ def test_concurrent_requests_download_once(tmp_path: Path) -> None:
 
     with ThreadPoolExecutor(2) as pool:
         futures = [pool.submit(read) for _ in range(2)]
-        assert [future.result(timeout=10) for future in futures] == [
-            b"content",
-            b"content",
-        ]
+        assert (
+            [future.result(timeout=10) for future in futures]
+            == [b"content", b"content"]
+        )
     assert len(downloads) == 1
 
 
@@ -465,11 +461,10 @@ def test_audit_empty_cache_and_empty_launchers(
     ref = catalog.register(reference(b"x"))
     catalog.promote("article", 1, ref, expected=None, reason="test")
     rows = list(audit(catalog, tmp_path / "absent"))
-    assert {row.kind for row in rows} == {
-        "unarchived",
-        "backup_pending",
-        "missing_launcher",
-    }
+    assert (
+        {row.kind for row in rows}
+        == {"unarchived", "backup_pending", "missing_launcher"}
+    )
     assert not (tmp_path / "absent").exists()
 
 
@@ -617,15 +612,13 @@ def test_secondary_tags_and_identity_guard(catalog: Catalog) -> None:
     tags = json.loads(
         catalog.connection.execute("SELECT tags FROM article").fetchone()[0]
     )
-    assert tags == [
-        [
-            ArticleTag.SecondaryFile._tag,
-            a.file_id,
-            "previous primary",
-            "",
-            "replacement",
-        ]
-    ]
+    assert tags == [[
+        ArticleTag.SecondaryFile._tag,
+        a.file_id,
+        "previous primary",
+        "",
+        "replacement",
+    ]]
     with pytest.raises(sqlite3.IntegrityError, match="immutable"), catalog.connection:
         catalog.connection.execute("UPDATE library_file SET size_bytes=100")
     with pytest.raises(sqlite3.IntegrityError, match="retained"), catalog.connection:
@@ -855,20 +848,18 @@ def make_manifest(source: Path) -> dict[str, Any]:
     return {
         "format": "taxonomy-library-manifest",
         "version": 2,
-        "files": [
-            {
-                "owner": "article",
-                "id": 1,
-                "name": "paper.pdf",
-                "owner_state": {"name": "paper.pdf", "path": "papers", "kind": 1},
-                "launcher": "papers/paper.pdf.taxonomy",
-                "source": str(source),
-                "status": "local",
-                "sha256": sha,
-                "size_bytes": size,
-                "media_type": "application/pdf",
-            }
-        ],
+        "files": [{
+            "owner": "article",
+            "id": 1,
+            "name": "paper.pdf",
+            "owner_state": {"name": "paper.pdf", "path": "papers", "kind": 1},
+            "launcher": "papers/paper.pdf.taxonomy",
+            "source": str(source),
+            "status": "local",
+            "sha256": sha,
+            "size_bytes": size,
+            "media_type": "application/pdf",
+        }],
     }
 
 
@@ -1070,10 +1061,9 @@ def test_model_bridge_preserves_item_ranges_and_nested_parts(
     nested = integration.pdf_reference(part)
     assert isinstance(bound, PDFReference) and isinstance(nested, PDFReference)
     assert bound.file.sha256 == digest(original)[0] != new.sha256
-    assert (bound.start_page, bound.end_page, bound.auxiliary_ranges) == (
-        2,
-        4,
-        ((6, 6),),
+    assert (
+        (bound.start_page, bound.end_page, bound.auxiliary_ranges)
+        == (2, 4, ((6, 6),))
     )
     assert (nested.start_page, nested.end_page) == (3, 3)
     assert original.read_bytes() == b"original scan"
@@ -1104,14 +1094,12 @@ def test_snapshot_discovery_is_bounded(tmp_path: Path) -> None:
         "a" * 64, 10, "application/vnd.sqlite3", "version", namespace="catalog"
     )
     client.list_object_versions.return_value = {
-        "Versions": [
-            {
-                "Key": ref.key,
-                "Size": 10,
-                "VersionId": "version",
-                "LastModified": datetime(2026, 1, 1, tzinfo=UTC),
-            }
-        ],
+        "Versions": [{
+            "Key": ref.key,
+            "Size": 10,
+            "VersionId": "version",
+            "LastModified": datetime(2026, 1, 1, tzinfo=UTC),
+        }],
         "IsTruncated": True,
         "NextKeyMarker": ref.key,
         "NextVersionIdMarker": "version",

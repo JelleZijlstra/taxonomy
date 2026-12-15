@@ -136,12 +136,9 @@ class Remote:
                 )
             if self.hold:
                 return SimpleNamespace(is_in_progress=lambda: True)
-            return completed(
-                [
-                    self.copy(entry.from_path, entry.to_path)
-                    for entry in self.jobs[job_id]
-                ]
-            )
+            return completed([
+                self.copy(entry.from_path, entry.to_path) for entry in self.jobs[job_id]
+            ])
 
         def upload(data: bytes, target: str, **kwargs: Any) -> Any:
             assert kwargs["autorename"] is False and kwargs["strict_conflict"] is True

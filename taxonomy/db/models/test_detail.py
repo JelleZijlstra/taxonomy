@@ -354,9 +354,7 @@ def test_occurrence_specimen_paraphrase() -> None:
         OccurrenceRecord,
         OccurrenceRecordTag,
     )
-    from taxonomy.db.models.occurrence_record.lint import (
-        check_detail_paraphrase as check_record,
-    )
+    from taxonomy.db.models.occurrence_record.lint import check_detail_paraphrase as check_record
 
     gloss = "The measurement table lists nos. 103 and 104."
     record = OccurrenceRecord.virtual(

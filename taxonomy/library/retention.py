@@ -33,10 +33,10 @@ def contributions(
                 f'WHERE "{field.name}" IS NOT NULL GROUP BY "{field.name}"'
             ):
                 base[identity] += count
-    fields = {field.name for field in Article.derived_fields} - {
-        "ordered_new_names",
-        "root_classification_entries",
-    }
+    fields = (
+        {field.name for field in Article.derived_fields}
+        - {"ordered_new_names", "root_classification_entries"}
+    )
     for identity, values in derived.get(Article.call_sign, {}).items():
         base[identity] += sum(len(values.get(field) or []) for field in fields)
     columns = {row[1] for row in db.execute("PRAGMA table_info(article)")}

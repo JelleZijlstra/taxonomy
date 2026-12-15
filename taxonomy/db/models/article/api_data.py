@@ -58,17 +58,15 @@ def clear_crossref_memory_caches() -> None:
     """Drop in-process CrossRef caches without deleting persistent URL-cache rows."""
     get_doi_json.cache_clear()
     get_crossref_serial_year.cache_clear()
-    clear_memory_cache(
-        {
-            CacheDomain.doi,
-            CacheDomain.crossref_openurl,
-            CacheDomain.crossref_search_by_journal,
-            CacheDomain.crossref_member,
-            CacheDomain.crossref_serial_year,
-            CacheDomain.doi_resolution,
-            CacheDomain.is_doi_valid,
-        }
-    )
+    clear_memory_cache({
+        CacheDomain.doi,
+        CacheDomain.crossref_openurl,
+        CacheDomain.crossref_search_by_journal,
+        CacheDomain.crossref_member,
+        CacheDomain.crossref_serial_year,
+        CacheDomain.doi_resolution,
+        CacheDomain.is_doi_valid,
+    })
 
 
 @cached(CacheDomain.doi)
@@ -124,14 +122,12 @@ def _get_crossref_serial_year(key: str) -> str:
     response = _crossref_serial_rate_limiter.get(
         "https://api.crossref.org/works",
         params={
-            "filter": ",".join(
-                [
-                    *(f"issn:{issn}" for issn in issns),
-                    f"from-pub-date:{year}-01-01",
-                    f"until-pub-date:{year}-12-31",
-                    "type:journal-article",
-                ]
-            ),
+            "filter": ",".join([
+                *(f"issn:{issn}" for issn in issns),
+                f"from-pub-date:{year}-01-01",
+                f"until-pub-date:{year}-12-31",
+                "type:journal-article",
+            ]),
             "rows": _CROSSREF_SERIAL_ROWS,
             "select": "DOI,author,container-title,issue,page,published,volume",
             "mailto": "jelle.zijlstra@gmail.com",

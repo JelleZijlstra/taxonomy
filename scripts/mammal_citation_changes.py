@@ -126,26 +126,24 @@ def write_report(archive: Path, output: TextIO) -> Counter[str]:
             counts["Same Article after resolving redirects"] += 1
             continue
         order = taxon.get_derived_field("order")
-        writer.writerow(
-            (
-                taxon.valid_name,
-                order.valid_name if order is not None else "",
-                taxon.age.name,
-                name.id,
-                name.get_absolute_url(),
-                name.original_name or "",
-                old_id,
-                old_link,
-                archived["original_citation"],
-                archived["year"],
-                archived["page_described"],
-                article.id,
-                article.get_absolute_url(),
-                article.cite("paper"),
-                name.year or "",
-                name.page_described or "",
-            )
-        )
+        writer.writerow((
+            taxon.valid_name,
+            order.valid_name if order is not None else "",
+            taxon.age.name,
+            name.id,
+            name.get_absolute_url(),
+            name.original_name or "",
+            old_id,
+            old_link,
+            archived["original_citation"],
+            archived["year"],
+            archived["page_described"],
+            article.id,
+            article.get_absolute_url(),
+            article.cite("paper"),
+            name.year or "",
+            name.page_described or "",
+        ))
         counts["Changed Article"] += 1
     return counts
 

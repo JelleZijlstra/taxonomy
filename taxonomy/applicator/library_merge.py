@@ -69,12 +69,10 @@ def _preview(
             raise generic.RecommendationError(
                 "merge metadata guard has unexpected fields"
             )
-        copy = type(obj).virtual(
-            **{
-                name: field.deserialize(fields[name])
-                for name, field in obj.clirm_fields.items()
-            }
-        )
+        copy = type(obj).virtual(**{
+            name: field.deserialize(fields[name])
+            for name, field in obj.clirm_fields.items()
+        })
         copy._clirm_virtual_values["id"] = obj.id
         copies.append(copy)
     left, right = copies

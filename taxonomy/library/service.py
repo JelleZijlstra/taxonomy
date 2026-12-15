@@ -533,10 +533,9 @@ class Library:
                 and edit.get("source") == str(source.resolve())
                 and edit.get("state") != "complete"
             ):
-                if (edit["owner"], edit["owner_id"], edit["expected"]) != (
-                    owner,
-                    owner_id,
-                    expected,
+                if (
+                    (edit["owner"], edit["owner_id"], edit["expected"])
+                    != (owner, owner_id, expected)
                 ):
                     raise ConflictError(
                         "Working-copy target changed; review before promotion"
@@ -959,9 +958,9 @@ def configured_library(*, writable: bool = False) -> Generator[Library]:
     catalog = Catalog.open(options.db_filename, writable=writable)
     try:
         settings = catalog.settings
-        if (settings["bucket"], settings["region"]) != (
-            options.library_bucket,
-            options.library_region,
+        if (
+            (settings["bucket"], settings["region"])
+            != (options.library_bucket, options.library_region)
         ):
             raise ValueError("Configured archive differs from the catalog")
         library = Library(

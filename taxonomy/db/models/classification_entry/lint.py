@@ -5,7 +5,8 @@ import re
 import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Collection, Container, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from itertools import takewhile
 from typing import assert_never
 
@@ -1307,7 +1308,7 @@ class CandidateName:
     ce: ClassificationEntry
     name: Name
     metadata: CandidateMetadata
-    _score: int | None = field(init=False, default=None)
+    _score: int | None = dataclass_field(init=False, default=None)
 
     def get_score(self) -> int:
         """Possible improvements:

@@ -126,10 +126,10 @@ def test_rename_then_change_folder_retires_both_previous_launchers(
         "UPDATE article SET name=?,path=?,kind=? WHERE id=1",
         (article.name, article.path, kind),
     )
-    assert {f.kind for f in audit(catalog, tmp_path)} <= {
-        "unarchived",
-        "backup_pending",
-    }
+    assert (
+        {f.kind for f in audit(catalog, tmp_path)}
+        <= {"unarchived", "backup_pending"}
+    )
 
     # A genuinely leftover copy with the renamed basename is still detected.
     write(tmp_path, Path("old/renamed.pdf.taxonomy"), launcher)

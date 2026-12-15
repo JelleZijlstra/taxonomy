@@ -131,19 +131,17 @@ class DropboxBackup:
         entries = []
         for value in page.entries:
             if isinstance(value, dropbox.files.FileMetadata):
-                entries.append(
-                    {
+                entries.append({
+                    "sha256": value.name,
+                    "size_bytes": value.size,
+                    "backup": {
+                        "id": value.id,
+                        "rev": value.rev,
+                        "path": value.path_lower,
+                        "content_hash": value.content_hash,
                         "sha256": value.name,
-                        "size_bytes": value.size,
-                        "backup": {
-                            "id": value.id,
-                            "rev": value.rev,
-                            "path": value.path_lower,
-                            "content_hash": value.content_hash,
-                            "sha256": value.name,
-                        },
-                    }
-                )
+                    },
+                })
         return {"checkpoints": entries, "more": page.has_more, "cursor": page.cursor}
 
     @retry_transport

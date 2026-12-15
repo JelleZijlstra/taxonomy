@@ -126,14 +126,12 @@ def test_lint_downloads_once_then_reuses_facts_and_text(
     assert download.call_count == 1
     assert isinstance(pdf.reference, PDFReference)
     sha = pdf.reference.file.sha256
-    assert library.catalog.pdf_facts(sha) == json.dumps(
-        {
-            "version": pdf_facts.VERSION,
-            "readable": True,
-            "page_count": 2,
-            "first_page_link": None,
-        }
-    )
+    assert library.catalog.pdf_facts(sha) == json.dumps({
+        "version": pdf_facts.VERSION,
+        "readable": True,
+        "page_count": 2,
+        "first_page_link": None,
+    })
     assert library.cache.prune(target=0) == [sha]
     _read_index.cache_clear()  # Simulate a new process, including disk-only index reuse.
     download.side_effect = AssertionError("must not download again")
@@ -273,21 +271,17 @@ def test_inspected_facts_persist_including_negative_results(
     with pymupdf.open() as doc:
         page = doc.new_page()
         if kind in ("link", "multiple"):
-            page.insert_link(
-                {
-                    "kind": pymupdf.LINK_URI,
-                    "from": pymupdf.Rect(10, 10, 50, 30),
-                    "uri": link,
-                }
-            )
+            page.insert_link({
+                "kind": pymupdf.LINK_URI,
+                "from": pymupdf.Rect(10, 10, 50, 30),
+                "uri": link,
+            })
         if kind == "multiple":
-            page.insert_link(
-                {
-                    "kind": pymupdf.LINK_URI,
-                    "from": pymupdf.Rect(10, 40, 50, 60),
-                    "uri": "https://example.org",
-                }
-            )
+            page.insert_link({
+                "kind": pymupdf.LINK_URI,
+                "from": pymupdf.Rect(10, 40, 50, 60),
+                "uri": "https://example.org",
+            })
         if kind == "hathi":
             page.insert_text((72, 72), f"HathiTrust\nFind this Book Online: {link}")
         data = (

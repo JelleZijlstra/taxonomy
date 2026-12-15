@@ -149,13 +149,11 @@ class Record:
 
 def record_from_name(name: Name, resolver: ItemResolver) -> Record:
     urls = tuple(
-        sorted(
-            {
-                tag.url
-                for tag in name.type_tags
-                if isinstance(tag, TypeTag.AuthorityPageLink)
-            }
-        )
+        sorted({
+            tag.url
+            for tag in name.type_tags
+            if isinstance(tag, TypeTag.AuthorityPageLink)
+        })
     )
     bhl_urls = tuple(url for url in urls if domain(url) == "biodiversitylibrary.org")
     resolved = (
@@ -309,15 +307,13 @@ def print_report(
     )
     print_counter(
         "Items with most missing citations (Names per item; may overlap)",
-        Counter(
-            {
-                f"https://www.biodiversitylibrary.org/item/{item}"
-                + (
-                    f"  [{'; '.join(item_files[item])}]" if item in item_files else ""
-                ): count
-                for item, count in items.items()
-            }
-        ),
+        Counter({
+            f"https://www.biodiversitylibrary.org/item/{item}"
+            + (
+                f"  [{'; '.join(item_files[item])}]" if item in item_files else ""
+            ): count
+            for item, count in items.items()
+        }),
         top,
     )
     print("\nUnlinked journal Names potentially covered by BHL")

@@ -378,7 +378,7 @@ class ClassificationEntry(BaseModel):
         by_rank: Counter[tuple[Rank, bool]] = Counter()
         for child in self.all_children():
             is_dubious = child.has_tag(ClassificationEntryTag.TreatedAsDubious)
-            by_rank[(child.rank, is_dubious)] += 1
+            by_rank[child.rank, is_dubious] += 1
         for (rank, is_dubious), count in by_rank.most_common():
             print(f"{rank.display_name}{' (dubious)' if is_dubious else ''}: {count}")
 

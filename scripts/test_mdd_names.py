@@ -369,15 +369,13 @@ def test_type_locality_coordinates_fall_back_to_region_polygon(
         tags=(),
     )
     name = Name.virtual(type_tags=(), type_locality=location)
-    geometry = coordinates.parse_geojson_geometry(
-        {
-            "type": "MultiPolygon",
-            "coordinates": [
-                [[[-41, -9], [-36, -9], [-36, -7], [-41, -9]]],
-                [[[-33, -4], [-32, -4], [-32, -3], [-33, -4]]],
-            ],
-        }
-    )
+    geometry = coordinates.parse_geojson_geometry({
+        "type": "MultiPolygon",
+        "coordinates": [
+            [[[-41, -9], [-36, -9], [-36, -7], [-41, -9]]],
+            [[[-33, -4], [-32, -4], [-32, -3], [-33, -4]]],
+        ],
+    })
     lookup = Mock(return_value=Mock(result=Mock(geometry=geometry)))
     monkeypatch.setattr(coordinate_lint, "get_direct_region_boundary", lookup)
     monkeypatch.setattr("scripts.mdd_names.is_network_available", lambda: False)
@@ -640,10 +638,10 @@ def test_coordinate_update_writes_both_values_in_one_batch(
     choose.assert_called_once()
     worksheet.update_cells.assert_called_once()
     cells = worksheet.update_cells.call_args.args[0]
-    assert [(cell.row, cell.col, cell.value) for cell in cells] == [
-        (2, 4, "40.0000001"),
-        (2, 5, "-73"),
-    ]
+    assert (
+        [(cell.row, cell.col, cell.value) for cell in cells]
+        == [(2, 4, "40.0000001"), (2, 5, "-73")]
+    )
 
 
 @pytest.mark.parametrize(

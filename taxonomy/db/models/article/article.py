@@ -982,18 +982,16 @@ class Article(BaseModel):
                 reference, owner="article", owner_id=self.id, reason=reason
             )
             with library.local_file(reference) as original:
-                subprocess.check_call(
-                    [
-                        "gs",
-                        "-dBATCH",
-                        "-dNOPAUSE",
-                        "-q",
-                        "-sDEVICE=pdfwrite",
-                        "-dFirstPage=2",
-                        f"-sOUTPUTFILE={replacement}",
-                        str(original),
-                    ]
-                )
+                subprocess.check_call([
+                    "gs",
+                    "-dBATCH",
+                    "-dNOPAUSE",
+                    "-q",
+                    "-sDEVICE=pdfwrite",
+                    "-dFirstPage=2",
+                    f"-sOUTPUTFILE={replacement}",
+                    str(original),
+                ])
         subprocess.check_call(["open", str(replacement)])
         if getinput.yes_no("Promote this replacement, retaining the original?"):
             self.promote_file(replacement, reason=reason)
@@ -2012,7 +2010,7 @@ class Article(BaseModel):
             is_dubious = ce.has_tag(
                 models.classification_entry.ClassificationEntryTag.TreatedAsDubious
             )
-            by_rank[(ce.rank, is_dubious)] += 1
+            by_rank[ce.rank, is_dubious] += 1
         for (rank, is_dubious), count in by_rank.most_common():
             print(f"{rank.display_name}{' (dubious)' if is_dubious else ''}: {count}")
 

@@ -328,17 +328,15 @@ def generate_family_genera_grouped_data() -> list[dict[str, object]]:
                 "unplaced_genera": sorted(unplaced, key=str.casefold),
             }
             groups.append(group)
-        out.append(
-            {
-                "family": family,
-                "groups": sorted(
-                    groups,
-                    key=lambda g: (
-                        "" if g["name"] is None else str(g["name"]).casefold()  # type: ignore[index]
-                    ),
+        out.append({
+            "family": family,
+            "groups": sorted(
+                groups,
+                key=lambda g: (
+                    "" if g["name"] is None else str(g["name"]).casefold()  # type: ignore[index]
                 ),
-            }
-        )
+            ),
+        })
     out.sort(key=lambda r: str(r["family"]).casefold())
     return out  # type: ignore[return-value]
 

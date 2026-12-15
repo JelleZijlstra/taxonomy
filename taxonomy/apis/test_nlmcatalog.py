@@ -123,9 +123,10 @@ def test_partial_fetch_is_not_cached(requests: tuple[Mock, Mock, Mock]) -> None:
     with pytest.raises(ValueError, match="Incomplete NLM Catalog records"):
         nlmcatalog.search(title="Example")
     # The successful search survives even though the record fetch failed.
-    assert [call.args[0] for call in write_cache.call_args_list] == [
-        url_cache.CacheDomain.pubmed_nlmcatalog_search
-    ]
+    assert (
+        [call.args[0] for call in write_cache.call_args_list]
+        == [url_cache.CacheDomain.pubmed_nlmcatalog_search]
+    )
 
 
 def test_fetches_every_candidate(requests: tuple[Mock, Mock, Mock]) -> None:
@@ -201,10 +202,10 @@ def test_paginates_and_reuses_complete_result(
     ]
     records = nlmcatalog.search(title="Example")
     assert [record.nlm_id for record in records] == [str(i) for i in range(1, 34)]
-    assert [call.kwargs["params"]["retstart"] for call in get.call_args_list[:2]] == [
-        0,
-        20,
-    ]
+    assert (
+        [call.kwargs["params"]["retstart"] for call in get.call_args_list[:2]]
+        == [0, 20]
+    )
     assert get.call_count == 4
     assert rate_wait.call_count == 4
     assert write.call_args.args[:2] == (
@@ -252,9 +253,10 @@ def test_broad_search_is_cached_without_fetching_or_inference(
             nlmcatalog.search(title="Example")
     assert get.call_count == 1
     assert rate_wait.call_count == 1
-    assert [call.args[0] for call in write.call_args_list] == [
-        url_cache.CacheDomain.pubmed_nlmcatalog_search
-    ]
+    assert (
+        [call.args[0] for call in write.call_args_list]
+        == [url_cache.CacheDomain.pubmed_nlmcatalog_search]
+    )
 
 
 @pytest.mark.parametrize(

@@ -48,11 +48,9 @@ def test_species_match_keeps_stable_id_across_rename() -> None:
 
     rename = next(matches)
     assert (
-        rename.row_idx,
-        rename.mdd_id,
-        rename.mdd_column,
-        rename.suggested_change,
-    ) == (2, "1000213", "sciName", "Parasminthopsis_murina")
+        (rename.row_idx, rename.mdd_id, rename.mdd_column, rename.suggested_change)
+        == (2, "1000213", "sciName", "Parasminthopsis_murina")
+    )
     with pytest.raises(StopIteration) as exc:
         next(matches)
     [match] = exc.value.value
@@ -331,9 +329,10 @@ def test_subspecies_occurrence_contributes_to_species_distribution() -> None:
 def test_taxon_distribution_evidence_includes_occurrence_records() -> None:
     evidence = mdd_taxa.get_taxon_distribution_evidence(_taxon_with_occurrence_record())
 
-    assert [(item.kind, item.country) for item in evidence] == [
-        ("OccurrenceRecord", "Venezuela")
-    ]
+    assert (
+        [(item.kind, item.country) for item in evidence]
+        == [("OccurrenceRecord", "Venezuela")]
+    )
     assert evidence[0].record == "OR:12"
     assert evidence[0].source == "source.pdf"
 
@@ -620,19 +619,17 @@ def test_nomen_novum_inherits_type_locality_validity(
     species_with_syns = mdd_taxa.SpeciesWithSyns(
         species,
         {},
-        [
-            {
-                "MDD_type_country": "Ecuador",
-                "MDD_syn_ID": "1",
-                "MDD_original_type_locality": "Ecuador",
-                "MDD_authority_citation": "source.pdf",
-                "MDD_root_name": "replacement",
-                "MDD_authority_parentheses": "0",
-                "MDD_year": "1900",
-                "MDD_nomenclature_status": "available",
-                "MDD_author": "Author",
-            }
-        ],
+        [{
+            "MDD_type_country": "Ecuador",
+            "MDD_syn_ID": "1",
+            "MDD_original_type_locality": "Ecuador",
+            "MDD_authority_citation": "source.pdf",
+            "MDD_root_name": "replacement",
+            "MDD_authority_parentheses": "0",
+            "MDD_year": "1900",
+            "MDD_nomenclature_status": "available",
+            "MDD_author": "Author",
+        }],
     )
     monkeypatch.setattr(mdd_taxa, "_get_hesp_name", lambda syn: replacement_name)
 
@@ -1279,9 +1276,10 @@ def test_mixed_region_codes_preserve_islands(monkeypatch: pytest.MonkeyPatch) ->
         for issue in species.lint_distribution_standalone()
         if issue.mdd_column == "countryDistribution"
     ]
-    assert [issue.suggested_change for issue in issues] == [
-        "AC|ACI|NO-21|TA|UM-79|UM-76?"
-    ]
+    assert (
+        [issue.suggested_change for issue in issues]
+        == ["AC|ACI|NO-21|TA|UM-79|UM-76?"]
+    )
     assert mdd_taxa._mdd_distribution_has_country(
         "Wake Island", species.get_countries()
     )
@@ -1378,7 +1376,7 @@ def test_parse_changefile_with_comments_and_manual_review(tmp_path: Path) -> Non
         '{"taxon_id": "5678", "column": "distributionNotes", '
         '"old_text": "unclear", "action": "manual_review", '
         '"comment": "The intended wording is unclear"}\n',
-        encoding="utf-8",
+        encoding="utf-8"
     )
 
     entries = mdd_taxa.parse_changefile(path)
@@ -1407,7 +1405,7 @@ def test_parse_changefile_rejects_duplicate_target(tmp_path: Path) -> None:
         '{"taxon_id": 1234, "column": "taxonomyNotes", "old_text": "old", '
         '"action": "replace", '
         '"new_text": "second"}\n',
-        encoding="utf-8",
+        encoding="utf-8"
     )
 
     with pytest.raises(ValueError, match="duplicate change"):
@@ -1495,10 +1493,9 @@ def test_apply_changefile_shows_comment_and_applies_confirmed_change(
 
     assert len(updates) == 2
     assert (updates[0].row, updates[0].col, updates[0].value) == (7, 3, "new text")
-    assert (updates[1].row, updates[1].col, updates[1].value) == (
-        7,
-        4,
-        "reviewed distribution text",
+    assert (
+        (updates[1].row, updates[1].col, updates[1].value)
+        == (7, 4, "reviewed distribution text")
     )
     assert updated_batches == [[updates[0]], [updates[1]]]
     assert diffs == [("old text", "new text")]

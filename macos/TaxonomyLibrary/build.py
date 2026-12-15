@@ -43,21 +43,17 @@ def main() -> None:
         "TaxonomyPython": str(args.python.absolute()),
         "TaxonomyConfig": str(args.config.resolve()),
         "TaxonomyRepository": str(args.repository.resolve()),
-        "CFBundleDocumentTypes": [
-            {
-                "CFBundleTypeName": "Taxonomy Article",
-                "CFBundleTypeRole": "Viewer",
-                "LSHandlerRank": "Owner",
-                "LSItemContentTypes": ["org.hesperomys.article"],
-            }
-        ],
-        "UTExportedTypeDeclarations": [
-            {
-                "UTTypeIdentifier": "org.hesperomys.article",
-                "UTTypeConformsTo": ["public.json"],
-                "UTTypeTagSpecification": {"public.filename-extension": ["taxonomy"]},
-            }
-        ],
+        "CFBundleDocumentTypes": [{
+            "CFBundleTypeName": "Taxonomy Article",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Owner",
+            "LSItemContentTypes": ["org.hesperomys.article"],
+        }],
+        "UTExportedTypeDeclarations": [{
+            "UTTypeIdentifier": "org.hesperomys.article",
+            "UTTypeConformsTo": ["public.json"],
+            "UTTypeTagSpecification": {"public.filename-extension": ["taxonomy"]},
+        }],
     }
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(info, stream)

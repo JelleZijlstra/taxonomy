@@ -34,9 +34,10 @@ def test_part_backing_checks_kind_and_range() -> None:
     article = Article.virtual(
         kind=ArticleKind.reference, parent=parent, tags=(location,)
     )
-    assert [str(issue) for issue in lint.check_part_backing(article, LintConfig())] == [
-        "PartLocation is only used for part Articles [part_backing]"
-    ]
+    assert (
+        [str(issue) for issue in lint.check_part_backing(article, LintConfig())]
+        == ["PartLocation is only used for part Articles [part_backing]"]
+    )
     article.kind = ArticleKind.part
     assert [str(issue) for issue in lint.check_part_backing(article, LintConfig())] == [
         "PartLocation names a different Article than the bibliographic parent [part_backing]",
@@ -611,12 +612,10 @@ def test_infer_author_orcids_from_orcid_warns_on_unmatched_profile(
     )
 
     assert issues == [
-        (
-            "ORCID DOI author does not match an article author: "
-            "John Jones (0000-0002-1694-233X; given names 'John'; family name "
-            "'Jones'); closest article author: 'Jane Smith' (given names 'Jane'; "
-            "family name 'Smith')"
-        )
+        "ORCID DOI author does not match an article author: "
+        "John Jones (0000-0002-1694-233X; given names 'John'; family name "
+        "'Jones'); closest article author: 'Jane Smith' (given names 'Jane'; "
+        "family name 'Smith')"
     ]
 
 
@@ -854,10 +853,10 @@ def test_data_from_orcid_warns_on_consistent_metadata_mismatch(
             "sources ['Crossref']) vs. 2023 (article)"
         ),
     ]
-    assert [issue.subcode for issue in issues if isinstance(issue, LintIssue)] == [
-        "title",
-        "year",
-    ]
+    assert (
+        [issue.subcode for issue in issues if isinstance(issue, LintIssue)]
+        == ["title", "year"]
+    )
 
 
 def test_data_from_orcid_accepts_translated_title(
@@ -919,10 +918,8 @@ def test_infer_author_orcids_warns_on_author_sequence_mismatch(
     )
 
     assert issues == [
-        (
-            "DOI author mismatch blocks ORCID inference: position 1: "
-            "DOI 'Jane Jones', article 'Jane Smith'"
-        )
+        "DOI author mismatch blocks ORCID inference: position 1: "
+        "DOI 'Jane Jones', article 'Jane Smith'"
     ]
 
 
@@ -1514,21 +1511,19 @@ def _duplicate_article(**kwargs: object) -> Article:
 
     author = Person.virtual(family_name="Smith", type=PersonType.checked)
     author._clirm_virtual_values["id"] = 101
-    return Article.virtual(
-        **{
-            "name": "duplicate.pdf",
-            "type": ArticleType.JOURNAL,
-            "kind": ArticleKind.electronic,
-            "title": "The fossil mammals",
-            "volume": "5",
-            "start_page": "10",
-            "end_page": "20",
-            "year": "2000",
-            "citation_group": CitationGroup.virtual(name="Journal"),
-            "author_tags": (AuthorTag.Author(author),),
-            **kwargs,
-        }
-    )
+    return Article.virtual(**{
+        "name": "duplicate.pdf",
+        "type": ArticleType.JOURNAL,
+        "kind": ArticleKind.electronic,
+        "title": "The fossil mammals",
+        "volume": "5",
+        "start_page": "10",
+        "end_page": "20",
+        "year": "2000",
+        "citation_group": CitationGroup.virtual(name="Journal"),
+        "author_tags": (AuthorTag.Author(author),),
+        **kwargs,
+    })
 
 
 def test_journal_duplicate_candidates() -> None:

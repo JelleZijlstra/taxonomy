@@ -365,18 +365,14 @@ class Catalog:
                     article_id,
                     current.file_id,
                     current.file_id,
-                    json.dumps(
-                        {
-                            "operation": "correct_pdf_media_type",
-                            "old": current.identity(),
-                            "new": (
-                                replace(
-                                    current, media_type="application/pdf"
-                                ).identity()
-                            ),
-                            "reason": reason,
-                        }
-                    ),
+                    json.dumps({
+                        "operation": "correct_pdf_media_type",
+                        "old": current.identity(),
+                        "new": (
+                            replace(current, media_type="application/pdf").identity()
+                        ),
+                        "reason": reason,
+                    }),
                     now(),
                 ),
             )
@@ -411,10 +407,9 @@ class Catalog:
         if reference.file_id is None:
             raise ValueError("Register the file before associating it")
         registered = self.file(reference.file_id)
-        if (registered.sha256, registered.size_bytes, registered.media_type) != (
-            reference.sha256,
-            reference.size_bytes,
-            reference.media_type,
+        if (
+            (registered.sha256, registered.size_bytes, registered.media_type)
+            != (reference.sha256, reference.size_bytes, reference.media_type)
         ):
             raise ConflictError("Registered file identity differs")
         with self.transaction():
@@ -575,13 +570,11 @@ class Catalog:
                         if isinstance(reference, PDFReference)
                         else None
                     ),
-                    json.dumps(
-                        {
-                            "reason": reason,
-                            "old_backing": old.to_json() if old else None,
-                            "new_backing": reference.to_json(),
-                        }
-                    ),
+                    json.dumps({
+                        "reason": reason,
+                        "old_backing": old.to_json() if old else None,
+                        "new_backing": reference.to_json(),
+                    }),
                     now(),
                 ),
             )

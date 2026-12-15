@@ -110,13 +110,11 @@ def test_contention_exhaustion_retains_successes_and_resumes(
     fresh = library_for(catalog, tmp_path, remote, library.writer())
     run(fresh, manifest, tmp_path)
     assert (
-        len(
-            [
-                call
-                for call in upload.call_args_list
-                if call.args[0].namespace == "objects"
-            ]
-        )
+        len([
+            call
+            for call in upload.call_args_list
+            if call.args[0].namespace == "objects"
+        ])
         == 5
     )
     assert all(catalog.primary("article", i) for i in range(1, 6))

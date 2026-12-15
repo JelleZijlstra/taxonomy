@@ -169,7 +169,7 @@ def validate_interactions(actions: Sequence[generic.PlannedAction]) -> None:
             protected.setdefault((Taxon, ancestor.id), {"parent"})
             ancestor = ancestor.parent
         for occurrence in merge.new_value["target_occurrences"]:
-            protected[(Occurrence, occurrence.id)] = None
+            protected[Occurrence, occurrence.id] = None
         for key, objects in merge.new_value["members"].items():
             for obj in objects:
                 fields = (

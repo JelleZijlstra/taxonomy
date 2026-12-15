@@ -296,10 +296,10 @@ def test_both_search_indexes_select_only_article_pages(
         source=source.indexed_reference(),
     )
     documents = art.get_search_dicts()
-    assert [doc["text"] for doc in documents[1:]] == [
-        "Article first page\n\n",
-        "Article last page\n\n",
-    ]
+    assert (
+        [doc["text"] for doc in documents[1:]]
+        == ["Article first page\n\n", "Article last page\n\n"]
+    )
     assert [doc["id"] for doc in documents[1:]] == [f"a/{art.id}/1", f"a/{art.id}/2"]
     art.tags = (ArticleTag.ItemFile(library, 2, 2),)  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 1
@@ -321,10 +321,10 @@ def test_both_search_indexes_select_only_article_pages(
         year=1900,
         source=source.indexed_reference(),
     )
-    assert [doc["text"] for doc in art.get_search_dicts()[1:]] == [
-        "Article first page\n\n",
-        "Other paper\n\n",
-    ]
+    assert (
+        [doc["text"] for doc in art.get_search_dicts()[1:]]
+        == ["Article first page\n\n", "Other paper\n\n"]
+    )
     art.tags = ()  # type: ignore[assignment]
     assert art.index_pdf_for_search() == 0
     replace.assert_called_with(art.id, pages=[], year=1900, source=None)
@@ -718,10 +718,10 @@ def test_poppler_range_extraction(tmp_path: Path) -> None:
     make_pdf(path, ["Cover", "Selected first", "Selected last", "Other paper"])
     source = PDFSource(path, 2, 3)
     text_path = source.store_text(tmp_path / "article.txt")
-    assert [page.strip() for page in split_pdf_text(text_path.read_text())] == [
-        "Selected first",
-        "Selected last",
-    ]
+    assert (
+        [page.strip() for page in split_pdf_text(text_path.read_text())]
+        == ["Selected first", "Selected last"]
+    )
 
 
 def test_mdd_reference_export_uses_electronic_kind(

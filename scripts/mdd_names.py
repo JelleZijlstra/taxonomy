@@ -1340,38 +1340,34 @@ def run(
                                 case "hesp_edit":
                                     should_add_to_hesp = True
                     if should_add_to_mdd:
-                        updates_to_make.append(
-                            [
-                                gspread.cell.Cell(
-                                    row=cell.row_idx,
-                                    col=cell.col_idx,
-                                    value=process_value_for_sheets(cell.hesp_value),
-                                )
-                                for cell in diff.cells()
-                            ]
-                        )
+                        updates_to_make.append([
+                            gspread.cell.Cell(
+                                row=cell.row_idx,
+                                col=cell.col_idx,
+                                value=process_value_for_sheets(cell.hesp_value),
+                            )
+                            for cell in diff.cells()
+                        ])
                     elif should_add_to_hesp:
                         diff.apply_to_hesp(dry_run=dry_run)
                     for cell in diff.cells():
-                        dict_writer.writerow(
-                            {
-                                "row_idx": cell.row_idx,
-                                "col_idx": cell.col_idx,
-                                "explanation": cell.explanation,
-                                "mdd_column": cell.mdd_column,
-                                "hesp_value": cell.hesp_value,
-                                "mdd_value": cell.mdd_value,
-                                "hesp_id": cell.hesp_name.id,
-                                "mdd_id": cell.mdd_row["MDD_syn_ID"],
-                                "MDD_species": cell.mdd_row.get(
-                                    "MDD_species", cell.mdd_row.get("MDD_taxon", "")
-                                ),
-                                "MDD_original_combination": cell.mdd_row[
-                                    "MDD_original_combination"
-                                ],
-                                "applied": str(int(should_add_to_hesp and not dry_run)),
-                            }
-                        )
+                        dict_writer.writerow({
+                            "row_idx": cell.row_idx,
+                            "col_idx": cell.col_idx,
+                            "explanation": cell.explanation,
+                            "mdd_column": cell.mdd_column,
+                            "hesp_value": cell.hesp_value,
+                            "mdd_value": cell.mdd_value,
+                            "hesp_id": cell.hesp_name.id,
+                            "mdd_id": cell.mdd_row["MDD_syn_ID"],
+                            "MDD_species": cell.mdd_row.get(
+                                "MDD_species", cell.mdd_row.get("MDD_taxon", "")
+                            ),
+                            "MDD_original_combination": cell.mdd_row[
+                                "MDD_original_combination"
+                            ],
+                            "applied": str(int(should_add_to_hesp and not dry_run)),
+                        })
 
                 if dry_run:
                     print(
@@ -1400,12 +1396,10 @@ def run(
             missing_in_hesp_headings = ["match_status", *missing_in_hesp[0][2]]
             writer.writerow(missing_in_hesp_headings)
             for match_status, _, row in missing_in_hesp:
-                writer.writerow(
-                    [
-                        match_status,
-                        *[row.get(column, "") for column in missing_in_hesp[0][2]],
-                    ]
-                )
+                writer.writerow([
+                    match_status,
+                    *[row.get(column, "") for column in missing_in_hesp[0][2]],
+                ])
 
         fixable, _unfixable = split_missing(missing_in_hesp)
 

@@ -179,17 +179,15 @@ class PDFSource:
         if self.immutable_key is not None:
             return self.immutable_key
         stat = self.path.stat()
-        return json.dumps(
-            [
-                str(self.path),
-                stat.st_size,
-                stat.st_mtime_ns,
-                stat.st_ctime_ns,
-                self.start_page,
-                self.end_page,
-                self.auxiliary_ranges,
-            ]
-        )
+        return json.dumps([
+            str(self.path),
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+            self.start_page,
+            self.end_page,
+            self.auxiliary_ranges,
+        ])
 
     def text_artifact(self, target: Path) -> Path:
         if self.immutable_key is None:

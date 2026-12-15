@@ -266,13 +266,11 @@ def main(argv: list[str] | None = None) -> None:
                 library, data, options.launcher_path, verify_sources=not args.full
             )
         print(
-            json.dumps(
-                {
-                    "files": len(data["files"]),
-                    "bytes": sum(row.get("size_bytes", 0) for row in data["files"]),
-                    "apply": False,
-                }
-            )
+            json.dumps({
+                "files": len(data["files"]),
+                "bytes": sum(row.get("size_bytes", 0) for row in data["files"]),
+                "apply": False,
+            })
         )
         return
     with configured_library(
@@ -407,14 +405,12 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(library.checkpoint(), indent=2))
         elif args.command == "archive-pending":
             print(
-                json.dumps(
-                    [
-                        asdict(ref)
-                        for ref in library.archive_pending(
-                            max_files=args.max_files, max_bytes=args.max_bytes
-                        )
-                    ]
-                )
+                json.dumps([
+                    asdict(ref)
+                    for ref in library.archive_pending(
+                        max_files=args.max_files, max_bytes=args.max_bytes
+                    )
+                ])
             )
         elif args.command == "rebuild-cache":
             library.cache.rebuild(library.catalog.files())
@@ -426,14 +422,12 @@ def main(argv: list[str] | None = None) -> None:
                     retire_original(library, reference, original, options.launcher_path)
                 else:
                     print(
-                        json.dumps(
-                            {
-                                "eligible": retirement_eligible(
-                                    library, reference, original
-                                ),
-                                "apply": False,
-                            }
-                        )
+                        json.dumps({
+                            "eligible": retirement_eligible(
+                                library, reference, original
+                            ),
+                            "apply": False,
+                        })
                     )
             elif args.command == "restore-dropbox":
                 library.restore_backup(reference)

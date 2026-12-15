@@ -76,22 +76,20 @@ def make_record(
 
 def make_row(**overrides: str) -> dict[str, str]:
     row = parse.make_empty_stage2_row()
-    row.update(
-        {
-            "section": "References",
-            "reference_type": "journal_article",
-            "authors": "Smith, J.",
-            "year": "2001",
-            "title": "A very specific mammal paper",
-            "container_title": "Journal of Mammalogy",
-            "volume": "12",
-            "pages": "34-40",
-            "raw_reference": (
-                "Smith, J. 2001. A very specific mammal paper. "
-                "Journal of Mammalogy 12:34-40."
-            ),
-        }
-    )
+    row.update({
+        "section": "References",
+        "reference_type": "journal_article",
+        "authors": "Smith, J.",
+        "year": "2001",
+        "title": "A very specific mammal paper",
+        "container_title": "Journal of Mammalogy",
+        "volume": "12",
+        "pages": "34-40",
+        "raw_reference": (
+            "Smith, J. 2001. A very specific mammal paper. "
+            "Journal of Mammalogy 12:34-40."
+        ),
+    })
     row.update(overrides)
     return row
 

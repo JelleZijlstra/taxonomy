@@ -103,10 +103,8 @@ def test_five_word_name_checks_root_name() -> None:
         nomenclature_status=NomenclatureStatus.infrasubspecific,
     )
     assert list(check_corrected_original_name.linter(nam, LintConfig())) == [
-        (
-            "corrected original name 'Equus caballus domesticus arabicus nobilis'"
-            " does not match root_name 'vulgaris'"
-        )
+        "corrected original name 'Equus caballus domesticus arabicus nobilis'"
+        " does not match root_name 'vulgaris'"
     ]
 
 
@@ -1257,11 +1255,9 @@ def test_general_type_locality_lint_reports_tagged_region() -> None:
     name = _name_with_general_type_locality(region_tagged=True)
 
     assert list(check_general_type_locality.linter(name, LintConfig())) == [
-        (
-            "type locality 'Example Region' matches its Region name, and Region "
-            "'Example Region' is tagged MustHavePreciseTypeLocality; use a more "
-            "precise Location or add the ImpreciseLocality tag"
-        )
+        "type locality 'Example Region' matches its Region name, and Region "
+        "'Example Region' is tagged MustHavePreciseTypeLocality; use a more "
+        "precise Location or add the ImpreciseLocality tag"
     ]
 
 

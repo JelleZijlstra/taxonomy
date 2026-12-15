@@ -105,34 +105,32 @@ def _schema_four_target(
 
 def _partial_row() -> dict[str, object]:
     row = _row(action=recommendations.SET_PARTIAL_TYPE_LOCALITIES)
-    row.update(
-        {
-            "schema_version": 4,
-            "tag_comment": None,
-            "current_location_tags": [],
-            "target": _schema_four_target(
-                location_id=200,
-                location_name="Puy-de-Dôme fossil",
+    row.update({
+        "schema_version": 4,
+        "tag_comment": None,
+        "current_location_tags": [],
+        "target": _schema_four_target(
+            location_id=200,
+            location_name="Puy-de-Dôme fossil",
+            region_id=20,
+            region_name="Puy-de-Dôme",
+        ),
+        "partial_targets": [
+            _schema_four_target(
+                location_id=201,
+                location_name="Coudes",
                 region_id=20,
                 region_name="Puy-de-Dôme",
             ),
-            "partial_targets": [
-                _schema_four_target(
-                    location_id=201,
-                    location_name="Coudes",
-                    region_id=20,
-                    region_name="Puy-de-Dôme",
-                ),
-                _schema_four_target(
-                    location_id=None,
-                    location_name="Neschers",
-                    region_id=20,
-                    region_name="Puy-de-Dôme",
-                ),
-            ],
-            "current_partial_type_localities": [],
-        }
-    )
+            _schema_four_target(
+                location_id=None,
+                location_name="Neschers",
+                region_id=20,
+                region_name="Puy-de-Dôme",
+            ),
+        ],
+        "current_partial_type_localities": [],
+    })
     return row
 
 
@@ -345,16 +343,14 @@ def test_review_table_collapses_named_target_fields_and_omits_empty_values(
             fossil=False,
         ),
     )
-    row.update(
-        {
-            "schema_version": 4,
-            "name": "Caiman sclerops apaporiensis",
-            "current_location_id": 19397,
-            "current_location_name": "Amazonas Department (Colombia)",
-            "current_location_tags": [],
-            "tag_comment": None,
-        }
-    )
+    row.update({
+        "schema_version": 4,
+        "name": "Caiman sclerops apaporiensis",
+        "current_location_id": 19397,
+        "current_location_name": "Amazonas Department (Colombia)",
+        "current_location_tags": [],
+        "tag_comment": None,
+    })
     _write_rows(path, [row])
 
     recommendations.print_review_table(recommendations.read_recommendations(path))
@@ -383,13 +379,11 @@ def test_review_prints_manual_evidence_without_truncation(
     path = tmp_path / "recommendations.jsonl"
     row = _row(action=recommendations.MANUAL_REVIEW)
     row["tag_comment"] = None
-    row["evidence"] = [
-        {
-            "source_id": 10,
-            "source_name": "Source",
-            "text": "Exact evidence " + "that must remain visible " * 10,
-        }
-    ]
+    row["evidence"] = [{
+        "source_id": 10,
+        "source_name": "Source",
+        "text": "Exact evidence " + "that must remain visible " * 10,
+    }]
     _write_rows(path, [row])
 
     recommendations.print_review_table(recommendations.read_recommendations(path))
@@ -564,24 +558,22 @@ def test_schema_three_preserves_fossil_context_and_serialized_tags(
 ) -> None:
     path = tmp_path / "recommendations.jsonl"
     target = _new_target()
-    target.update(
-        {
-            "location_tags": [],
-            "min_period_id": 1324,
-            "min_period_name": "Bl5",
-            "max_period_id": 1324,
-            "max_period_name": "Bl5",
-            "min_age": None,
-            "max_age": None,
-            "stratigraphic_unit_id": 327,
-            "stratigraphic_unit_name": "Crooked Creek Formation",
-            "serialized_location_tags": [
-                LocationTag.PLSS(
-                    "T33S R28W Sec. 21, 6th Meridian", "KS060330S0280W0"
-                ).serialize()
-            ],
-        }
-    )
+    target.update({
+        "location_tags": [],
+        "min_period_id": 1324,
+        "min_period_name": "Bl5",
+        "max_period_id": 1324,
+        "max_period_name": "Bl5",
+        "min_age": None,
+        "max_age": None,
+        "stratigraphic_unit_id": 327,
+        "stratigraphic_unit_name": "Crooked Creek Formation",
+        "serialized_location_tags": [
+            LocationTag.PLSS(
+                "T33S R28W Sec. 21, 6th Meridian", "KS060330S0280W0"
+            ).serialize()
+        ],
+    })
     row = _row(action=recommendations.CREATE_LOCATION, target=target)
     row["schema_version"] = 3
     row["tag_comment"] = None
@@ -651,9 +643,10 @@ def test_builds_partial_type_locality_plan_with_new_location(
         label_name=lambda item: item.label,  # type: ignore[attr-defined]
     )
 
-    assert [definition.target.location_name for definition in plan.new_locations] == [
-        "Neschers"
-    ]
+    assert (
+        [definition.target.location_name for definition in plan.new_locations]
+        == ["Neschers"]
+    )
     assert plan.updates[0].target is broad
     assert len(plan.updates[0].partial_targets) == 2
     recommendations.execute_plan(plan, apply=False)
@@ -669,17 +662,15 @@ def test_partial_type_locality_plan_gets_or_creates_general_container(
 ) -> None:
     data = _partial_row()
     target = cast(dict[str, object], data["target"])
-    target.update(
-        {
-            "location_id": None,
-            "location_name": "Puy-de-Dôme fossil",
-            "min_period_id": 1,
-            "min_period_name": "Phanerozoic",
-            "max_period_id": 1,
-            "max_period_name": "Phanerozoic",
-            "location_tags": [{"tag": "General", "comment": None}],
-        }
-    )
+    target.update({
+        "location_id": None,
+        "location_name": "Puy-de-Dôme fossil",
+        "min_period_id": 1,
+        "min_period_name": "Phanerozoic",
+        "max_period_id": 1,
+        "max_period_name": "Phanerozoic",
+        "location_tags": [{"tag": "General", "comment": None}],
+    })
     partial_targets = cast(list[dict[str, object]], data["partial_targets"])
     partial_targets[1]["location_id"] = 202
     row = recommendations.parse_recommendation(data, 1)
@@ -735,15 +726,13 @@ def test_partial_type_locality_plan_gets_or_creates_general_container(
 def test_partial_type_locality_plan_can_revive_deleted_general_container() -> None:
     data = _partial_row()
     target = cast(dict[str, object], data["target"])
-    target.update(
-        {
-            "location_id": None,
-            "min_period_id": 1,
-            "min_period_name": "Phanerozoic",
-            "max_period_id": 1,
-            "max_period_name": "Phanerozoic",
-        }
-    )
+    target.update({
+        "location_id": None,
+        "min_period_id": 1,
+        "min_period_name": "Phanerozoic",
+        "max_period_id": 1,
+        "max_period_name": "Phanerozoic",
+    })
     row = recommendations.parse_recommendation(data, 1)
     region = FakeRegion(20, "Puy-de-Dôme")
     phanerozoic = FakeRegion(1, "Phanerozoic")
@@ -978,16 +967,14 @@ def test_applies_existing_incidental_and_introduced_tags(
         "validity": "incidental",
         "comment": "Obtained through a dealer.",
     }
-    row["regional_origins"] = [
-        {
-            "region_id": 240,
-            "region_name": "Réunion",
-            "origin": "introduced",
-            "source_id": 10,
-            "source_name": "Source",
-            "comment": "The source identifies an introduced population.",
-        }
-    ]
+    row["regional_origins"] = [{
+        "region_id": 240,
+        "region_name": "Réunion",
+        "origin": "introduced",
+        "source_id": 10,
+        "source_name": "Source",
+        "comment": "The source identifies an introduced population.",
+    }]
     _write_rows(path, [row])
 
     parsed = recommendations.read_recommendations(path)

@@ -1182,15 +1182,13 @@ class FolderValidator:
                     best_paths = compatible
                 if mismatch:
                     return tuple(
-                        sorted(
-                            {
-                                destination
-                                for path in best_paths
-                                for destination in self.geographic_suggestions(
-                                    scope, path
-                                ) or (path,)
-                            }
-                        )
+                        sorted({
+                            destination
+                            for path in best_paths
+                            for destination in self.geographic_suggestions(
+                                scope, path
+                            ) or (path,)
+                        })
                     )
                 if taxon.rank in _REQUIRED_FOLDER_RANKS:
                     return best_paths
@@ -1280,17 +1278,15 @@ class FolderValidator:
         # Coverage is a graph: Sabah may fit both Borneo and Malaysia. Retain
         # the most specific available alternatives, never an overlap-only one.
         return tuple(
-            sorted(
-                {
-                    candidate
-                    for region, paths in destinations.items()
-                    if not any(
-                        other != region and self.geography.contains(other, region)
-                        for other in destinations
-                    )
-                    for candidate in paths
-                }
-            )
+            sorted({
+                candidate
+                for region, paths in destinations.items()
+                if not any(
+                    other != region and self.geography.contains(other, region)
+                    for other in destinations
+                )
+                for candidate in paths
+            })
         )
 
     def validate(

@@ -43,15 +43,13 @@ def _get_holdings(issn: str) -> str:
             url,
         ):
             continue
-        holdings.append(
-            {
-                "volume": match[1],
-                "issue": match[2],
-                "year": int(match[3] or match[4]),
-                "titles": records[item["fromRecord"]]["titles"],
-                "url": url,
-            }
-        )
+        holdings.append({
+            "volume": match[1],
+            "issue": match[2],
+            "year": int(match[3] or match[4]),
+            "titles": records[item["fromRecord"]]["titles"],
+            "url": url,
+        })
     return json.dumps(holdings)
 
 

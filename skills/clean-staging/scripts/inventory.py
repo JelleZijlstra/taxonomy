@@ -68,17 +68,15 @@ def scan_proposal(
                 continue
             spec = row.get("file")
             if action in FILE_ACTIONS and isinstance(spec, dict):
-                claims.append(
-                    {
-                        "manifest": str(path),
-                        "line": line,
-                        "action": action,
-                        "root": spec.get("source_root", "new_path"),
-                        "path": spec.get("source_path"),
-                        "size": spec.get("size"),
-                        "sha256": spec.get("sha256"),
-                    }
-                )
+                claims.append({
+                    "manifest": str(path),
+                    "line": line,
+                    "action": action,
+                    "root": spec.get("source_root", "new_path"),
+                    "path": spec.get("source_path"),
+                    "size": spec.get("size"),
+                    "sha256": spec.get("sha256"),
+                })
             elif spec is not None or action in FILE_ACTIONS - {"create_article"}:
                 warnings.append(f"{path}:{line}: inspect file action")
     return result

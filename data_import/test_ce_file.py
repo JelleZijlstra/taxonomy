@@ -75,24 +75,20 @@ def test_serialize_occurrences() -> None:
         "page": "7",
         "name": "Rattus rattus",
         "rank": Rank.species,
-        "occurrences": [
-            {
-                "locality": "near the port",
-                "mapped_location": "Port locality, Ecuador",
-                "basis": OccurrenceBasis.observation,
-                "tags": [OccurrenceRecordTag.ObservationKind(ObservationKind.visual)],
-            }
-        ],
-    }
-
-    assert ce_file.serialize_ce(ce)["occurrences"] == [
-        {
+        "occurrences": [{
             "locality": "near the port",
             "mapped_location": "Port locality, Ecuador",
-            "basis": "observation",
-            "tags": [{"kind": "ObservationKind", "data": [1, 1]}],
-        }
-    ]
+            "basis": OccurrenceBasis.observation,
+            "tags": [OccurrenceRecordTag.ObservationKind(ObservationKind.visual)],
+        }],
+    }
+
+    assert ce_file.serialize_ce(ce)["occurrences"] == [{
+        "locality": "near the port",
+        "mapped_location": "Port locality, Ecuador",
+        "basis": "observation",
+        "tags": [{"kind": "ObservationKind", "data": [1, 1]}],
+    }]
 
 
 def test_serialize_fallback_raw_data_with_classification_entry_tags() -> None:

@@ -1169,15 +1169,13 @@ def build_plan(
                 # A successful merge may have filled these target fields from the
                 # source. They can therefore differ from the pre-merge snapshot on
                 # a resumed run without indicating outside database drift.
-                changed_target_fields.update(
-                    {
-                        "min_period",
-                        "max_period",
-                        "stratigraphic_unit",
-                        "latitude",
-                        "longitude",
-                    }
-                )
+                changed_target_fields.update({
+                    "min_period",
+                    "max_period",
+                    "stratigraphic_unit",
+                    "latitude",
+                    "longitude",
+                })
             planned_target_name = separate_target_changes.get("name")
             if planned_target_name is not None:
                 assert isinstance(planned_target_name, str)
@@ -1551,12 +1549,10 @@ def execute_plan(
 
         if isinstance(action, PlannedEdit):
             changes = ", ".join(_format_field_change(change) for change in row.changes)
-            tag_changes = ", ".join(
-                [
-                    *(f"add {tag!r}" for tag in row.add_tags),
-                    *(f"remove {tag!r}" for tag in row.remove_tags),
-                ]
-            )
+            tag_changes = ", ".join([
+                *(f"add {tag!r}" for tag in row.add_tags),
+                *(f"remove {tag!r}" for tag in row.remove_tags),
+            ])
             summary = ", ".join(part for part in (changes, tag_changes) if part)
             print(
                 f"{'EDIT_LOCATION' if apply else 'WOULD_EDIT_LOCATION'} "

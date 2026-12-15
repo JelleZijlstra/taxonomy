@@ -197,10 +197,9 @@ def test_attach_article_file_with_interrupted_index(
                 refresh_article=Mock(side_effect=RuntimeError("index unavailable")),
             )
         article.load()
-        assert (article.kind, article.name, article.path) == (
-            ArticleKind.electronic,
-            f"{name}.pdf",
-            "Kansas",
+        assert (
+            (article.kind, article.name, article.path)
+            == (ArticleKind.electronic, f"{name}.pdf", "Kansas")
         )
         assert primary(article) is not None
         alias = Article.maybe_get(name)

@@ -193,7 +193,7 @@ def make_references_dict(refs: Iterable[list[str]]) -> dict[tuple[str, str], str
         year = match.group(2)
         authors = match.group(1)
         authority = ", ".join(a.split()[0] for a in authors.split(", ") if a)
-        out[(authority, year)] = text
+        out[authority, year] = text
     return out
 
 

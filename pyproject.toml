@@ -187,6 +187,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# Black removes parentheses around the single multi-line string in test fixtures.
+"test_*.py" = ["ISC004"]
 "taxonomy/db/models/__init__.py" = ["I"]
 "taxonomy/db/models/article/__init__.py" = ["I"]
 

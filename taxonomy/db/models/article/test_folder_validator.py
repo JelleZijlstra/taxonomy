@@ -578,9 +578,10 @@ def test_phylogenetic_dating_is_not_publication_provenance(
 ) -> None:
     path = "Mammalia/Inter-group/Phylogeny/Dating/Europe"
     assert not validator.folder_scope(tuple(path.split("/"))).provenance_branch
-    assert [
-        f.code for f in validator.validate(article("Mammalia Kenya.pdf", path))
-    ] == ["region_mismatch"]
+    assert (
+        [f.code for f in validator.validate(article("Mammalia Kenya.pdf", path))]
+        == ["region_mismatch"]
+    )
 
 
 @pytest.fixture
@@ -883,9 +884,10 @@ def test_region_wins_inside_intergroup_but_genus_is_preserved_elsewhere() -> Non
         == []
     )
     assert list(validator.validate(article("Arizona.pdf", "Arizona"))) == []
-    assert [f.code for f in validator.validate(article("Mammalia.pdf", "Arizona"))] == [
-        "taxon_mismatch"
-    ]
+    assert (
+        [f.code for f in validator.validate(article("Mammalia.pdf", "Arizona"))]
+        == ["taxon_mismatch"]
+    )
 
     assert validator.folder_scope(("Mammalia", "Arizona")).taxon == mammal
     assert validator.folder_scope(("Mammalia", "Arizona")).region is None
@@ -993,9 +995,10 @@ def test_explicit_trace_producer_constraint(
 ) -> None:
     path = "Chordata/Vertebratichnia/Aves (ichnotaxa)"
     assert list(trace_validator.validate(article("Aves-tracks.pdf", path))) == []
-    assert [
-        f.code for f in trace_validator.validate(article("Mammalia-tracks.pdf", path))
-    ] == ["taxon_mismatch"]
+    assert (
+        [f.code for f in trace_validator.validate(article("Mammalia-tracks.pdf", path))]
+        == ["taxon_mismatch"]
+    )
     findings = list(trace_validator.validate(article("Mammalia-tracks.pdf", path)))
     assert findings[0].suggestions == ()  # Do not suggest plain Mammalia.
 
@@ -1648,10 +1651,10 @@ def test_mixed_new_and_existing_subjects_require_shared_folder(
     validator.original_names[art.id] = next(iter(validator.original_names.values()))
     scope, _ = validator.scope(art)
     assert scope is not None and scope.complete_taxa
-    assert [s.taxon.valid_name for s in scope.subjects] == [
-        "Zyzomys argurus",
-        "Desmodus",
-    ]
+    assert (
+        [s.taxon.valid_name for s in scope.subjects]
+        == ["Zyzomys argurus", "Desmodus"]
+    )
     assert list(validator.validate(art)) == []
     findings = list(validator.validate(art, path=("Rodentia", "Zyzomys")))
     assert [f.code for f in findings] == ["taxon_mismatch"]

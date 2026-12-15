@@ -256,14 +256,12 @@ def check_type_locality_age(nam: Name, cfg: LintConfig) -> Iterable[str]:
     if nam.taxon.age not in _RECENT_TAXON_AGES or not is_non_recent_location(location):
         return
 
-    recent_organs = sorted(
-        {
-            tag.organ.name.replace("_", " ")
-            for tag in nam.type_tags
-            if isinstance(tag, TypeTag.Organ)
-            and tag.organ in {SpecimenOrgan.skin, SpecimenOrgan.in_alcohol}
-        }
-    )
+    recent_organs = sorted({
+        tag.organ.name.replace("_", " ")
+        for tag in nam.type_tags
+        if isinstance(tag, TypeTag.Organ)
+        and tag.organ in {SpecimenOrgan.skin, SpecimenOrgan.in_alcohol}
+    })
     if recent_organs:
         yield (
             f"type locality {location} is non-Recent, but Organ tag(s) "

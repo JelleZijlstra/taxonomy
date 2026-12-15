@@ -334,11 +334,9 @@ def test_promotion_intent_survives_failure_and_index_loss(
     operation = next(library.operations.pending.glob("*.json"))
     intent = json.loads(operation.read_text())
     assert (
-        intent["owner"],
-        intent["owner_id"],
-        intent["expected"],
-        intent["reason"],
-    ) == ("article", 1, old.file_id, "better scan")
+        (intent["owner"], intent["owner_id"], intent["expected"], intent["reason"])
+        == ("article", 1, old.file_id, "better scan")
+    )
     source.unlink()
     (library.cache.root / "cache.sqlite3").unlink()
     monkeypatch.setattr("taxonomy.db.models.Article", lambda identity: owner)
@@ -365,10 +363,9 @@ def test_work_copy_records_intent_before_copy_and_rejects_stale_target(
         with pytest.raises(RuntimeError):
             library.work_copy(ref, owner="article", owner_id=1, reason="annotate")
     operation = json.loads(next(library.operations.pending.glob("*.json")).read_text())
-    assert (operation["source_file"], operation["expected"], operation["reason"]) == (
-        ref.file_id,
-        ref.file_id,
-        "annotate",
+    assert (
+        (operation["source_file"], operation["expected"], operation["reason"])
+        == (ref.file_id, ref.file_id, "annotate")
     )
     copy = library.work_copy(ref, owner="article", owner_id=1, reason="annotate")
     copy.write_bytes(b"annotated")

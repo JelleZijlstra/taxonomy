@@ -252,14 +252,12 @@ def test_reject_duplicate_and_interacting_recommendations(setup: Setup) -> None:
     update = {
         **data,
         "action": "update_object",
-        "changes": [
-            {
-                "operation": "set",
-                "field": "title",
-                "old_value": None,
-                "new_value": "new title",
-            }
-        ],
+        "changes": [{
+            "operation": "set",
+            "field": "title",
+            "old_value": None,
+            "new_value": "new title",
+        }],
     }
     with pytest.raises(generic.RecommendationError, match="conflicts"):
         generic.build_plan([row, generic.parse_recommendation(update, 2)])

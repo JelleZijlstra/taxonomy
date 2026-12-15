@@ -320,9 +320,10 @@ def test_cached_low_score_is_not_prioritized_over_references(
     plan = plan_retirement(
         library, manifest, launchers, derived={}, max_bytes=high.size_bytes
     )
-    assert [row["reference"]["file_id"] for row in plan["files"] if row["keep"]] == [
-        high.file_id
-    ]
+    assert (
+        [row["reference"]["file_id"] for row in plan["files"] if row["keep"]]
+        == [high.file_id]
+    )
     apply_retirement(library, plan, launchers)
     assert library.cache.path(high).exists() and not library.cache.path(low).exists()
 

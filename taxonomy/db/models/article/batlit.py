@@ -114,7 +114,7 @@ def build_batlit_index() -> BatLitIndex:
             by_title[helpers.simplify_string(row["title"])].append(batlit_row)
             if row["journal"] and row["volume"]:
                 by_journal_volume[
-                    (helpers.simplify_string(row["journal"]), row["volume"])
+                    helpers.simplify_string(row["journal"]), row["volume"]
                 ].append(batlit_row)
             by_id[row["id"]] = batlit_row
 
@@ -261,19 +261,14 @@ def run_all(
             )
             writer.writeheader()
             for art, rows in dupes:
-                writer.writerow(
-                    {  # static analysis: ignore[incompatible_argument]
-                        "hesp_ref": art.cite(),
-                        **{
-                            f"batlit_id{i+1}": row["id"]
-                            for i, row in enumerate(rows[:3])
-                        },
-                        **{
-                            f"batlit_cite{i+1}": cite_row(row)
-                            for i, row in enumerate(rows[:3])
-                        },
-                    }
-                )
+                writer.writerow({  # static analysis: ignore[incompatible_argument]
+                    "hesp_ref": art.cite(),
+                    **{f"batlit_id{i+1}": row["id"] for i, row in enumerate(rows[:3])},
+                    **{
+                        f"batlit_cite{i+1}": cite_row(row)
+                        for i, row in enumerate(rows[:3])
+                    },
+                })
 
     print(f"Found {len(art_to_matches)} articles with matches")
 

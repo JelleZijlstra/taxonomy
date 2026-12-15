@@ -5,7 +5,8 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Generator, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from difflib import SequenceMatcher
 from functools import cache
 from pathlib import Path
@@ -139,8 +140,8 @@ class ArticleRecord:
 @dataclass
 class Candidate:
     article: ArticleRecord
-    methods: set[str] = field(default_factory=set)
-    taxon_supports: list[tuple[str, str]] = field(default_factory=list)
+    methods: set[str] = dataclass_field(default_factory=set)
+    taxon_supports: list[tuple[str, str]] = dataclass_field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -168,14 +169,14 @@ class ArticleIndex:
 
 @dataclass
 class MatchSummary:
-    status_counts: Counter[str] = field(default_factory=Counter)
-    link_counts: Counter[str] = field(default_factory=Counter)
-    total_by_type: Counter[str] = field(default_factory=Counter)
-    any_match_by_type: Counter[str] = field(default_factory=Counter)
-    no_match_by_type: Counter[str] = field(default_factory=Counter)
-    doi_sources: Counter[str] = field(default_factory=Counter)
-    batlit_sources: Counter[str] = field(default_factory=Counter)
-    bhl_sources: Counter[str] = field(default_factory=Counter)
+    status_counts: Counter[str] = dataclass_field(default_factory=Counter)
+    link_counts: Counter[str] = dataclass_field(default_factory=Counter)
+    total_by_type: Counter[str] = dataclass_field(default_factory=Counter)
+    any_match_by_type: Counter[str] = dataclass_field(default_factory=Counter)
+    no_match_by_type: Counter[str] = dataclass_field(default_factory=Counter)
+    doi_sources: Counter[str] = dataclass_field(default_factory=Counter)
+    batlit_sources: Counter[str] = dataclass_field(default_factory=Counter)
+    bhl_sources: Counter[str] = dataclass_field(default_factory=Counter)
 
 
 @dataclass(frozen=True)
@@ -604,19 +605,17 @@ def build_article_index_from_records(records: Iterable[ArticleRecord]) -> Articl
             for author_alias in (
                 record.author_aliases[0] if record.author_aliases else ()
             ):
-                by_year_author[(record.year_num, author_alias)].append(record)
+                by_year_author[record.year_num, author_alias].append(record)
             for token in record.title_tokens:
-                by_year_title_token[(record.year_num, token)].append(record)
+                by_year_title_token[record.year_num, token].append(record)
             if record.citation_group_id is not None:
-                by_cg_year[(record.citation_group_id, record.year_num)].append(record)
+                by_cg_year[record.citation_group_id, record.year_num].append(record)
                 if record.volume and record.start_page:
                     by_cg_year_volume_page[
-                        (
-                            record.citation_group_id,
-                            record.year_num,
-                            compact_key(record.volume),
-                            record.start_page,
-                        )
+                        record.citation_group_id,
+                        record.year_num,
+                        compact_key(record.volume),
+                        record.start_page,
                     ].append(record)
         for url in {record.url, f"https://doi.org/{record.doi}" if record.doi else ""}:
             key = normalize_url(url)
@@ -1753,44 +1752,38 @@ def row_openurl_queries(
     start_page = first_page(row["pages"])
     base = {"pid": api_data._options.crossrefid, "noredirect": "true"}
     queries = [
-        compact_query(
-            {
-                **base,
-                "atitle": helpers.simplify_string(
-                    title, clean_words=False, keep_whitespace=True
-                ),
-                "aulast": first_author,
-                "date": str(year) if year is not None else "",
-                "title": journal_title or row["container_title"],
-                "volume": row["volume"],
-                "issue": row["issue"],
-                "spage": start_page or "",
-            }
-        ),
-        compact_query(
-            {
-                **base,
-                "title": row["container_title"],
-                "aulast": first_author,
-                "date": str(year) if year is not None else "",
-                "volume": row["volume"],
-                "issue": row["issue"],
-                "spage": start_page or "",
-            }
-        ),
-        compact_query(
-            {
-                **base,
-                "atitle": helpers.simplify_string(
-                    title, clean_words=False, keep_whitespace=True
-                ),
-                "aulast": first_author,
-                "date": str(year) if year is not None else "",
-                "volume": row["volume"],
-                "issue": row["issue"],
-                "spage": start_page or "",
-            }
-        ),
+        compact_query({
+            **base,
+            "atitle": helpers.simplify_string(
+                title, clean_words=False, keep_whitespace=True
+            ),
+            "aulast": first_author,
+            "date": str(year) if year is not None else "",
+            "title": journal_title or row["container_title"],
+            "volume": row["volume"],
+            "issue": row["issue"],
+            "spage": start_page or "",
+        }),
+        compact_query({
+            **base,
+            "title": row["container_title"],
+            "aulast": first_author,
+            "date": str(year) if year is not None else "",
+            "volume": row["volume"],
+            "issue": row["issue"],
+            "spage": start_page or "",
+        }),
+        compact_query({
+            **base,
+            "atitle": helpers.simplify_string(
+                title, clean_words=False, keep_whitespace=True
+            ),
+            "aulast": first_author,
+            "date": str(year) if year is not None else "",
+            "volume": row["volume"],
+            "issue": row["issue"],
+            "spage": start_page or "",
+        }),
     ]
     unique_queries = []
     seen = set()
@@ -1927,25 +1920,21 @@ def row_doi_from_crossref(
         if citation_group is None:
             continue
         if row["volume"] and first_page(row["pages"]):
-            queries = [
-                {
+            queries = [{
+                "pid": api_data._options.crossrefid,
+                "title": citation_group.name,
+                "volume": row["volume"],
+                "spage": first_page(row["pages"]),
+                "noredirect": "true",
+            }]
+            for issn in citation_group.get_issns():
+                queries.append({
                     "pid": api_data._options.crossrefid,
-                    "title": citation_group.name,
+                    "issn": issn,
                     "volume": row["volume"],
                     "spage": first_page(row["pages"]),
                     "noredirect": "true",
-                }
-            ]
-            for issn in citation_group.get_issns():
-                queries.append(
-                    {
-                        "pid": api_data._options.crossrefid,
-                        "issn": issn,
-                        "volume": row["volume"],
-                        "spage": first_page(row["pages"]),
-                        "noredirect": "true",
-                    }
-                )
+                })
             for query in queries:
                 try:
                     with lookup_mode(mode):
@@ -2444,13 +2433,11 @@ def external_columns(
         return out
     assert match is not None
     matched_record = match.article
-    out.update(
-        {
-            "taxonomy_article_id": str(matched_record.id),
-            "taxonomy_article_name": matched_record.name,
-            "taxonomy_citation": database.get_article_citation(matched_record.id),
-        }
-    )
+    out.update({
+        "taxonomy_article_id": str(matched_record.id),
+        "taxonomy_article_name": matched_record.name,
+        "taxonomy_citation": database.get_article_citation(matched_record.id),
+    })
     return out
 
 

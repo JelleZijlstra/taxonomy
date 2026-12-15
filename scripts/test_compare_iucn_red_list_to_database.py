@@ -81,11 +81,10 @@ def test_compare_reports_exact_and_unmatched_names() -> None:
     )
 
     assert comparison.counts == {"exact_match": 1, "iucn_only": 1, "database_only": 1}
-    assert [row["match_status"] for row in comparison.rows] == [
-        "iucn_only",
-        "database_only",
-        "exact_match",
-    ]
+    assert (
+        [row["match_status"] for row in comparison.rows]
+        == ["iucn_only", "database_only", "exact_match"]
+    )
     assert comparison.rows[0]["iucn_taxonomic_notes_if_unmatched"] == "Example note"
 
 

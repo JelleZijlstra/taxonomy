@@ -68,11 +68,10 @@ def test_audit_progress_preserves_findings_and_does_not_hash(
         list(audit(catalog, root, local_roots=[local], progress=messages.append))
         == expected
     )
-    assert {finding.kind for finding in expected} == {
-        "unarchived",
-        "backup_pending",
-        "local_unverified",
-    }
+    assert (
+        {finding.kind for finding in expected}
+        == {"unarchived", "backup_pending", "local_unverified"}
+    )
     for phase in (
         "Checking archive and backup receipts",
         "Finding launcher paths",

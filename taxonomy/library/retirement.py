@@ -89,20 +89,16 @@ def plan_retirement(
             raise ConflictError(
                 f"Original changed since verified migration inventory: {path}"
             )
-        row["originals"].append(
-            {
-                "path": str(path),
-                "fingerprint": info,
-                "verified_mtime_ns": verified_mtime,
-                "ctime_ns": path.stat().st_ctime_ns,
-                "owner": source["owner"],
-                "id": source["id"],
-                "score": sum(weights.get((source["owner"], source["id"]), {}).values()),
-                "owner_state": library.catalog.owner_state(
-                    source["owner"], source["id"]
-                ),
-            }
-        )
+        row["originals"].append({
+            "path": str(path),
+            "fingerprint": info,
+            "verified_mtime_ns": verified_mtime,
+            "ctime_ns": path.stat().st_ctime_ns,
+            "owner": source["owner"],
+            "id": source["id"],
+            "score": sum(weights.get((source["owner"], source["id"]), {}).values()),
+            "owner_state": library.catalog.owner_state(source["owner"], source["id"]),
+        })
     used = sum(snapshot["sizes"].values())
     for row in rows.values():
         ref = FileRef(**row["reference"])

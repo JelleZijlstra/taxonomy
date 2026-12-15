@@ -37,21 +37,17 @@ def test_serialize_location() -> None:
 
 def test_build_plan_reports_missing_proposal(monkeypatch: pytest.MonkeyPatch) -> None:
     article = Article.virtual(name="source.pdf")
-    entries: list[lib.CEDict] = [
-        {
-            "article": article,
-            "page": "1",
-            "name": "Rattus rattus",
-            "rank": Rank.species,
-            "occurrences": [
-                {
-                    "locality": "near the port",
-                    "mapped_location": "Port locality, Ecuador",
-                    "basis": OccurrenceBasis.listing,
-                }
-            ],
-        }
-    ]
+    entries: list[lib.CEDict] = [{
+        "article": article,
+        "page": "1",
+        "name": "Rattus rattus",
+        "rank": Rank.species,
+        "occurrences": [{
+            "locality": "near the port",
+            "mapped_location": "Port locality, Ecuador",
+            "basis": OccurrenceBasis.listing,
+        }],
+    }]
     monkeypatch.setattr(location_file, "_existing_location", lambda name: None)
 
     plan = location_file.build_plan(entries, [])
@@ -94,21 +90,17 @@ def test_build_plan_restores_deleted_general_location(
         latitude=None,
         longitude=None,
     )
-    entries: list[lib.CEDict] = [
-        {
-            "article": article,
-            "page": "1",
-            "name": "Rattus rattus",
-            "rank": Rank.species,
-            "occurrences": [
-                {
-                    "locality": "Carbon County, Montana",
-                    "mapped_location": "Carbon County, Montana",
-                    "basis": OccurrenceBasis.voucher,
-                }
-            ],
-        }
-    ]
+    entries: list[lib.CEDict] = [{
+        "article": article,
+        "page": "1",
+        "name": "Rattus rattus",
+        "rank": Rank.species,
+        "occurrences": [{
+            "locality": "Carbon County, Montana",
+            "mapped_location": "Carbon County, Montana",
+            "basis": OccurrenceBasis.voucher,
+        }],
+    }]
     proposal: location_file.LocationDict = {
         "name": "Carbon County, Montana",
         "region": region,

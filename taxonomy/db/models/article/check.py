@@ -605,18 +605,16 @@ def burst(
                         add_data_for_new_file(article)
                     continue
                 output_path = _options.new_path / line
-                subprocess.check_call(
-                    [
-                        # brew install qpdf
-                        "qpdf",
-                        "--empty",
-                        "--pages",
-                        str(full_path),
-                        f"{start}-{end}",
-                        "--",
-                        str(output_path),
-                    ]
-                )
+                subprocess.check_call([
+                    # brew install qpdf
+                    "qpdf",
+                    "--empty",
+                    "--pages",
+                    str(full_path),
+                    f"{start}-{end}",
+                    "--",
+                    str(output_path),
+                ])
                 print(f"Split off file {line}")
                 add_new_file(LsFile(_options.new_path, line), item_file_tag=tag)
             case _:
