@@ -8,11 +8,11 @@ import tempfile
 import traceback
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal, NotRequired, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, NotRequired, Self, TypedDict, cast
 
 import httpx
 import pymupdf
-from clirm import Field
+from clirm import Field, Query
 
 from taxonomy import getinput, urlparse
 from taxonomy.adt import ADT
@@ -21,28 +21,37 @@ from taxonomy.config import get_options, is_network_available
 from taxonomy.db import constants as db_constants
 from taxonomy.db import helpers
 from taxonomy.db.constants import Managed, Markdown
-from taxonomy.db.models.article.check import LsFile as ArticleLsFile
-from taxonomy.db.models.article.check import burst as article_burst
 from taxonomy.db.models.citation_group import lint as cg_lint
 from taxonomy.db.url_cache import CacheDomain, run_query
 from taxonomy.getinput import CallbackMap
+from taxonomy.library import integration as library_integration
 
-from .base import ADTField, BaseModel, LintConfig
+from .base import ADTField, BaseModel, LintConfig, LintResource
 from .citation_group import CitationGroup
+from .library_file import LibraryFile
 from .lint import IgnoreLint, Lint, field_issue
 from .lint_types import LintResult
+
+if TYPE_CHECKING:
+    from .article import Article
+    from .article.pdf import PDFSource
 
 
 class ItemFileTag(ADT):
     IFComment(text=Markdown, tag=1)  # type: ignore[name-defined]
     IFAlternativeUrl(url=Managed, tag=2)  # type: ignore[name-defined]
     IFAdditionalVolume(text=Managed, tag=3)  # type: ignore[name-defined]
+    IFSecondaryFile(file=LibraryFile, role=str, source_url=str, comment=str, tag=4)  # type: ignore[name-defined]
 
 
 class ItemFile(BaseModel):
     call_sign = "IF"
     label_field = "filename"
     clirm_table_name = "item_file"
+
+    # Intake proposals can inspect their PDF before it is installed in the library.
+    # This is deliberately not a database field and never affects persisted rows.
+    _virtual_source_path: Path | None = None
 
     filename = Field[str]()
     title = Field[str | None](default=None)
@@ -54,14 +63,122 @@ class ItemFile(BaseModel):
     end_page = Field[str | None](default=None)
     url = Field[str | None](default=None)
     tags = ADTField[ItemFileTag](is_ordered=False)
+    target = Field[Self | None]("target_id", related_name="redirects", default=None)
+
+    @classmethod
+    def add_validity_check(cls, query: Query[Self]) -> Query[Self]:
+        return query.filter(cls.target == None)
+
+    def get_redirect_target(self) -> Self | None:
+        return self.target
+
+    def is_invalid(self) -> bool:
+        return self.target is not None
+
+    def should_skip(self) -> bool:
+        return self.target is not None
+
+    def merge(self, target: Self | None = None) -> None:
+        """Redirect an identical scan; retain the source record and file history.
+
+        BaseModel's reference lint updates Article tags without changing page ranges.
+        """
+        if target is None:
+            target = self.getter(None).get_one("merge target> ")
+        if target is None:
+            return
+        if self == target:
+            raise ValueError("cannot merge an ItemFile into itself")
+        if self.is_invalid() or target.is_invalid():
+            raise ValueError("cannot merge an ItemFile that is already a redirect")
+        source_file = library_integration.primary(self)
+        target_file = library_integration.primary(target)
+        if (
+            source_file is None
+            or target_file is None
+            or source_file.identity() != target_file.identity()
+        ):
+            raise ValueError("ItemFile merging requires identical primary files")
+        self._merge_metadata(target)
+
+    def _merge_metadata(self, target: Self) -> None:
+        for field in (
+            "title",
+            "series",
+            "volume",
+            "issue",
+            "start_page",
+            "end_page",
+            "url",
+        ):
+            if getattr(target, field) is None:
+                setattr(target, field, getattr(self, field))
+        tags = set(target.tags) | set(self.tags)
+        if self.url is not None and self.url != target.url:
+            tags.add(ItemFileTag.IFAlternativeUrl(self.url))
+        target.tags = tuple(sorted(tags))  # type: ignore[assignment]
+        self.target = target
 
     def open(self) -> None:
-        subprocess.check_call(["open", str(self.get_path())])
+        if library_integration.open_document(self):
+            return
+        if self.is_virtual:
+            subprocess.check_call(["open", str(self.get_path())])
+        else:
+            raise ValueError("No library file associated with this ItemFile")
 
     def get_path(self) -> Path:
-        options = get_options()
-        item_file_path = options.item_file_path
-        return item_file_path / self.filename
+        if self.is_virtual and self._virtual_source_path is not None:
+            return self._virtual_source_path
+        raise ValueError(
+            "Use get_pdf_source().local() or open(); no direct document path"
+        )
+
+    @property
+    def primary_file(self) -> LibraryFile | None:
+        from .library_file import LibraryFile
+
+        reference = library_integration.primary(self)
+        return (
+            LibraryFile(reference.file_id)
+            if reference is not None and reference.file_id is not None
+            else None
+        )
+
+    def get_pdf_source(self) -> PDFSource:
+        from taxonomy.library.references import PDFReference
+
+        from .article.pdf import PDFSource
+
+        reference = library_integration.primary(self)
+        if reference is not None:
+            return library_integration.source(PDFReference(reference))
+        return PDFSource(self.get_path())
+
+    def promote_file(self, path: Path, *, reason: str) -> None:
+        library_integration.promote(self, path, reason=reason)
+
+    def share_link(self, *, expires_in: int = 604800) -> str:
+        """Return a download URL for this ItemFile's complete archived file."""
+        from taxonomy.library.sharing import share_link
+
+        reference = library_integration.primary(self)
+        if reference is None:
+            raise ValueError("ItemFile has no managed file to share")
+        return share_link(reference, name=self.filename, expires_in=expires_in)
+
+    def get_pdf_matching_cache_dir(self) -> Path:
+        return get_options().pdf_text_path / "item_file_matching"
+
+    def cache_pdf_text(self) -> None:
+        """Prepare reusable text and labels for Article range inference."""
+        from .article.pdf_matching import get_pdf_text_index
+
+        source = self.get_pdf_source()
+        index = get_pdf_text_index(
+            source, self.get_pdf_matching_cache_dir(), progress=print
+        )
+        print(f"Cached text and labels for {len(index.pages)} PDF pages")
 
     def open_url(self) -> None:
         if self.url is not None:
@@ -76,6 +193,10 @@ class ItemFile(BaseModel):
             "o": self.open,
             "open_url": self.open_url,
             "burst": self.burst,
+            "virtual_burst": self.virtual_burst,
+            "cache_pdf_text": self.cache_pdf_text,
+            "articles": self.display_articles,
+            "merge": self.merge,
         }
 
     def get_allowed_volumes(self) -> Iterable[str]:
@@ -101,9 +222,9 @@ class ItemFile(BaseModel):
             print(f"Detected link: {suggestion}")
             self.url = suggestion
 
-    def detect_url_suggestion(self) -> str | None:
+    def detect_url_suggestion(self, *, allow_network: bool = True) -> str | None:
         """Return a suggested URL for this ItemFile without mutating it."""
-        link = extract_first_page_link(self.get_path())
+        link = self.get_pdf_source().facts().first_page_link
         if link is not None:
             parsed = urlparse.parse_url(link)
             if isinstance(
@@ -111,7 +232,11 @@ class ItemFile(BaseModel):
                 (urlparse.GoogleBooksPage, urlparse.GoogleBooksVolume, urlparse.HDLUrl),
             ):
                 return link
-        if m := re.fullmatch(r"(\d+)\.pdf", self.filename):
+        if (
+            allow_network
+            and is_network_available()
+            and (m := re.fullmatch(r"(\d+)\.pdf", self.filename))
+        ):
             bhl_item_id = int(m.group(1))
             bhl_url = f"https://www.biodiversitylibrary.org/item/{bhl_item_id}"
             item_metadata = bhl.get_item_metadata(bhl_item_id)
@@ -120,14 +245,18 @@ class ItemFile(BaseModel):
         return None
 
     @classmethod
-    def create_from_filename(cls, filename: str) -> Self | None:
+    def create_from_filename(
+        cls, filename: str, *, source: Path | None = None
+    ) -> Self | None:
         cg = CitationGroup.getter(None).get_one(
             prompt="Citation group> ",
-            callbacks=_make_cb_map(get_options().item_file_path / filename),
+            callbacks=_make_cb_map(source) if source is not None else {},
         )
         if cg is None:
             return None
         itf = cls.create(filename=filename, citation_group=cg)
+        if source is not None:
+            itf.promote_file(source, reason="Manual ItemFile intake")
         for field in ("volume", "issue", "url"):
             itf.fill_field(field)
         itf.detect_url()
@@ -136,7 +265,7 @@ class ItemFile(BaseModel):
 
     def should_exempt_from_string_cleaning(self, field: str) -> bool:
         """If this returns True, we won't call clean_string() on the field in lint."""
-        return field == "name"
+        return field == "filename"
 
     def lint(self, cfg: LintConfig) -> Iterable[LintResult]:
         yield from LINT.run(self, cfg)
@@ -147,54 +276,52 @@ class ItemFile(BaseModel):
 
     def burst(self) -> None:
         """Invoke the article burst workflow for this file's name in the burst folder."""
-        options = get_options()
-        full_path = options.item_file_path / self.filename
-        if not full_path.exists():
-            print(f"File not found in burst path: {full_path}")
-            return
-        ls = ArticleLsFile(options.item_file_path, self.filename)
-        # For ItemFiles, do not archive/move the original file after bursting.
-        article_burst(ls, archive_original=False)
+        from .article.check import LsFile, burst
+
+        with self.get_pdf_source().local() as source:
+            burst(
+                LsFile(source.path.parent, source.path.name),
+                archive_original=False,
+                item_file=self,
+            )
+
+    def virtual_burst(self) -> None:
+        """Catalog page ranges without creating separate Article PDFs."""
+        from .article.check import LsFile, burst
+
+        with self.get_pdf_source().local() as source:
+            burst(
+                LsFile(source.path.parent, source.path.name),
+                archive_original=False,
+                item_file=self,
+                virtual=True,
+            )
+
+    def get_articles(self) -> Iterable["Article"]:
+        from .article import Article, ArticleTag
+
+        # ADTField serializes tags with json.dumps()'s default spacing. Include
+        # the trailing comma so an ItemFile ID cannot match a longer ID's prefix.
+        for article in Article.select_valid().filter(
+            cast(Field[str], Article.tags).contains(
+                f"[{ArticleTag.ItemFile._tag}, {self.id},"
+            )
+        ):
+            if any(
+                tag.item_file == self
+                for tag in article.get_tags(article.tags, ArticleTag.ItemFile)
+            ):
+                yield article
+
+    def display_articles(self) -> None:
+        for article in self.get_articles():
+            print(repr(article))
 
     @classmethod
     def check(cls) -> None:
-        options = get_options()
-        existing_on_disk = {
-            f.name for f in options.item_file_path.iterdir() if f.is_file()
-        }
-        existing_in_db = {
-            item_file.filename: item_file for item_file in ItemFile.select_valid()
-        }
+        from .article.check import check
 
-        missing_in_db = existing_on_disk - existing_in_db.keys()
-        if missing_in_db:
-            print(f"Found {len(missing_in_db)} item files on disk not in DB")
-            for filename in sorted(missing_in_db):
-                print(f"Found item file on disk that is not in DB: {filename!r}")
-                full_path = options.item_file_path / filename
-                if getinput.yes_no(
-                    "Create entry in DB? ", callbacks=_make_cb_map(full_path)
-                ):
-                    # Try LLM-based auto classification and creation first
-                    itf: ItemFile | None = None
-                    try:
-                        itf = cls._auto_create_from_pdf(full_path)
-                    except Exception as e:
-                        print(
-                            f"LLM auto-create failed: {e!r}; falling back to manual input"
-                        )
-                    if itf is None:
-                        itf = cls.create_from_filename(filename)
-                    if itf is not None:
-                        print(f"Created {itf}")
-        missing_on_disk = existing_in_db.keys() - existing_on_disk
-        if missing_on_disk:
-            print(f"Found {len(missing_on_disk)} item files in DB missing on disk")
-            for filename in sorted(missing_on_disk):
-                print(f"Item file in DB but missing on disk: {filename!r}")
-                existing_in_db[filename].edit()
-
-        cls.check_new()
+        check(dry_run=True)
 
     @classmethod
     def check_new(cls, *, autonomous: bool = False) -> None:
@@ -233,8 +360,7 @@ class ItemFile(BaseModel):
                     )
                 if itf is None:
                     # Fallback to manual flow
-                    shutil.move(full_path, options.item_file_path / f.name)
-                    itf = cls.create_from_filename(f.name)
+                    itf = cls.create_from_filename(f.name, source=full_path)
                 if itf is not None:
                     print(f"Created {itf}")
             # Ask whether to move to the "Not to be cataloged" folder
@@ -279,11 +405,6 @@ class ItemFile(BaseModel):
         if verdict is None or verdict["type"] == "unknown":
             return None
 
-        # Move file into the item_file_path before creating DB object.
-        dest = options.item_file_path / filename
-        if full_path != dest:
-            shutil.move(full_path, dest)
-
         match verdict["type"]:
             case "journal":
                 verdict = cast(_JournalVerdict, verdict)  # type: ignore[redundant-cast]
@@ -304,6 +425,7 @@ class ItemFile(BaseModel):
                     volume=volume,
                     issue=issue,
                 )
+                itf.promote_file(full_path, reason="ItemFile intake")
                 itf.detect_url()
                 return itf
             case "book":
@@ -320,6 +442,7 @@ class ItemFile(BaseModel):
                 if cg is None:
                     return None
                 itf = cls.create(filename=filename, citation_group=cg, title=title)
+                itf.promote_file(full_path, reason="ItemFile intake")
                 itf.detect_url()
                 return itf
             case _:
@@ -331,38 +454,6 @@ def _make_cb_map(full_path: Path) -> CallbackMap:
         "open": lambda: subprocess.check_call(["open", str(full_path)]),
         "o": lambda: subprocess.check_call(["open", str(full_path)]),
     }
-
-
-def extract_first_page_link(pdf_path: Path) -> str | None:
-    doc = pymupdf.open(pdf_path)
-    page = doc[0]
-
-    links = page.get_links()
-    # Each link dict can include 'uri', 'page', 'from', etc.
-    uris = [
-        link.get("uri")
-        for link in links
-        if link.get("uri")
-        and "https://www.hathitrust.org/the-collection" not in link["uri"]
-    ]
-
-    if not uris:
-        text = page.get_text()
-        if isinstance(text, str) and ("hathitrust.org" in text or "HathiTrust" in text):
-            lines = text.splitlines()
-            for line in lines:
-                if line.startswith("https://hdl.handle.net/"):
-                    return line.strip()
-                if m := re.fullmatch(
-                    r"Find this Book Online: (https://hdl\.handle\.net/.*)", line
-                ):
-                    return m.group(1)
-        return None
-
-    if len(uris) > 1:
-        return None
-
-    return uris[0]
 
 
 class _JournalVerdict(TypedDict):
@@ -665,7 +756,7 @@ def lint_roman_volume(itf: ItemFile, cfg: LintConfig) -> Iterable[LintResult]:
     yield field_issue(message, itf, "volume", new)
 
 
-@LINT.add("detect_url", requires_network=True)
+@LINT.add("detect_url", optional_resources={LintResource.NETWORK})
 def lint_detect_url(itf: ItemFile, cfg: LintConfig) -> Iterable[LintResult]:
     # Propose and optionally set a URL based on file content/name.
     # A newly proposed ItemFile points at its future catalog path; its staged PDF is
@@ -674,7 +765,9 @@ def lint_detect_url(itf: ItemFile, cfg: LintConfig) -> Iterable[LintResult]:
         return
     if itf.url is not None:
         return
-    suggestion = itf.detect_url_suggestion()
+    suggestion = itf.detect_url_suggestion(
+        allow_network=cfg.is_resource_available(LintResource.NETWORK)
+    )
     if not suggestion:
         return
     message = f"set detected URL to {suggestion}"

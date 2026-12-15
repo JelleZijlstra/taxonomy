@@ -4,7 +4,7 @@ import re
 from difflib import SequenceMatcher
 
 from taxonomy.db import helpers, models
-from taxonomy.db.constants import NamingConvention
+from taxonomy.db.constants import TRANSLITERATED_NAMING_CONVENTIONS, NamingConvention
 
 from .person import Person, VirtualPerson, get_initials
 
@@ -66,10 +66,7 @@ def _family_name_variants(person: Person) -> set[str]:
             person.tags, models.tags.PersonTag.TransliteratedFamilyName
         )
     )
-    if person.naming_convention in (
-        NamingConvention.russian,
-        NamingConvention.ukrainian,
-    ):
+    if person.naming_convention in TRANSLITERATED_NAMING_CONVENTIONS:
         names.add(person.get_transliterated_family_name())
     variants = {_normalized_name_part(name) for name in names}
     if person.naming_convention is NamingConvention.pinyin and "lu" in variants:
@@ -82,6 +79,8 @@ def _initial_variants(person: Person | VirtualPerson) -> set[str]:
     variants: set[str] = set()
     if initials := get_initials(person):
         variants.add(_normalized_name_part(initials).replace(".", ""))
+        if person.naming_convention is NamingConvention.bulgarian:
+            variants.add(_normalized_name_part(helpers.romanize_bulgarian(initials)))
     if person.given_names:
         significant_names = " ".join(
             part
@@ -117,6 +116,8 @@ def _full_name_tokens(person: Person | VirtualPerson) -> list[str]:
         )
         if part
     )
+    if person.naming_convention is NamingConvention.bulgarian:
+        text = helpers.romanize_bulgarian(text)
     return [_normalized_name_part(part) for part in re.split(r"[\s-]+", text) if part]
 
 
@@ -158,9 +159,12 @@ def _has_abbreviated_name_part(person: Person | VirtualPerson) -> bool:
 def _given_name_tokens(person: Person | VirtualPerson) -> list[str]:
     if not person.given_names:
         return []
+    given_names = person.given_names
+    if person.naming_convention is NamingConvention.bulgarian:
+        given_names = helpers.romanize_bulgarian(given_names)
     return [
         _normalized_name_part(part)
-        for part in re.split(r"[\s-]+", person.given_names)
+        for part in re.split(r"[\s-]+", given_names)
         if part and part.strip(".,").casefold() not in _GIVEN_NAME_PARTICLES
     ]
 

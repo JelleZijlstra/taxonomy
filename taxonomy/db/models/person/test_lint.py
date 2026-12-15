@@ -69,6 +69,66 @@ def test_multiple_orcids() -> None:
     assert "multiple ORCID tags" in str(issues[0])
 
 
+@pytest.mark.parametrize("shared_with_target", [True, False])
+def test_duplicate_orcid_publication_alias(
+    monkeypatch: pytest.MonkeyPatch, *, shared_with_target: bool
+) -> None:
+    orcid_tag = models.tags.PersonTag.ORCID("0000-0002-1694-233X")
+    canonical = Person.virtual(
+        family_name="Beeston",
+        given_names="Samantha",
+        initials=None,
+        tussenvoegsel=None,
+        suffix=None,
+        naming_convention=NamingConvention.english,
+        type=PersonType.checked,
+        tags=(orcid_tag,) if shared_with_target else (),
+        target=None,
+    )
+    alias = Person.virtual(
+        family_name="Rigby",
+        given_names="Samantha",
+        initials=None,
+        tussenvoegsel=None,
+        suffix=None,
+        naming_convention=NamingConvention.english,
+        type=PersonType.alias,
+        tags=(orcid_tag,),
+        target=canonical,
+    )
+    unrelated = Person.virtual(
+        family_name="Smith",
+        given_names="Jane",
+        initials=None,
+        tussenvoegsel=None,
+        suffix=None,
+        naming_convention=NamingConvention.english,
+        type=PersonType.checked,
+        tags=(orcid_tag,),
+        target=None,
+    )
+    people = [canonical, alias, unrelated]
+    monkeypatch.setattr(Person, "select_valid", Mock(return_value=people))
+    Person.clear_lint_caches()
+    cfg = LintConfig(autofix=False, interactive=False)
+    try:
+        issues = [
+            str(issue)
+            for person in people
+            for issue in lint.duplicate_orcid.linter(person, cfg)
+        ]
+        # The unrelated identity must still be detected, including when only
+        # the publication alias carries the conflicting identifier.
+        assert len(issues) == 1
+        assert "0000-0002-1694-233X" in issues[0]
+        if shared_with_target:
+            assert "Rigby" not in issues[0]
+        else:
+            assert "Rigby" in issues[0] or "Smith" in issues[0]
+    finally:
+        Person.clear_lint_caches()
+
+
 @pytest.mark.parametrize(
     "convention",
     [
@@ -251,6 +311,57 @@ def test_naming_convention_cache_is_cleared_between_lint_runs(
         assert select.call_count == 2
     finally:
         Person.clear_lint_caches()
+
+
+@pytest.mark.parametrize(
+    ("convention", "family_name", "given_names", "initials"),
+    [
+        (NamingConvention.ukrainian, "Межжерін", None, "І."),
+        (NamingConvention.ukrainian, "Гольдін", None, "О."),
+        (NamingConvention.ukrainian, "Несін", None, "В."),
+        (NamingConvention.ukrainian, "Підоплічко", None, "І."),
+        (NamingConvention.ukrainian, "Мигулін", None, "О."),
+        (NamingConvention.ukrainian, "Башта", "Андрій-Тарас Вікторович", None),
+        (NamingConvention.ukrainian, "Гольдін-Несін", "Павло О.", None),
+        (NamingConvention.bulgarian, "Марков", "Георги Н.", None),
+        (NamingConvention.bulgarian, "Ковачев-Щерев", "Димитър Иванов", None),
+        (NamingConvention.bulgarian, "Христова", None, "Л.Ц."),
+        (NamingConvention.bulgarian, "Tsvetkov", None, "Sht.Ts."),
+        (NamingConvention.mongolian, "Барсболд", "Ринченгийн", None),
+        (NamingConvention.mongolian, "Нармандах", None, "П."),
+        (NamingConvention.mongolian, "Өлзий", "Үүрийн", None),
+        (NamingConvention.mongolian, "Нармандах", None, "Ө."),
+        (NamingConvention.mongolian, "Barsbold", "Rinchen", None),
+        (NamingConvention.mongolian, "Narmandakh", None, "P."),
+    ],
+)
+def test_person_name_grammar(
+    monkeypatch: pytest.MonkeyPatch,
+    convention: NamingConvention,
+    family_name: str,
+    given_names: str | None,
+    initials: str | None,
+) -> None:
+    # The grammar checks do not depend on the database-backed named lints.
+    monkeypatch.setattr(lint.LINT, "run", Mock(return_value=()))
+    person = Person.virtual(
+        family_name=family_name,
+        given_names=given_names,
+        initials=initials,
+        suffix=None,
+        tussenvoegsel=None,
+        birth=None,
+        death=None,
+        type=PersonType.checked,
+        target=None,
+        bio=None,
+        ol_id=None,
+        naming_convention=convention,
+        tags=(),
+    )
+
+    cfg = LintConfig(autofix=False, interactive=False, available_resources=frozenset())
+    assert list(person.lint(cfg)) == []
 
 
 def test_unchecked_person_may_have_orcid_work_ignore() -> None:

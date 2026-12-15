@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from taxonomy.apis import orcid
+from taxonomy.apis import orcid, zoobank
 from taxonomy.db import models
 from taxonomy.db.constants import (
     ArticleKind,
@@ -14,11 +14,67 @@ from taxonomy.db.constants import (
     NamingConvention,
     PersonType,
 )
-from taxonomy.db.models.article import Article, ArticleTag, api_data, lint
+from taxonomy.db.models.article import (
+    Article,
+    ArticleTag,
+    PresenceStatus,
+    api_data,
+    lint,
+)
 from taxonomy.db.models.article.publication_date import PublicationDateEvidence
-from taxonomy.db.models.base import LintConfig
+from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.lint_types import LintIssue
-from taxonomy.db.models.person import Person, VirtualPerson
+from taxonomy.db.models.person import AuthorTag, Person, VirtualPerson
+
+
+def test_part_backing_checks_kind_and_range() -> None:
+    parent = Article.virtual(kind=ArticleKind.electronic)
+    other = Article.virtual(kind=ArticleKind.electronic)
+    location = ArticleTag.PartLocation(other, 0, 4)
+    article = Article.virtual(
+        kind=ArticleKind.reference, parent=parent, tags=(location,)
+    )
+    assert (
+        [str(issue) for issue in lint.check_part_backing(article, LintConfig())]
+        == ["PartLocation is only used for part Articles [part_backing]"]
+    )
+    article.kind = ArticleKind.part
+    assert [str(issue) for issue in lint.check_part_backing(article, LintConfig())] == [
+        "PartLocation names a different Article than the bibliographic parent [part_backing]",
+        "PartLocation requires a positive, ordered PDF page range [part_backing]",
+    ]
+    article.tags = (ArticleTag.PartLocation(parent, 3, 4),)
+    assert list(lint.check_part_backing(article, LintConfig())) == []
+
+
+def test_part_backing_reports_missing_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent = Article.virtual(kind=ArticleKind.electronic)
+    child = Article.virtual(
+        kind=ArticleKind.physical, type=ArticleType.CHAPTER, parent=parent
+    )
+    monkeypatch.setattr(Article, "has_pdf", lambda article: article == parent)
+    assert "chapter has no PDF selection" in str(
+        next(iter(lint.check_part_backing(child, LintConfig())))
+    )
+    child.url = "https://example.com/independent-source"
+    assert list(lint.check_part_backing(child, LintConfig())) == []
+    child.kind = ArticleKind.part
+    child.path = "Existing/Folder"
+    assert "part has no PDF selection" in str(
+        next(iter(lint.check_part_backing(child, LintConfig())))
+    )
+    assert list(lint.check_path(child, LintConfig())) == []
+
+
+def test_redirect_without_active_placement() -> None:
+    article = Article.virtual(kind=ArticleKind.redirect, path="Legacy/Folder")
+    assert list(article.lint_invalid(LintConfig())) == [
+        "redirect Article has an unused library folder"
+    ]
+    article.path = "NOFILE"
+    assert list(article.lint_invalid(LintConfig())) == []
 
 
 def test_publication_date_calendar_serialization() -> None:
@@ -177,6 +233,7 @@ def test_data_from_doi_adds_publication_dates_to_alternative_version(
     assert isinstance(issues[0], LintIssue)
     assert str(publication_date) in issues[0].message
     assert issues[0].fix is not None
+    assert issues[0].subcode == "publication_date"
 
 
 def test_data_from_doi_still_skips_general_doi(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -195,6 +252,187 @@ def test_data_from_doi_still_skips_general_doi(monkeypatch: pytest.MonkeyPatch) 
 
     assert issues == []
     expand.assert_not_called()
+
+
+def test_data_from_doi_scoped_title_ignore_allows_date_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    date = ArticleTag.PublicationDate(DateSource.doi_published, "2001-01-02")
+    ignore = ArticleTag.IgnoreLint(
+        "data_from_doi:title", comment="verified printed title"
+    )
+    article = Article.virtual(
+        doi="10.1234/example",
+        title="Printed title",
+        tags=(ignore,),
+        kind=ArticleKind.reference,
+        citation_group=None,
+    )
+    monkeypatch.setattr(
+        api_data,
+        "expand_doi_json",
+        Mock(return_value={"tags": [date], "title": "Registry typo"}),
+    )
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    assert list(lint.data_from_doi(article, cfg)) == []
+    assert set(article.tags) == {ignore, date}
+
+
+def test_data_from_doi_failed_lookup_keeps_scoped_ignore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ignore = ArticleTag.IgnoreLint("data_from_doi:title")
+    article = Article.virtual(doi="10.1234/failed-ignore-test", tags=(ignore,))
+    monkeypatch.setattr(
+        api_data, "get_doi_json_cached", Mock(side_effect=ValueError("lookup failed"))
+    )
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    (issue,) = lint.data_from_doi(article, cfg)
+
+    assert "lookup failed" in issue.message
+    assert article.tags == (ignore,)
+
+
+def test_data_from_doi_defers_author_creation_until_unsuppressed_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = Person.virtual(
+        family_name="Smith",
+        initials="J.",
+        type=PersonType.unchecked,
+        naming_convention=NamingConvention.unspecified,
+    )
+    replacement = Person.virtual(
+        family_name="Smith",
+        given_names="Jane",
+        type=PersonType.unchecked,
+        naming_convention=NamingConvention.unspecified,
+    )
+    doi_author = VirtualPerson(family_name="Smith", given_names="Jane")
+    ignore = ArticleTag.IgnoreLint("data_from_doi:authors")
+    article = Article.virtual(
+        doi="10.1234/author",
+        author_tags=(AuthorTag.Author(original),),
+        tags=(ignore,),
+        kind=ArticleKind.reference,
+    )
+    monkeypatch.setattr(
+        api_data,
+        "expand_doi_json",
+        Mock(return_value={"tags": [], "author_tags": [doi_author]}),
+    )
+    monkeypatch.setattr(VirtualPerson, "find_reusable_person", Mock(return_value=None))
+    create = Mock(return_value=replacement)
+    monkeypatch.setattr(VirtualPerson, "create_person", create)
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    assert list(lint.data_from_doi(article, cfg)) == []
+    create.assert_not_called()
+    article.tags = ()
+    (preview,) = lint.data_from_doi(
+        article, LintConfig(autofix=False, available_resources=cfg.available_resources)
+    )
+    assert preview.subcode == "authors"
+    create.assert_not_called()
+
+    assert list(lint.data_from_doi(article, cfg)) == []
+    create.assert_called_once()
+    assert article.author_tags == (AuthorTag.Author(replacement),)
+
+
+@pytest.mark.parametrize(
+    ("code", "expand", "source_tag"),
+    [
+        ("data_from_pubmed", "expand_pubmed_json", ArticleTag.PMID("123")),
+        ("data_from_pmc", "expand_pmc_json", ArticleTag.PMC("PMC123")),
+    ],
+)
+def test_medical_index_blanket_ignore_covers_title_and_issue_autofix(
+    monkeypatch: pytest.MonkeyPatch, code: str, expand: str, source_tag: ArticleTag
+) -> None:
+    ignore = ArticleTag.IgnoreLint(code, comment="journal title page checked")
+    article = Article.virtual(
+        kind=ArticleKind.reference,
+        title="Printed title",
+        citation_group=None,
+        tags=(source_tag, ignore),
+    )
+    monkeypatch.setattr(
+        api_data, expand, Mock(return_value={"title": "Index title", "issue": "2"})
+    )
+    provider = next(wrapper for wrapper in lint.LINT.linters if wrapper.label == code)
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    (finding,) = provider(article, cfg)
+    assert finding.code == "ignore_requires_subcode"
+    assert f"{code}:title" in finding.message
+    assert f"{code}:issue" in finding.message
+    assert article.issue is None
+    assert article.tags == (source_tag, ignore)
+
+    scoped = ArticleTag.IgnoreLint(f"{code}:title", comment=ignore.comment)
+    article.tags = (source_tag, scoped)
+    assert list(provider(article, cfg)) == []
+    assert article.issue == "2"
+    assert set(article.tags) == {source_tag, scoped}
+
+
+def test_zoobank_scoped_ignore_and_partial_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lsid = ArticleTag.LSID(
+        "FC07ACBE-03F7-414A-BB64-1BB0711766BF", PresenceStatus.present
+    )
+    second = ArticleTag.LSID(
+        "C19C1251-0557-473B-A59D-E10F8F4BAA32", PresenceStatus.present
+    )
+    scoped = ArticleTag.IgnoreLint("data_from_zoobank:title", comment="printed title")
+    article = Article.virtual(
+        kind=ArticleKind.reference,
+        title="Printed title",
+        volume="1",
+        tags=(lsid, scoped),
+    )
+    lookup = Mock(return_value={"title": "Registry title", "volume": "2"})
+    monkeypatch.setattr(zoobank, "get_zoobank_data_for_article", lookup)
+    cfg = LintConfig(
+        autofix=True,
+        interactive=False,
+        available_resources=frozenset({LintResource.NETWORK}),
+    )
+
+    (issue,) = lint.data_from_zoobank(article, cfg)
+    assert issue.qualified_code == "data_from_zoobank:volume"
+
+    blanket = ArticleTag.IgnoreLint(
+        "data_from_zoobank", comment="reviewed ZooBank record"
+    )
+    article.tags = (lsid, second, blanket)
+    lookup.side_effect = [
+        {"title": "Registry title"},
+        zoobank.ZooBankUnavailableError("unavailable"),
+    ]
+
+    assert list(lint.data_from_zoobank(article, cfg)) == []
+    assert blanket in article.tags
 
 
 def _person_with_orcids(*orcids: str) -> Mock:
@@ -604,7 +842,7 @@ def test_data_from_orcid_warns_on_consistent_metadata_mismatch(
         )
     )
 
-    assert issues == [
+    assert [str(issue) for issue in issues] == [
         (
             "title mismatch: ['Different title'] (ORCID records "
             "['0000-0002-1694-233X'], sources ['Crossref']) vs. Article title "
@@ -615,6 +853,10 @@ def test_data_from_orcid_warns_on_consistent_metadata_mismatch(
             "sources ['Crossref']) vs. 2023 (article)"
         ),
     ]
+    assert (
+        [issue.subcode for issue in issues if isinstance(issue, LintIssue)]
+        == ["title", "year"]
+    )
 
 
 def test_data_from_orcid_accepts_translated_title(
@@ -736,6 +978,19 @@ def test_doi_author_match_accepts_transliterated_family_name() -> None:
 
     assert lint._doi_author_matches_person(
         VirtualPerson(family_name="Averianov", given_names="Alexander O."), person
+    )
+
+
+def test_doi_author_match_accepts_bulgarian_romanization() -> None:
+    person = models.Person.virtual(
+        family_name="Щерев",
+        given_names="Христо Димитров",
+        naming_convention=NamingConvention.bulgarian,
+        type=PersonType.checked,
+        tags=(),
+    )
+    assert lint._doi_author_matches_person(
+        VirtualPerson(family_name="Shterev", given_names="Hristo"), person
     )
 
 
@@ -1248,3 +1503,148 @@ def test_infer_lsid_virtual_update_reads_origin_pdf(
     assert issues == []
     origin.get_all_pdf_pages.assert_called_once_with()
     extract.assert_called_once_with([], "An Article")
+
+
+def _duplicate_article(**kwargs: object) -> Article:
+    from taxonomy.db.models import CitationGroup
+    from taxonomy.db.models.person import AuthorTag
+
+    author = Person.virtual(family_name="Smith", type=PersonType.checked)
+    author._clirm_virtual_values["id"] = 101
+    return Article.virtual(**{
+        "name": "duplicate.pdf",
+        "type": ArticleType.JOURNAL,
+        "kind": ArticleKind.electronic,
+        "title": "The fossil mammals",
+        "volume": "5",
+        "start_page": "10",
+        "end_page": "20",
+        "year": "2000",
+        "citation_group": CitationGroup.virtual(name="Journal"),
+        "author_tags": (AuthorTag.Author(author),),
+        **kwargs,
+    })
+
+
+def test_journal_duplicate_candidates() -> None:
+    rows = [
+        (1, 1, "5", "10", "20"),
+        (2, 1, "5", "10", "21"),  # Same start only.
+        (3, 1, "5", "11", "20"),  # Same end only.
+        (4, 2, "5", "10", "20"),  # Different journal.
+        (5, 1, "6", "10", "20"),  # Different volume.
+        (6, 1, "5", "20", "30"),  # Start matching another end.
+        (7, 1, None, None, None),
+        (8, 1, None, None, None),  # Exact matches may have no pages.
+        (9, 1, None, "9", None),
+        (10, 1, None, "10", None),  # Missing ends alone are insufficient.
+        (11, 1, "5", "10", None),  # Third paper with this start.
+    ]
+    assert lint._journal_candidate_ids(rows) == {1, 2, 3, 7, 8, 11}
+
+
+def test_journal_duplicate_checks_share_one_scan_until_cleared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No page collisions, so no full Article rows should be requested.
+    scan = Mock(return_value=[(1, 1, "5", "10", "20")])
+    monkeypatch.setattr(Article.clirm, "select", scan)
+    art = _duplicate_article()
+    cfg = LintConfig(autofix=False, interactive=False)
+    Article.clear_lint_caches()
+    try:
+        for check in (
+            lint.dupe_journal,
+            lint.dupe_journal_with_title,
+            lint.dupe_journal_title_pages,
+            lint.dupe_journal_author_pages,
+        ):
+            assert not list(check.linter(art, cfg))
+        assert scan.call_count == 1
+        Article.clear_lint_caches()
+        assert not list(lint.dupe_journal.linter(art, cfg))
+        assert scan.call_count == 2
+    finally:
+        Article.clear_lint_caches()
+
+
+def test_narrow_duplicate_title_pages() -> None:
+    first = _duplicate_article(issue="1", series="old")
+    second = _duplicate_article(
+        title="Fossil Mammals", issue="2", series="new", end_page="21"
+    )
+    assert set(lint.journal_title_page_keys(first)) & set(
+        lint.journal_title_page_keys(second)
+    )
+    second.start_page = "11"
+    assert not set(lint.journal_title_page_keys(first)) & set(
+        lint.journal_title_page_keys(second)
+    )
+    first.title = "1. Fossil mammals"
+    second.title = "2. Fossil mammals"
+    second.start_page = "10"
+    assert not set(lint.journal_title_page_keys(first)) & set(
+        lint.journal_title_page_keys(second)
+    )
+
+
+def test_narrow_duplicate_author_pages() -> None:
+    first = _duplicate_article(issue="1")
+    second = _duplicate_article(title="Another spelling", issue=None, series="new")
+    assert lint.journal_author_page_key(first) == lint.journal_author_page_key(second)
+    assert lint._compatible_issues(first, second)
+    second.issue = "2"
+    assert not lint._compatible_issues(first, second)
+    second.tags = (ArticleTag.PartialPage,)  # type: ignore[assignment]
+    assert lint.journal_author_page_key(second) is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"author_tags": ()},
+        {"volume": None},
+        {"citation_group": None},
+        {"kind": ArticleKind.redirect},
+        {"kind": ArticleKind.alternative_version},
+        {"tags": (ArticleTag.Incomplete(),)},
+        {"start_page": "in press"},
+        {"type": ArticleType.CHAPTER},
+    ],
+)
+def test_narrow_duplicate_journal_exclusions(overrides: dict[str, object]) -> None:
+    article = _duplicate_article(**overrides)
+    assert list(lint.journal_title_page_keys(article)) == []
+    assert lint.journal_author_page_key(article) is None
+
+
+def test_thesis_duplicate_authors_and_dates() -> None:
+    first = _duplicate_article(type=ArticleType.THESIS)
+    second = _duplicate_article(
+        type=ArticleType.THESIS,
+        year="2000-05",
+        title="Fossil mammals",
+        citation_group=None,
+    )
+    assert lint.thesis_duplicate_key(first) == lint.thesis_duplicate_key(second)
+    second.year = "2000-2001"
+    assert lint.thesis_duplicate_key(first) != lint.thesis_duplicate_key(second)
+    second.type = ArticleType.BOOK
+    assert lint.thesis_duplicate_key(second) is None
+    first.author_tags = ()  # type: ignore[assignment]
+    assert lint.thesis_duplicate_key(first) is None
+
+
+def test_duplicate_authors_resolve_redirects_and_exclude_anonymous() -> None:
+    from taxonomy.db.models.person import AuthorTag
+
+    article = _duplicate_article()
+    author = article.get_authors()[0]
+    redirect = Person.virtual(
+        family_name="Old spelling", type=PersonType.hard_redirect, target=author
+    )
+    redirect._clirm_virtual_values["id"] = 102
+    other = _duplicate_article(author_tags=(AuthorTag.Author(redirect),))
+    assert lint.journal_author_page_key(article) == lint.journal_author_page_key(other)
+    author.family_name = "Anonymous"
+    assert lint.journal_author_page_key(other) is None

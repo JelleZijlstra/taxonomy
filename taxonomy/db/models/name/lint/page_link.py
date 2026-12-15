@@ -3,14 +3,16 @@ import subprocess
 from collections.abc import Iterable
 
 from taxonomy import getinput, urlparse
-from taxonomy.apis import bhl
+from taxonomy.apis import bhl, bhl_books
 from taxonomy.db import models
-from taxonomy.db.models.article import Article, ArticleTag
+from taxonomy.db.constants import ArticleType
+from taxonomy.db.models.article import Article, ArticleTag, online_pages
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.classification_entry.ce import ClassificationEntryTag
 from taxonomy.db.models.item_file import ItemFile
 from taxonomy.db.models.lint import add_tag_issue, replace_tag_issue
 from taxonomy.db.models.lint_types import LintResult
+from taxonomy.db.models.name.citation_match import article_may_contain_pages
 from taxonomy.db.models.name.name import ExperimentalLintCondition as Exp
 from taxonomy.db.models.name.name import Name, TypeTag
 from taxonomy.db.models.name.page import get_unique_page_text
@@ -85,26 +87,49 @@ def item_file_for_authority_link(nam: Name, cfg: LintConfig) -> Iterable[str]:
     """If no original_citation but AuthorityPageLink exists, and that link maps to a
     BHL item for which we have an ItemFile, report it.
 
-    This helps surface cases where an ItemFile exists that could be used to
-    derive the original citation.
+    Interactively offer associated Articles with matching printed pages before
+    falling back to bursting the ItemFiles.
     """
     if nam.original_citation is not None:
         return
     tags = list(nam.get_tags(nam.type_tags, TypeTag.AuthorityPageLink))
-    seen: set[ItemFile] = set()
+    items: list[ItemFile] = []
     for tag in tags:
         matches = [
             itf
             for itf in models.item_file.get_matching_item_files(tag.url)
-            if itf not in seen
+            if itf not in items
         ]
-        seen.update(matches)
+        items.extend(matches)
         for itf in matches:
             message = f"authority page link points to existing ItemFile {itf}"
             yield message
-            if cfg.interactive:
-                print(f"{nam}: {message}")
-                itf.burst()
+    if not cfg.interactive or not items:
+        return
+    page_text = nam.page_described or ", ".join(
+        tag.page for tag in tags if tag.page != "NA"
+    )
+    candidates = dict.fromkeys(
+        article
+        for item in items
+        for article in item.get_articles()
+        if article_may_contain_pages(article, page_text)
+    )
+    for article in candidates:
+        print(f"{nam}: possible original citation for pages {page_text}: {article!r}")
+        if getinput.yes_no(
+            f"Set {article.name} as original_citation? ",
+            callbacks=article.get_wrapped_adt_callbacks(),
+        ):
+            nam.original_citation = article
+            return
+    if candidates:
+        return
+    for item in items:
+        print(f"{nam}: no matching Article in {item}; opening burst")
+        item.burst()
+        if nam.original_citation is not None:
+            return
 
 
 _seen_pages: set[tuple[int, str]] = set()
@@ -361,6 +386,35 @@ def get_candidate_bhl_pages(
             return
         title_ids = cg.get_bhl_title_ids()
         if not title_ids:
+            if (
+                nam.original_citation is None
+                and cg.type is ArticleType.BOOK
+                and nam.verbatim_citation
+                and (book_year := nam.valid_numeric_year()) is not None
+            ):
+                linked_pages = _get_pages_with_links(nam)
+                book_pages = dict.fromkeys(get_unique_page_text(nam.page_described))
+                authors = nam.get_authors()
+                yield from (
+                    candidate
+                    for candidate in bhl_books.find_book_pages(
+                        nam.verbatim_citation,
+                        year=book_year,
+                        authors=[
+                            surname
+                            for author in authors
+                            for surname in (
+                                author.family_name,
+                                author.get_transliterated_family_name(),
+                            )
+                        ],
+                        volume=structured_cite.volume if structured_cite else None,
+                        pages=[page for page in book_pages if page not in linked_pages],
+                        names=contains_text,
+                    )
+                    if candidate.page_id not in known_pages
+                )
+                return
             if verbose:
                 print(f"{nam}: Skip because citation group has no BHLBibliography tag")
             return
@@ -465,7 +519,10 @@ def maybe_infer_page_from_other_name(
     return inferred_page_id
 
 
-@LINT.add("infer_page_from_other_names")
+@LINT.add(
+    "infer_page_from_other_names",
+    clear_caches=online_pages.article_page_anchors.cache_clear,
+)
 def infer_page_from_other_names(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
     if not _should_look_for_page_links(nam):
         if cfg.verbose:
@@ -479,7 +536,10 @@ def infer_page_from_other_names(nam: Name, cfg: LintConfig) -> Iterable[LintResu
         if cfg.verbose:
             print(f"{nam}: no original citation")
         return
-    pages = get_unique_page_text(nam.page_described)
+    pages = sorted(
+        set(get_unique_page_text(nam.page_described)) - _get_pages_with_links(nam)
+    )
+    anchors = online_pages.anchored_pages(nam.original_citation)
     for page in pages:
         other_new_names = [
             nam
@@ -488,17 +548,13 @@ def infer_page_from_other_names(nam: Name, cfg: LintConfig) -> Iterable[LintResu
             )
             if nam.has_type_tag(TypeTag.AuthorityPageLink)
         ]
-        if not other_new_names:
-            if cfg.verbose:
-                print(f"{nam}: {page}: no other new names")
-            return
-        inferred_pages: set[str] = set()
+        inferred_pages = set(anchors.get(page, ()))
         for other_nam in other_new_names:
             for tag in other_nam.get_tags(
                 other_nam.type_tags, TypeTag.AuthorityPageLink
             ):
-                if tag.page == page:
-                    inferred_pages.add(tag.url)
+                if tag.page == page and tag.confirmed:
+                    inferred_pages.add(online_pages.canonical_page_url(tag.url))
         if len(inferred_pages) != 1:
             if cfg.verbose:
                 print(
@@ -507,11 +563,7 @@ def infer_page_from_other_names(nam: Name, cfg: LintConfig) -> Iterable[LintResu
             continue
         (url,) = inferred_pages
         tag = TypeTag.AuthorityPageLink(url=url, confirmed=True, page=page)
-        if tag in nam.type_tags:
-            if cfg.verbose:
-                print(f"{nam}: already has {tag}")
-            continue
-        message = f"inferred URL {url} from other names (add {tag})"
+        message = f"inferred URL {url} from another record in the same work (add {tag})"
         yield add_tag_issue(message, nam, tag, field="type_tags")
 
 
@@ -637,6 +689,29 @@ def infer_bhl_page_from_article(nam: Name, cfg: LintConfig) -> Iterable[LintResu
             )
             message = f"inferred BHL page {page_id} from {message} (add {tag})"
             yield add_tag_issue(message, nam, tag, field="type_tags")
+
+
+@LINT.add("page_link_from_scan", requires_network=True)
+def infer_page_link_from_scan(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
+    pages = sorted(
+        set(get_unique_page_text(nam.page_described)) - _get_pages_with_links(nam)
+    )
+    if not pages:
+        return
+    article = nam.original_citation
+    citation_url = None
+    if article is None:
+        citation = nam.get_type_tag(TypeTag.StructuredVerbatimCitation)
+        if citation is None or not citation.url:
+            return
+        citation_url = citation.url
+    for page, url in online_pages.infer_scan_pages(
+        pages, article=article, citation_url=citation_url, verbose=cfg.verbose
+    ):
+        tag = TypeTag.AuthorityPageLink(url, confirmed=article is not None, page=page)
+        yield add_tag_issue(
+            f"inferred scan page {page}: {url}", nam, tag, field="type_tags"
+        )
 
 
 def infer_bhl_page_id(

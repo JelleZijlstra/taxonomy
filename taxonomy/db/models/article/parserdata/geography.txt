@@ -162,6 +162,7 @@ Namibia
 Nauru
 Nepal
 Netherlands
+Netherlands Antilles
 New Zealand
 Nicaragua
 Niger
@@ -587,6 +588,7 @@ Centre
 Champagne-Ardenne
 Franche-Comte
 Ile-de-France
+Seine-et-Marne
 Languedoc-Roussillon
 Limousin
 Lorraine
@@ -861,6 +863,7 @@ Bismarcks
 Christmas Island
 Cocos Is
 Norfolk
+Norfolk Island
 Northern Territory
 Western Australia
 South Australia

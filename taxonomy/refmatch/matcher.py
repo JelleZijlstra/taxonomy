@@ -5,7 +5,8 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Generator, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from difflib import SequenceMatcher
 from functools import cache
 from pathlib import Path
@@ -17,7 +18,12 @@ import requests
 from taxonomy import urlparse
 from taxonomy.apis import bhl
 from taxonomy.db import helpers
-from taxonomy.db.constants import ArticleIdentifier, ArticleType, NamingConvention
+from taxonomy.db.constants import (
+    TRANSLITERATED_NAMING_CONVENTIONS,
+    ArticleIdentifier,
+    ArticleType,
+    NamingConvention,
+)
 from taxonomy.db.models import Article, CitationGroup, CitationGroupTag, Name, Person
 from taxonomy.db.models.article import ArticleTag, api_data, batlit
 from taxonomy.db.models.article import lint as article_lint
@@ -134,8 +140,8 @@ class ArticleRecord:
 @dataclass
 class Candidate:
     article: ArticleRecord
-    methods: set[str] = field(default_factory=set)
-    taxon_supports: list[tuple[str, str]] = field(default_factory=list)
+    methods: set[str] = dataclass_field(default_factory=set)
+    taxon_supports: list[tuple[str, str]] = dataclass_field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -163,14 +169,14 @@ class ArticleIndex:
 
 @dataclass
 class MatchSummary:
-    status_counts: Counter[str] = field(default_factory=Counter)
-    link_counts: Counter[str] = field(default_factory=Counter)
-    total_by_type: Counter[str] = field(default_factory=Counter)
-    any_match_by_type: Counter[str] = field(default_factory=Counter)
-    no_match_by_type: Counter[str] = field(default_factory=Counter)
-    doi_sources: Counter[str] = field(default_factory=Counter)
-    batlit_sources: Counter[str] = field(default_factory=Counter)
-    bhl_sources: Counter[str] = field(default_factory=Counter)
+    status_counts: Counter[str] = dataclass_field(default_factory=Counter)
+    link_counts: Counter[str] = dataclass_field(default_factory=Counter)
+    total_by_type: Counter[str] = dataclass_field(default_factory=Counter)
+    any_match_by_type: Counter[str] = dataclass_field(default_factory=Counter)
+    no_match_by_type: Counter[str] = dataclass_field(default_factory=Counter)
+    doi_sources: Counter[str] = dataclass_field(default_factory=Counter)
+    batlit_sources: Counter[str] = dataclass_field(default_factory=Counter)
+    bhl_sources: Counter[str] = dataclass_field(default_factory=Counter)
 
 
 @dataclass(frozen=True)
@@ -487,10 +493,7 @@ def person_author_aliases(person: Person) -> set[str]:
     aliases: set[str] = set()
     family_name = person.family_name
     aliases.add(compact_key(family_name))
-    if person.naming_convention in (
-        NamingConvention.russian,
-        NamingConvention.ukrainian,
-    ):
+    if person.naming_convention in TRANSLITERATED_NAMING_CONVENTIONS:
         aliases.add(compact_key(person.get_transliterated_family_name()))
     if person.naming_convention in (
         NamingConvention.pinyin,

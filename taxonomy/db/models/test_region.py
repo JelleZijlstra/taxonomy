@@ -1588,3 +1588,54 @@ def test_validate_openstreetmap_accepts_parent_iso_for_disputed_address(
         )
         == []
     )
+
+
+@pytest.mark.parametrize(
+    ("code", "accepted"), [("UM-76", True), ("UM-81", False), ("", False)]
+)
+def test_outlying_boundary_requires_matching_code(
+    monkeypatch: pytest.MonkeyPatch, code: str, *, accepted: bool
+) -> None:
+    tag = RegionTag.OpenStreetMap("relation", 7248455, "boundary")
+    region = _region("Navassa Island", RegionKind.country, tags=(tag,))
+    name = "United States of America (Minor Outlying Islands), Navassa Island (Disputed area USA-HAITI)"
+    hit = nominatim.SearchResult(
+        latitude="18.4",
+        longitude="-75.0",
+        name=name,
+        display_name=name,
+        category="boundary",
+        feature_type="region",
+        address_type="region",
+        osm_type="relation",
+        osm_id=7248455,
+        address={"ISO3166-2-lvl15": code},
+    )
+    results = {("relation", 7248455): hit}
+    monkeypatch.setattr(nominatim, "lookup_many", lambda keys: results)
+    candidate = nominatim.GeocodeResult(
+        name=name,
+        display_name=name,
+        category="boundary",
+        feature_type="region",
+        address_type="region",
+        address={},
+        administrative={},
+        osm_type="relation",
+        osm_id=7248455,
+    )
+    assert region_lint._is_matching_result(region, candidate) is accepted
+    assert (
+        not list(region_lint._validate_openstreetmap_result(region, tag, hit, results))
+    ) is accepted
+    element = openstreetmap.Element(
+        "relation", 7248455, {"name": name, "boundary": "region", "ISO3166-2": code}
+    )
+    assert (
+        not list(
+            region_lint._validate_direct_openstreetmap_element(region, tag, element)
+        )
+    ) is accepted
+    assert not region_lint._is_matching_result(
+        _region("Navassa Island", RegionKind.state), candidate
+    )

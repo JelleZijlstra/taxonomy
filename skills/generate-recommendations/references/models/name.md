@@ -16,6 +16,51 @@ Names and include obvious source-backed companion changes such as `original_cita
 one file, prepare a named follow-up after it is applied or record an explicit
 `manual_review`. Do not silently omit companion work or predict deferred IDs.
 
+## Detail and type evidence
+
+For whole-paper classification extraction, use
+[ingest-classification](../../../ingest-classification/SKILL.md). Its CE quotations and
+absence tags normally transfer to Names through lint; avoid duplicate recommendations
+for automatic transfers. Inspect the projected Name and add guarded companion changes
+for requirements that the CE data and autofixes do not resolve. Add `NoLocation`,
+`NoSpecimen`, or `NoEtymology` only after reviewing the relevant source for that
+evidence, with the source attached when adding the Name tag directly.
+
+Every Detail quotation must be checked against source images, including names, specimen
+numbers, sex symbols, dates, and pages. Use CE `type_locality` for the quoted type
+locality and `TypeSpecimenData` (Name `SpecimenDetail`) for type identity and evidence
+supporting specimen number, collector, collection date, sex, age, or preparation.
+Normally quote one type sentence or paragraph; add another only for useful evidence
+absent from the first, and explain its contribution in recommendation evidence.
+
+Avoid redundant prose, measurements, general morphology, stomach contents, or ordinary
+specimen accounts unless needed for type identity or a derived attribute. Retain
+evidence of what the type physically consists of, including preserved parts, sides,
+teeth, completeness, damage, associated pieces, and preparation. Verify the quotation
+belongs to this taxon rather than a neighboring account.
+
+`SourceDetail` concerns literature underlying a name, usually an earlier description or
+illustration; it is not a general source-information tag. Put type evidence in
+`TypeSpecimenData`/`SpecimenDetail`, earlier-usage discussions in `NomenclatureDetail`,
+and bibliographic evidence in `CitationDetail` as appropriate. Preserve printed specimen
+numbers even when catalogues or structured data disagree; explain discrepancies outside
+the quotation.
+
+Before deferring a type or original-citation question, follow concrete references in
+stored evidence and the sources, using verified Articles already in the library where
+available. Compare earlier usages and later catalogues or revisions with the original
+account. In particular, distinguish a later author's assertion of a "holotype" from an
+actual type fixation: inspect the original series and the later wording, and assess any
+claimed lectotype selection under the applicable Code provisions. Do not infer a
+designation solely from the label or override an original designation with a later
+assertion. Record the inspected source and page, the resulting judgment, and any
+specific missing comparison in recommendation evidence.
+
+When correcting existing CE evidence, inspect the mapped Name for already-transferred
+Detail tags. Include necessary guarded companion repairs so incorrect quotations do not
+survive or transfer back. Retain distinct useful evidence and record source
+discrepancies separately from database transcription errors.
+
 ## Type-locality research
 
 For type-locality campaigns, read `docs/type-locality.md` and `docs/location.md`,

@@ -38,6 +38,7 @@ from taxonomy.db.models.citation_group.cg import CitationGroupStatus
 from taxonomy.db.models.classification_entry.lint import check_predates_mapped_name
 from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name.lint.variants import take_over_name_issue
+from taxonomy.recommendation_archive import ArchivePlan
 
 
 def _location_row() -> dict[str, object]:
@@ -227,14 +228,16 @@ def test_item_file_static_review_does_not_plan_or_access_files(
 def test_article_and_item_share_inline_journal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, conflicting: bool
 ) -> None:
+    monkeypatch.setattr(Article, "promote_file", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ItemFile, "promote_file", lambda *args, **kwargs: None)
     pdf = b"%PDF-1.4\nfixture\n%%EOF\n"
     options = SimpleNamespace(
         new_path=tmp_path / "new",
-        library_path=tmp_path / "library",
+        launcher_path=tmp_path / "library",
         item_file_path=tmp_path / "items",
     )
     options.new_path.mkdir()
-    (options.library_path / "Mollusca").mkdir(parents=True)
+    (options.launcher_path / "Mollusca").mkdir(parents=True)
     options.item_file_path.mkdir()
     region = Region.virtual(name="Fiji")
     group = {
@@ -365,7 +368,7 @@ def test_article_and_item_share_inline_journal(
     assert len(created_groups) == 1
     assert len(created_records) == 2
     assert all(record.citation_group is created_groups[0] for record in created_records)
-    assert not list(options.new_path.iterdir())
+    assert len(list(options.new_path.iterdir())) == 2
 
 
 def test_classification_review_overlays_plan_on_existing_hierarchy(
@@ -681,7 +684,7 @@ def test_build_plans_passes_separately_planned_target_name(
     )
 
     monkeypatch.setattr(
-        article_recommendations, "build_plan", lambda rows: expected_plans[0]
+        article_recommendations, "build_plan", lambda rows, **_kwargs: expected_plans[0]
     )
 
     monkeypatch.setattr(
@@ -1630,7 +1633,10 @@ def test_skip_invalid_cli_applies_only_revalidated_rows(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "recommendations.jsonl"
-    _write(path, [_generic_manual_row(), _generic_manual_row()])
+    second = _location_row()
+    cast(dict[str, object], second["location"])["location_id"] = 2
+    _write(path, [_location_row(), second])
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
     fake_plans = object()
     build_calls: list[list[int]] = []
     applied: list[object] = []
@@ -1671,8 +1677,9 @@ def test_skip_invalid_cli_applies_only_revalidated_rows(
 
     assert build_calls == [[1, 2], [1]]
     assert applied == [fake_plans]
+    assert path.exists()
     output = capsys.readouterr().out
-    assert "SKIP_INVALID line=2 family=generic action=manual_review" in output
+    assert "SKIP_INVALID line=2 family=location action=edit_location" in output
     assert "1 recommendation(s) remain eligible" in output
 
 
@@ -1934,6 +1941,8 @@ def test_apply_runs_cleanup_and_manual_edit_by_default(
 ) -> None:
     path = tmp_path / "recommendations.jsonl"
     _write(path, [_generic_manual_row()])
+    original = path.read_bytes()
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
     fake_plans = (object(), object(), object(), object())
     result = apply_recommendations.ExecutionResult(())
     events: list[str] = []
@@ -1952,14 +1961,17 @@ def test_apply_runs_cleanup_and_manual_edit_by_default(
     )
     monkeypatch.setattr(
         apply_recommendations,
-        "edit_applied_objects",
-        lambda execution_result, *, edit_each: events.append(f"cleanup:{edit_each}")  # type: ignore[func-returns-value]
-        or True,
+        "cleanup_applied_objects",
+        lambda execution_result, *, edit_each, manual_items: events.append(f"cleanup:{edit_each}")  # type: ignore[func-returns-value]
+        or apply_recommendations.CleanupResult((), (), (), 0, limit_reached=False),
     )
+
+    def edit_manual(items: object) -> None:
+        assert path.exists()
+        events.append("manual")
+
     monkeypatch.setattr(
-        apply_recommendations,
-        "_edit_manual_review_objects",
-        lambda items: events.append("manual"),
+        apply_recommendations, "_edit_manual_review_objects", edit_manual
     )
     monkeypatch.setattr(
         sys, "argv", ["apply_recommendations.py", str(path), "--apply", *extra_args]
@@ -1968,6 +1980,8 @@ def test_apply_runs_cleanup_and_manual_edit_by_default(
     apply_recommendations.main()
 
     assert events == ["apply", f"cleanup:{expected_edit_each}", "manual"]
+    assert not path.exists()
+    assert (tmp_path / "archive" / path.name).read_bytes() == original
 
 
 def test_incomplete_cleanup_warns_and_continues_to_manual_edit(
@@ -1975,6 +1989,7 @@ def test_incomplete_cleanup_warns_and_continues_to_manual_edit(
 ) -> None:
     path = tmp_path / "recommendations.jsonl"
     _write(path, [_generic_manual_row()])
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
     fake_plans = (object(), object(), object(), object())
     result = apply_recommendations.ExecutionResult(())
     events: list[str] = []
@@ -1993,9 +2008,11 @@ def test_incomplete_cleanup_warns_and_continues_to_manual_edit(
     )
     monkeypatch.setattr(
         apply_recommendations,
-        "edit_applied_objects",
-        lambda execution_result, *, edit_each: events.append(f"cleanup:{edit_each}")  # type: ignore[func-returns-value]
-        or False,
+        "cleanup_applied_objects",
+        lambda execution_result, *, edit_each, manual_items: events.append(f"cleanup:{edit_each}")  # type: ignore[func-returns-value]
+        or apply_recommendations.CleanupResult(
+            (), (), ("cleanup failed",), 0, limit_reached=False
+        ),
     )
     monkeypatch.setattr(
         apply_recommendations,
@@ -2008,6 +2025,7 @@ def test_incomplete_cleanup_warns_and_continues_to_manual_edit(
 
     captured = capsys.readouterr()
     assert events == ["apply", "cleanup:False", "manual"]
+    assert path.exists()
     assert "Warning: post-apply cleanup was incomplete" in captured.out
     assert "Continuing." in captured.out
     assert "usage:" not in captured.out
@@ -2019,6 +2037,8 @@ def test_apply_cleanup_and_manual_edit_can_be_disabled(
 ) -> None:
     path = tmp_path / "recommendations.jsonl"
     _write(path, [_generic_manual_row()])
+    original = path.read_bytes()
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
     fake_plans = (object(), object(), object(), object())
     result = apply_recommendations.ExecutionResult(())
     events: list[str] = []
@@ -2032,8 +2052,8 @@ def test_apply_cleanup_and_manual_edit_can_be_disabled(
     )
     monkeypatch.setattr(
         apply_recommendations,
-        "edit_applied_objects",
-        lambda execution_result, *, edit_each: pytest.fail("cleanup was not disabled"),
+        "cleanup_applied_objects",
+        lambda execution_result, **kwargs: pytest.fail("cleanup was not disabled"),
     )
     monkeypatch.setattr(
         apply_recommendations,
@@ -2055,6 +2075,291 @@ def test_apply_cleanup_and_manual_edit_can_be_disabled(
     apply_recommendations.main()
 
     assert events == ["apply"]
+    assert not path.exists()
+    assert (tmp_path / "archive" / path.name).read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--dry-run"],
+        ["--apply", "--keep-manifest", "--no-edit-manual", "--no-edit-applied"],
+    ],
+)
+def test_cli_keeps_manifest_when_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    path = tmp_path / "recommendations.jsonl"
+    _write(path, [_location_row()])
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
+    monkeypatch.setattr(apply_recommendations, "build_plans", lambda _: ())
+    monkeypatch.setattr(
+        apply_recommendations,
+        "execute_plans",
+        lambda *_args, **_kwargs: apply_recommendations.ExecutionResult(()),
+    )
+    monkeypatch.setattr(sys, "argv", ["apply_recommendations.py", str(path), *args])
+
+    apply_recommendations.main()
+
+    assert path.exists()
+    assert not (tmp_path / "archive").exists()
+
+
+def test_archive_preserves_nested_path_and_existing_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "batch" / "recommendations.jsonl"
+    source.parent.mkdir()
+    _write(source, [_location_row()])
+    original = source.read_bytes()
+    previous = tmp_path / "archive" / source.relative_to(tmp_path)
+    previous.parent.mkdir(parents=True)
+    previous.write_text("Previously archived manifest")
+    monkeypatch.setattr(apply_recommendations, "MANIFEST_DIRECTORY", tmp_path)
+    monkeypatch.setattr(apply_recommendations, "build_plans", lambda _: ())
+    monkeypatch.setattr(
+        apply_recommendations,
+        "execute_plans",
+        lambda *_args, **_kwargs: apply_recommendations.ExecutionResult(()),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "apply_recommendations.py",
+            str(source),
+            "--apply",
+            "--no-edit-manual",
+            "--no-edit-applied",
+        ],
+    )
+
+    apply_recommendations.main()
+
+    assert not source.exists()
+    assert previous.read_text() == "Previously archived manifest"
+    assert previous.with_stem("recommendations.2").read_bytes() == original
+    assert ArchivePlan.prepare(previous, tmp_path) is None
+
+
+def test_cleanup_page_order_preserves_other_objects_and_same_page_order() -> None:
+    article = Article.virtual(name="First source")
+    other_article = Article.virtual(name="Second source")
+    pages = ["100", "10-12", "ix", "2 (footnote)", "2", "20, 3", None, "@appendix"]
+    entries = [
+        ClassificationEntry.virtual(article=article, page=page, name=f"entry {i}")
+        for i, page in enumerate(pages)
+    ]
+    other_entry = ClassificationEntry.virtual(article=other_article, page="1")
+    name = Name.virtual(original_name="Unrelated name")
+    objects = [entries[0], name, other_entry, *entries[1:]]
+
+    ordered = [
+        objects[i]
+        for i in apply_recommendations._cleanup_order(objects, range(len(objects)))
+    ]
+
+    assert ordered == [
+        entries[2],  # Roman-numbered front matter.
+        name,  # Non-CE objects keep their slots.
+        entries[3],  # Equal pages retain input order, including page details.
+        entries[4],
+        entries[5],  # Page lists use the earliest locator.
+        entries[1],  # Ranges sort by their first page, numerically.
+        entries[0],
+        entries[7],
+        entries[6],  # Missing pages come last within the Article.
+        other_entry,
+    ]
+
+
+@pytest.mark.parametrize(
+    "mode", ["issues", "clean", "residual", "error", "noninteractive", "edit_each"]
+)
+def test_cleanup_shows_manual_context_and_tracks_completed_reviews(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    path = tmp_path / "recommendations.jsonl"
+    generic = _generic_manual_row()
+    generic["object"] = {"model": "Name", "id": 3, "label": "Example name"}
+    _write(path, [generic, _type_row(), _generic_manual_row()])
+    recommendations = apply_recommendations.read_recommendations(path)
+    name = Name.virtual(original_name="Example name")
+    # Separate model instances for the same row must still match; a different
+    # model with the same ID must not match.
+    review_name = Name.virtual(original_name="Example name")
+    location = Location.virtual(name="Unresolved place")
+    for obj in (review_name, location):
+        obj._clirm_data["id"] = name.id
+        obj._clirm_virtual_values["id"] = name.id
+    items = (
+        apply_recommendations.ManualReviewObject(
+            1, recommendations.generic_rows[0], review_name, "generic"
+        ),
+        apply_recommendations.ManualReviewObject(
+            2, recommendations.type_locality_rows[0], review_name, "type_locality"
+        ),
+        apply_recommendations.ManualReviewObject(
+            3, recommendations.generic_rows[1], location, "generic"
+        ),
+    )
+    edits: list[str] = []
+
+    def edit(self: Name, **kwargs: object) -> None:
+        output = capsys.readouterr().out
+        assert "The earlier evidence is ambiguous." in output
+        assert "The coordinate history remains unresolved." in output
+        assert "The source is ambiguous." in output
+        assert "Manifest line:" in output
+        assert "Unresolved place" not in output
+        edits.append("edit")
+        if mode == "error":
+            raise ValueError("editor failed")
+
+    monkeypatch.setattr(Name, "__str__", lambda self: self.original_name)
+    monkeypatch.setattr(Name, "reload", lambda _: None)
+    monkeypatch.setattr(Name, "display", lambda _: None)
+    monkeypatch.setattr(
+        Name,
+        "general_lint",
+        lambda self, cfg: [] if mode in {"clean", "edit_each"} else ["lint issue"],
+    )
+    monkeypatch.setattr(Name, "edit_until_clean", edit)
+    monkeypatch.setattr(Name, "edit", edit)
+    monkeypatch.setattr(Name, "is_lint_clean", lambda *a, **kw: mode != "residual")
+
+    result = apply_recommendations.cleanup_applied_objects(
+        apply_recommendations.ExecutionResult((name,)),
+        manual_items=items,
+        interactive=mode != "noninteractive",
+        edit_each=mode == "edit_each",
+    )
+
+    assert edits == ([] if mode in {"clean", "noninteractive"} else ["edit"])
+    assert result.reviewed_manual_lines == (
+        {1, 2} if mode in {"issues", "edit_each"} else set()
+    )
+    assert bool(result.failures) == (mode in {"residual", "error"})
+    assert "Manual review context" not in capsys.readouterr().out
+
+
+def test_apply_omits_manual_reviews_completed_during_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "recommendations.jsonl"
+    _write(path, [_generic_manual_row(), _type_row()])
+    items = tuple(
+        apply_recommendations.ManualReviewObject(i, None, None, "generic")
+        for i in (1, 2)
+    )
+    execution = apply_recommendations.ExecutionResult(())
+    reviewed: list[apply_recommendations.ManualReviewObject] = []
+
+    def cleanup(
+        result: apply_recommendations.ExecutionResult,
+        *,
+        edit_each: bool,
+        manual_items: tuple[apply_recommendations.ManualReviewObject, ...],
+    ) -> apply_recommendations.CleanupResult:
+        assert result is execution
+        assert manual_items == items
+        return apply_recommendations.CleanupResult(
+            (), (), (), 0, limit_reached=False, reviewed_manual_lines=frozenset({1})
+        )
+
+    monkeypatch.setattr(
+        apply_recommendations, "build_plans", lambda _: (None, None, None)
+    )
+    monkeypatch.setattr(
+        apply_recommendations, "_resolve_manual_review_objects", lambda *args: items
+    )
+    monkeypatch.setattr(
+        apply_recommendations, "execute_plans", lambda *args, **kwargs: execution
+    )
+    monkeypatch.setattr(apply_recommendations, "cleanup_applied_objects", cleanup)
+    monkeypatch.setattr(
+        apply_recommendations, "_edit_manual_review_objects", reviewed.extend
+    )
+    monkeypatch.setattr(sys, "argv", ["apply_recommendations.py", str(path), "--apply"])
+
+    apply_recommendations.main()
+
+    assert reviewed == [items[1]]
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("discover", [False, True])
+def test_cleanup_lints_and_edits_entries_in_page_order(
+    monkeypatch: pytest.MonkeyPatch, *, interactive: bool, discover: bool
+) -> None:
+    article = Article.virtual(name="Source")
+    other_article = Article.virtual(name="Other source")
+    late = ClassificationEntry.virtual(
+        article=article, page="100", name="late", rank=Rank.species
+    )
+    early = ClassificationEntry.virtual(
+        article=article, page="2", name="early", rank=Rank.species
+    )
+    middle = ClassificationEntry.virtual(
+        article=article, page="10", name="middle", rank=Rank.species
+    )
+    other = ClassificationEntry.virtual(
+        article=other_article, page="1", name="other", rank=Rank.species
+    )
+    calls: list[tuple[str, str]] = []
+    discovered: list[ClassificationEntry] = []
+
+    class Recorder:
+        event_count = 0
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            pass
+
+        @property
+        def objects(self) -> tuple[ClassificationEntry, ...]:
+            return tuple(discovered)
+
+    def lint(self: ClassificationEntry, cfg: LintConfig) -> list[str]:
+        calls.append(("automatic" if cfg.autofix else "final", self.name))
+        if discover and self is early:
+            discovered.append(middle)
+        return ["unresolved"]
+
+    monkeypatch.setattr(apply_recommendations, "AppliedObjectRecorder", Recorder)
+    monkeypatch.setattr(apply_recommendations, "_deduplicate_objects", tuple)
+    monkeypatch.setattr(ClassificationEntry, "reload", lambda _: None)
+    monkeypatch.setattr(ClassificationEntry, "general_lint", lint)
+    monkeypatch.setattr(ClassificationEntry, "display", lambda _: None)
+    monkeypatch.setattr(
+        ClassificationEntry,
+        "edit_until_clean",
+        lambda self, **kwargs: calls.append(("edit", self.name)),
+    )
+    monkeypatch.setattr(ClassificationEntry, "is_lint_clean", lambda *a, **kw: True)
+
+    result = apply_recommendations.cleanup_applied_objects(
+        apply_recommendations.ExecutionResult((late, other, early)),
+        interactive=interactive,
+    )
+
+    expected = (
+        ["early", "middle", "late", "other"] if discover else ["early", "late", "other"]
+    )
+    assert calls == [("automatic", name) for name in expected] + [
+        ("edit" if interactive else "final", name) for name in expected
+    ]
+    assert not result.failures
+    if not interactive:
+        assert [
+            cast(ClassificationEntry, obj).name for obj, _ in result.remaining
+        ] == expected
 
 
 @pytest.mark.parametrize("edit_each", [False, True])
@@ -2149,8 +2454,6 @@ def test_cleanup_includes_objects_created_by_autofix(
     if not discover_on_edit:
         expected.extend(["reload:child", "automatic:child"])
         expected.extend(["reload:parent", "automatic:parent"])
-        if has_issues:
-            expected.extend(["reload:child", "automatic:child"])
     if has_issues or edit_each:
         for label in ("parent", "child"):
             if label == "child" and discover_on_edit:
@@ -2176,6 +2479,7 @@ def test_cleanup_repeats_lint_until_stable_or_limit(
     unresolved: bool,
 ) -> None:
     calls: list[str] = []
+    cache_clears = 0
 
     class CleanupObject:
         label_field = "id"
@@ -2184,7 +2488,8 @@ def test_cleanup_repeats_lint_until_stable_or_limit(
 
         @classmethod
         def clear_lint_caches(cls) -> None:
-            pass
+            nonlocal cache_clears
+            cache_clears += 1
 
         def __init__(self) -> None:
             self.fixes_applied = 0
@@ -2231,6 +2536,7 @@ def test_cleanup_repeats_lint_until_stable_or_limit(
     if unresolved or fix_count > 10:
         expected.append("edit")
     assert calls == expected
+    assert cache_clears == 0
     assert obj.fixes_applied == min(fix_count, 10)
     assert ("reached 10 automatic lint passes" in capsys.readouterr().out) == (
         fix_count >= 10
@@ -2239,10 +2545,10 @@ def test_cleanup_repeats_lint_until_stable_or_limit(
 
 
 @pytest.mark.parametrize("include_name", [False, True])
-def test_cleanup_revisits_entry_after_mapped_name_autofix(
+def test_cleanup_keeps_unchanged_entry_findings_after_mapped_name_autofix(
     monkeypatch: pytest.MonkeyPatch, *, include_name: bool
 ) -> None:
-    """The CE warning is resolved by a later Name fix, with fresh lint caches."""
+    """Related fixes don't rerun an unchanged CE or invalidate cached dates."""
     earlier = Article.virtual(
         name="Thomas 1901", year="1901-09-01", author_tags=(), type=ArticleType.JOURNAL
     )
@@ -2296,12 +2602,14 @@ def test_cleanup_revisits_entry_after_mapped_name_autofix(
     monkeypatch.setattr(ClassificationEntry, "general_lint", entry_lint)
     for model in (Name, ClassificationEntry):
         monkeypatch.setattr(model, "reload", lambda _: None)
-        monkeypatch.setattr(model, "clear_lint_caches", name_date.cache_clear)
         monkeypatch.setattr(
-            model,
-            "edit_until_clean",
-            lambda *args, **kwargs: pytest.fail("stale issue"),
+            model, "clear_lint_caches", lambda: pytest.fail("cleared lint caches")
         )
+        monkeypatch.setattr(model, "display", lambda _: None)
+        monkeypatch.setattr(
+            model, "edit_until_clean", lambda *args, **kwargs: calls.append("edit")
+        )
+        monkeypatch.setattr(model, "is_lint_clean", lambda *args, **kwargs: True)
     # Exercise the cleanup scheduler on isolated virtual objects, including the
     # real CE check and Name fix, without opening or changing the live database.
     monkeypatch.setattr(apply_recommendations, "_deduplicate_objects", tuple)
@@ -2313,7 +2621,8 @@ def test_cleanup_revisits_entry_after_mapped_name_autofix(
     assert apply_recommendations.edit_applied_objects(
         apply_recommendations.ExecutionResult(objects)
     )
-    assert calls == ["ce", "name", "ce", "name"]
+    assert calls == ["ce", "name", "name", "edit"]
+    assert name_date(name) == date(1902, 4, 1)
     assert name.original_citation == earlier
     assert name.year == "1901-09-01"
     assert name.page_described == "253"
@@ -2376,7 +2685,7 @@ def test_cleanup_skips_clean_objects_unless_saved_by_another_lint(
         apply_recommendations.ExecutionResult(cast(Any, (clean, fixer, unresolved))),
         edit_each=edit_each,
     )
-    assert calls == {1: 4 if change_clean else 1, 2: 3, 3: 4 if change_clean else 3}
+    assert calls == {1: 4 if change_clean else 1, 2: 3, 3: 1}
     assert edits == ([1, 2, 3] if edit_each else [])
     assert not clean.dirty
 
@@ -2463,7 +2772,8 @@ def test_replacement_action_registration_and_interactions(
         lambda _rows: staged_file.RecommendationPlan((), Counter()),
     )
     with pytest.raises(
-        apply_recommendations.RecommendationError, match="overlaps PDF replacement"
+        apply_recommendations.RecommendationError,
+        match="overlaps staged PDF attachment or replacement",
     ):
         apply_recommendations.build_plans(parsed)
 

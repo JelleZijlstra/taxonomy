@@ -3,17 +3,14 @@
 import functools
 import re
 import subprocess
-import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
-import httpx
-
 from taxonomy import config, getinput
-from taxonomy.apis import bhl
-from taxonomy.apis.util import RateLimiter
+from taxonomy.apis import bhl, issn_registry, nlmcatalog
 from taxonomy.db import constants, helpers, models
+from taxonomy.db.issn import is_valid_issn
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.lint import (
     IgnoreLint,
@@ -23,7 +20,6 @@ from taxonomy.db.models.lint import (
     replace_tag_issue,
 )
 from taxonomy.db.models.lint_types import LintResult
-from taxonomy.db.url_cache import CacheDomain, cached
 
 from .cg import CitationGroup, CitationGroupStatus, CitationGroupTag
 from .date_sources import MACHINE_DATE_SOURCES
@@ -92,6 +88,11 @@ def check_status(cg: CitationGroup, cfg: LintConfig) -> Iterable[str]:
 @LINT.add("check_tags")
 def check_tags(cg: CitationGroup, cfg: LintConfig) -> Iterable[str]:
     for tag in cg.tags:
+        if isinstance(tag, CitationGroupTag.IgnoreArticleISSN):
+            if not tag.title.strip() or not tag.comment.strip():
+                yield f"IgnoreArticleISSN requires a provider title and evidence comment: {tag}"
+            if not is_valid_issn(tag.issn):
+                yield f"invalid ISSN (format or checksum): {tag}"
         if isinstance(tag, CitationGroupTag.UnreliablePublicationDate):
             if tag.source not in MACHINE_DATE_SOURCES:
                 yield f"UnreliablePublicationDate requires a machine date source: {tag}"
@@ -121,9 +122,8 @@ def check_tags(cg: CitationGroup, cfg: LintConfig) -> Iterable[str]:
         if isinstance(tag, CitationGroupTag.Repository):
             yield "use of deprecated Repository tag"
         if isinstance(tag, (CitationGroupTag.ISSN, CitationGroupTag.ISSNOnline)):
-            # TODO: check that the checksum digit is right
-            if not re.fullmatch(r"^\d{4}-\d{3}[X\d]$", tag.text):
-                yield f"invalid ISSN {tag}"
+            if not is_valid_issn(tag.text):
+                yield f"invalid ISSN (format or checksum): {tag}"
         if isinstance(tag, CitationGroupTag.BHLBibliography):
             if not tag.text.isnumeric():
                 yield f"invalid BHL tag {tag}"
@@ -175,6 +175,7 @@ def format_tags(cg: CitationGroup, cfg: LintConfig) -> Iterable[LintResult]:
             CitationGroupTag.MustHaveIdentifier,
             CitationGroupTag.AlternativeName,
             CitationGroupTag.UnreliablePublicationDate,
+            CitationGroupTag.IgnoreArticleISSN,
         ):
             yield f"multiple {tag_type} tags"
 
@@ -193,7 +194,10 @@ def check_too_many_bhl_bibliographies(
         yield f"has {num_bhl_biblios} BHL bibliographies"
 
 
-@LINT.add("infer_bhl_from_children", required_resources={LintResource.SLOW})
+@LINT.add(
+    "infer_bhl_from_children",
+    required_resources={LintResource.SLOW, LintResource.NETWORK},
+)
 def infer_bhl_biblio_from_children(
     cg: CitationGroup, cfg: LintConfig
 ) -> Iterable[LintResult]:
@@ -223,7 +227,7 @@ def infer_bhl_biblio_from_children(
         yield add_tag_issue(message, cg, tag)
 
 
-@LINT.add("infer_bhl_biblio")
+@LINT.add("infer_bhl_biblio", required_resources={LintResource.NETWORK})
 def infer_bhl_biblio(cg: CitationGroup, cfg: LintConfig) -> Iterable[LintResult]:
     if cg.get_bhl_title_ids():
         return
@@ -291,121 +295,125 @@ def infer_bhl_biblio(cg: CitationGroup, cfg: LintConfig) -> Iterable[LintResult]
     )
 
 
+def _nlm_years_match(cg: CitationGroup, record: nlmcatalog.CatalogRecord) -> bool:
+    if tag := cg.get_tag(CitationGroupTag.YearRange):
+        for value in (tag.start, tag.end):
+            if value and re.fullmatch(r"[0-9]{4}", value):
+                if record.first_year is not None and int(value) < record.first_year:
+                    return False
+                if record.end_year is not None and int(value) > record.end_year:
+                    return False
+    return True
+
+
 @LINT.add("abbreviated_title", requires_network=True)
 def populate_abbreviated_title(
     cg: CitationGroup, cfg: LintConfig
 ) -> Iterable[LintResult]:
-    """Populate AbbreviatedTitle for journals from NLM Catalog (PubMed) if missing.
+    """Infer only from a unique NLM record with matching primary identity.
 
-    Uses the MedlineTA field via E-utilities. Best-effort: picks the first match.
+    A matching ISSN is not sufficient: catalog searches also find related titles,
+    and our own ISSN tags may have been copied from a successor journal.
     """
     if cg.type is not constants.ArticleType.JOURNAL:
         return
-    # Already present?
     if cg.get_tag(CitationGroupTag.AbbreviatedTitle) is not None:
         return
-    # Prefer ISSN-based lookup to avoid title-ambiguity false positives
-    issns = (
-        {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSN)}
-        | {tag.text for tag in cg.get_tags(cg.tags, CitationGroupTag.ISSNOnline)}
-    )
-    abbr = ""
-    for issn in issns:
-        abbr = _get_medline_ta_for_issn(issn)
-        if abbr:
-            break
-    # Fallback to title-based lookup
-    if not abbr:
-        title = cg.name.strip()
-        if not title:
-            return
-        abbr = _get_medline_ta_for_title(title)
-    if not abbr:
+    issns = set(cg.get_issns())
+    if any(not is_valid_issn(issn) for issn in issns):
+        return  # check_tags diagnoses these; do not infer from invalid identity data.
+    records: dict[str, nlmcatalog.CatalogRecord] = {}
+    try:
+        if issns:
+            for issn in sorted(issns):
+                for record in nlmcatalog.search(issn=issn):
+                    records[record.nlm_id] = record
+        elif cg.name.strip():
+            for record in nlmcatalog.search(title=cg.name):
+                records[record.nlm_id] = record
+    except nlmcatalog.SearchTooBroadError as exc:
+        yield str(exc)
         return
-    msg = f"add AbbreviatedTitle: {abbr}"
-    yield add_tag_issue(msg, cg, CitationGroupTag.AbbreviatedTitle(abbr))
-
-
-@cached(CacheDomain.pubmed_nlmcatalog_abbrev)
-def _get_medline_ta_for_title(title: str) -> str:
-    """Return MedlineTA (abbreviated title) for an exact journal title, or empty string.
-
-    Cached in urlcache to avoid repeated network calls.
-    """
-    # esearch: find a single NLM Catalog record id by title match
-    _PUBMED_RL.wait()
-    esearch = httpx.get(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
-        params={
-            "db": "nlmcatalog",
-            "retmode": "json",
-            "term": f"{title}[Title]",
-            "retmax": 1,
-        },
-        timeout=20.0,
+    matches = [
+        record
+        for record in records.values()
+        if cg.matches_metadata_title(record.title)
+        and issns <= {value for value, _medium in record.issns}
+        and _nlm_years_match(cg, record)
+    ]
+    if len(matches) > 1:
+        yield "ambiguous NLM Catalog identity: " + ", ".join(
+            f"{record.nlm_id} ({record.title})" for record in matches
+        )
+        return
+    if len(matches) != 1 or not matches[0].abbreviation:
+        return
+    record = matches[0]
+    yield add_tag_issue(
+        f"add AbbreviatedTitle: {record.abbreviation} (NLM {record.nlm_id}: {record.title})",
+        cg,
+        CitationGroupTag.AbbreviatedTitle(record.abbreviation),
     )
-    esearch.raise_for_status()
-    data = esearch.json()
-    idlist = data.get("esearchresult", {}).get("idlist", [])
-    if not idlist:
-        return ""
-    nlm_id = idlist[0]
-    # efetch: get record details, parse MedlineTA
-    _PUBMED_RL.wait()
-    efetch = httpx.get(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
-        params={"db": "nlmcatalog", "id": nlm_id, "retmode": "xml"},
-        timeout=20.0,
-    )
-    efetch.raise_for_status()
-    root = ET.fromstring(efetch.text)
-    for el in root.iter():
-        if el.tag.endswith("MedlineTA") and (el.text and el.text.strip()):
-            return el.text.strip()
-    return ""
 
 
-@cached(CacheDomain.pubmed_nlmcatalog_abbrev)
-def _get_medline_ta_for_issn(issn: str) -> str:
-    """Return MedlineTA for an ISSN (print or electronic), or empty string.
-
-    Uses ESearch/EFetch against NLM Catalog with [ISSN] field.
-    """
-    if not issn:
-        return ""
-    _PUBMED_RL.wait()
-    esearch = httpx.get(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
-        params={
-            "db": "nlmcatalog",
-            "retmode": "json",
-            "term": f"{issn}[ISSN]",
-            "retmax": 1,
-        },
-        timeout=20.0,
-    )
-    esearch.raise_for_status()
-    data = esearch.json()
-    idlist = data.get("esearchresult", {}).get("idlist", [])
-    if not idlist:
-        return ""
-    nlm_id = idlist[0]
-    _PUBMED_RL.wait()
-    efetch = httpx.get(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
-        params={"db": "nlmcatalog", "id": nlm_id, "retmode": "xml"},
-        timeout=20.0,
-    )
-    efetch.raise_for_status()
-    root = ET.fromstring(efetch.text)
-    for el in root.iter():
-        if el.tag.endswith("MedlineTA") and (el.text and el.text.strip()):
-            return el.text.strip()
-    return ""
-
-
-# Be polite with E-utilities; allow ~3 requests/second at most
-_PUBMED_RL = RateLimiter(min_interval=0.34)
+@LINT.add("issn_metadata", requires_network=True)
+def check_issn_metadata(cg: CitationGroup, cfg: LintConfig) -> Iterable[str]:
+    """Report catalog disagreements for review, without rewriting historical data."""
+    if cg.type is not constants.ArticleType.JOURNAL:
+        return
+    for tag in cg.tags:
+        if not isinstance(tag, (CitationGroupTag.ISSN, CitationGroupTag.ISSNOnline)):
+            continue
+        if not is_valid_issn(tag.text):
+            continue
+        # Ignore hits through ISSNLinking, NCBIIssnAlias or related titles.
+        try:
+            records = [
+                record
+                for record in nlmcatalog.search(issn=tag.text)
+                if any(value == tag.text for value, _medium in record.issns)
+            ]
+        except nlmcatalog.SearchTooBroadError as exc:
+            yield str(exc)
+            continue
+        if not records:
+            continue  # Lack of NLM coverage is not an error.
+        matching = [
+            record for record in records if cg.is_compatible_issn_title(record.title)
+        ]
+        media = {
+            medium
+            for record in matching
+            for value, medium in record.issns
+            if value == tag.text
+        }
+        expected = "Print" if isinstance(tag, CitationGroupTag.ISSN) else "Electronic"
+        opposite = "Electronic" if expected == "Print" else "Print"
+        if matching and media != {opposite}:
+            continue
+        # NLM occasionally misclassifies print ISSNs as electronic (e.g. Hystrix,
+        # OnLine Journal of Biological Sciences, Zoological Research: Diversity
+        # and Conservation). Confirm a prospective warning with the assigning
+        # registry. Exceptions remain indeterminate through the lint wrapper,
+        # preserving IgnoreLint tags rather than treating failed checks as clean.
+        registered = issn_registry.get_record(tag.text)
+        if not matching and not cg.is_compatible_issn_title(registered.title):
+            yield (
+                f"ISSN {tag.text}: NLM primary titles do not match {cg.name!r}: "
+                + "; ".join(f"{record.title!r} ({record.nlm_id})" for record in records)
+                + f"; ISSN registry title: {registered.title!r}"
+                + "; verify journal identity/title history"
+            )
+        if registered.medium == opposite:
+            yield (
+                f"ISSN {tag.text}: stored as {expected}, but ISSN registry says"
+                f" {opposite} (https://portal.issn.org/resource/ISSN/{tag.text})"
+            )
+        elif registered.medium is None and media == {opposite}:
+            yield (
+                f"ISSN {tag.text}: NLM reports {opposite} instead of {expected},"
+                " but the ISSN registry medium is indeterminate; verify before changing"
+            )
 
 
 @LINT.add("bhl_year_range")
@@ -449,17 +457,16 @@ def add_have_identifier_tags(
 ) -> Iterable[LintResult]:
     if cg.type is not constants.ArticleType.JOURNAL:
         return
-    # Gather article years present in this citation group
-    years_all: list[int] = []
-    articles = list(cg.get_articles())
-    for art in articles:
-        year = art.numeric_year()
-        if year:
-            years_all.append(year)
-    if not years_all:
+    articles_by_year = [
+        (year, article)
+        for article in cg.get_articles()
+        if (year := article.numeric_year())
+    ]
+    article_counts = Counter(year for year, _ in articles_by_year)
+    if not article_counts:
         return
-    earliest_art_year = min(years_all)
-    latest_art_year = max(years_all)
+    earliest_art_year = min(article_counts)
+    latest_art_year = max(article_counts)
 
     def add_or_expand(
         tag_cls: type[CitationGroupTag],
@@ -467,6 +474,16 @@ def add_have_identifier_tags(
         desired_min: int | None,
         desired_max: int | None,
     ) -> Iterable[LintResult]:
+        is_requirement = tag_cls is CitationGroupTag.MustHaveIdentifier
+        if is_requirement:
+            assert desired_min is not None and desired_max is not None
+            for may in cg.get_tags(cg.tags, CitationGroupTag.MayHaveIdentifier):
+                if may.identifier != ident:
+                    continue
+                if may.min_year is not None and desired_min < may.min_year:
+                    return
+                if may.max_year is not None and desired_max > may.max_year:
+                    return
         # Find existing tags of this class for the identifier
         existing: CitationGroupTag | None = None
         for tag in cg.get_tags(cg.tags, tag_cls):
@@ -486,6 +503,13 @@ def add_have_identifier_tags(
         existing_min = existing.min_year
         # static analysis: ignore[attribute_is_never_set]
         existing_max = existing.max_year
+        if is_requirement:
+            # A separate run of successful years does not establish coverage in the gap.
+            assert desired_min is not None and desired_max is not None
+            if existing_min is not None and desired_max + 1 < existing_min:
+                return
+            if existing_max is not None and desired_min - 1 > existing_max:
+                return
         new_min = existing_min
         new_max = existing_max
         if (
@@ -493,13 +517,21 @@ def add_have_identifier_tags(
             and desired_min is not None
             and desired_min < existing_min
         ):
-            new_min = None if desired_min == earliest_art_year else desired_min
+            new_min = (
+                None
+                if not is_requirement and desired_min == earliest_art_year
+                else desired_min
+            )
         if (
             existing_max is not None
             and desired_max is not None
             and desired_max > existing_max
         ):
-            new_max = None if desired_max == latest_art_year else desired_max
+            new_max = (
+                None
+                if not is_requirement and desired_max == latest_art_year
+                else desired_max
+            )
         if new_min == existing_min and new_max == existing_max:
             return
         # static analysis: ignore[incompatible_call]
@@ -508,17 +540,12 @@ def add_have_identifier_tags(
         yield replace_tag_issue(message, cg, existing, updated)
 
     for ident in constants.ArticleIdentifier:
-        # Count per year and total across group for this identifier
-        per_year: dict[int, int] = defaultdict(int)
-        total = 0
-        for art in articles:
-            year = art.numeric_year()
-            if not year:
-                continue
-            if art.get_article_identifier(ident):
-                per_year[year] += 1
-                total += 1
-        if total == 0:
+        per_year = Counter(
+            year
+            for year, article in articles_by_year
+            if article.get_article_identifier(ident)
+        )
+        if not per_year:
             continue
         present_years = sorted(per_year)
         min_year_present = present_years[0]
@@ -537,23 +564,18 @@ def add_have_identifier_tags(
             CitationGroupTag.MayHaveIdentifier, ident, desired_min, desired_max
         )
 
-        # Independently, add/expand MustHaveIdentifier if coverage threshold is met
-        years_with_at_least_5 = sorted(
-            year for year, count in per_year.items() if count >= 5
-        )
-        if total >= 10 and len(years_with_at_least_5) >= 2:
-            desired_min = (
-                None
-                if years_with_at_least_5[0] == earliest_art_year
-                else years_with_at_least_5[0]
-            )
-            desired_max = (
-                None
-                if years_with_at_least_5[-1] == latest_art_year
-                else years_with_at_least_5[-1]
-            )
+        # Infer a bounded requirement only when the cataloged articles support it
+        # throughout the observed range. Manual requirements can use other evidence.
+        well_sampled_years = [year for year in present_years if per_year[year] >= 5]
+        if len(well_sampled_years) < 2:
+            continue
+        first, last = well_sampled_years[0], well_sampled_years[-1]
+        if all(
+            per_year[year] > 0 and per_year[year] == article_counts[year]
+            for year in range(first, last + 1)
+        ):
             yield from add_or_expand(
-                CitationGroupTag.MustHaveIdentifier, ident, desired_min, desired_max
+                CitationGroupTag.MustHaveIdentifier, ident, first, last
             )
 
 

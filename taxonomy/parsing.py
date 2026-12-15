@@ -380,6 +380,7 @@ nickname = L('"') + name + L('"')
 given_names = (
     Optional(initials + L(" "))
     + names
+    + ZeroOrMore(L(" ") + initials + L(" ") + names)
     + Optional(L(" ") + Optional(OneOf.from_strs(name_infixes)) + initials)
     + Optional(L(" ") + nickname)
 )
@@ -457,21 +458,51 @@ russian_given_names = russian_name + Optional(
 )
 russian_initials = russian_initial + L(".") + Optional(russian_initial + L("."))
 
-ukrainian_upper = cyrillic_upper | L("Ґ") | L("Є") | L("І") | L("Ї")
-ukrainian_lower = cyrillic_lower | L("ґ") | L("є") | L("і") | L("ї")
+ukrainian_upper = russian_upper | C(["Ґ", "Є", "І", "Ї"])
+ukrainian_lower = russian_lower | C(["ґ", "є", "і", "ї"])
 ukrainian_name = (ukrainian_upper + OneOrMore(ukrainian_lower)) | (
     latin_upper + OneOrMore(latin_lower | Literal("'"))
 )
-ukrainian_family_name = russian_name + Optional(L("-") + ukrainian_name)
+ukrainian_compound_name = ukrainian_name + Optional(L("-") + ukrainian_name)
 ukrainian_initial = (
     ukrainian_upper
     | latin_upper
     | OneOf.from_strs({"Yu", "Ya", "Sh", "Dzh", "Zh", "Ts"})
 )
-ukrainian_given_names = ukrainian_name + Optional(
-    L(" ") + (ukrainian_name | (ukrainian_initial + L(".")))
+ukrainian_given_names = ukrainian_compound_name + Optional(
+    L(" ") + (ukrainian_compound_name | (ukrainian_initial + L(".")))
 )
 ukrainian_initials = ukrainian_initial + L(".") + Optional(ukrainian_initial + L("."))
+
+bulgarian_letters = "абвгдежзийклмнопрстуфхцчшщъьюя"
+bulgarian_upper = C(list(bulgarian_letters.upper()))
+bulgarian_lower = C(list(bulgarian_letters))
+bulgarian_name = bulgarian_upper + OneOrMore(bulgarian_lower)
+bulgarian_compound_name = bulgarian_name + ZeroOrMore(L("-") + bulgarian_name)
+bulgarian_cyrillic_initial = bulgarian_upper + L(".")
+bulgarian_cyrillic_given_names = bulgarian_compound_name + ZeroOrMore(
+    L(" ") + (bulgarian_compound_name | bulgarian_cyrillic_initial)
+)
+bulgarian_initial = (
+    bulgarian_upper
+    | latin_upper
+    | OneOf.from_strs({"Zh", "Ts", "Ch", "Sh", "Sht", "Yu", "Ya", "Dzh", "Dz"})
+) + L(".")
+bulgarian_initials = bulgarian_initial + ZeroOrMore(
+    Optional(L("-")) + bulgarian_initial
+)
+
+mongolian_upper = russian_upper | C(["Ө", "Ү"])
+mongolian_lower = russian_lower | C(["ө", "ү"])
+mongolian_name = mongolian_upper + OneOrMore(mongolian_lower)
+mongolian_compound_name = mongolian_name + ZeroOrMore(L("-") + mongolian_name)
+mongolian_given_names = mongolian_compound_name + ZeroOrMore(
+    L(" ") + mongolian_compound_name
+)
+mongolian_initial = mongolian_upper + L(".")
+mongolian_initials = mongolian_initial + ZeroOrMore(
+    Optional(L("-")) + mongolian_initial
+)
 
 # Hungarian name order also applies to historical and borrowed surnames, whose
 # letters need not belong to the modern Hungarian alphabet (Méhelÿ, Kadić).
@@ -492,9 +523,17 @@ russian_family_name_pattern = russian_family_name.compile()
 russian_given_names_pattern = russian_given_names.compile()
 russian_initials_pattern = russian_initials.compile()
 
-ukrainian_family_name_pattern = ukrainian_family_name.compile()
+ukrainian_family_name_pattern = ukrainian_compound_name.compile()
 ukrainian_given_names_pattern = ukrainian_given_names.compile()
 ukrainian_initials_pattern = ukrainian_initials.compile()
+
+bulgarian_family_name_pattern = (family_name | bulgarian_compound_name).compile()
+bulgarian_given_names_pattern = (given_names | bulgarian_cyrillic_given_names).compile()
+bulgarian_initials_pattern = (initials | bulgarian_initials).compile()
+
+mongolian_family_name_pattern = (family_name | mongolian_compound_name).compile()
+mongolian_given_names_pattern = (given_names | mongolian_given_names).compile()
+mongolian_initials_pattern = (initials | mongolian_initials).compile()
 
 burmese_names_pattern = burmese_names.compile()
 

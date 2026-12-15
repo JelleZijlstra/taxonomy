@@ -189,6 +189,13 @@ class Name(BaseModel):
             "taking_priority", lambda: Name, "tags", lambda: NameTag.TakesPriorityOf, 1
         ),
         get_tag_based_derived_field(
+            "family_group_replacements",
+            lambda: Name,
+            "tags",
+            lambda: NameTag.ReplacedFamilyGroupName,
+            1,
+        ),
+        get_tag_based_derived_field(
             "nomina_oblita", lambda: Name, "tags", lambda: NameTag.NomenOblitum, 1
         ),
         get_tag_based_derived_field(
@@ -865,7 +872,10 @@ class Name(BaseModel):
 
     def print_missing_requirements(self) -> None:
         missing = models.name.required_fields.describe_missing_requirements(self)
-        print(f"Missing: {missing}" if missing else "No missing desired data")
+        if missing:
+            print(getinput.format_indented_list("missing", missing), end="")
+        else:
+            print("No missing desired data")
 
     def edit(self) -> None:
         self.fill_field("type_tags")
@@ -1011,15 +1021,50 @@ class Name(BaseModel):
                 if isinstance(tag, tag_cls) and hasattr(tag, "name"):
                     yield tag.name
 
-    def get_names_taking_priority(self) -> Iterable[models.Name]:
-        tags = self.tags
-        if tags:
-            for tag in tags:
-                if (
-                    isinstance(tag, models.name.NameTag.TakesPriorityOf)
-                    and tag.is_in_prevailing_usage
-                ):
+    def get_family_group_replacement_issue(
+        self, tag: NameTag.ReplacedFamilyGroupName  # type: ignore[name-defined]
+    ) -> str | None:
+        replaced = tag.name
+        if self.group is not Group.family or replaced.group is not Group.family:
+            return "Article 40.2 replacement requires two family-group names"
+        if replaced == self:
+            return "Article 40.2 replacement points to the same name"
+        source_date = tag.source.get_date_object()
+        if not 1758 <= source_date.year < 1961:
+            return "Article 40.2 replacement requires a dated pre-1961 source"
+        if self.valid_numeric_year() is None or replaced.valid_numeric_year() is None:
+            return "Article 40.2 replacement requires both names to be dated"
+        if not replaced.get_date_object() <= self.get_date_object() <= source_date:
+            return "Article 40.2 replacement is inconsistent with the publication dates"
+        if self.type is None or replaced.type is None:
+            return "Article 40.2 replacement requires both type genera"
+        if self.type.resolve_variant() == replaced.type.resolve_variant():
+            return "Article 40.2 replacement resolves to the same type genus and needs review under Article 35.4"
+        return None
+
+    def get_names_taking_priority(self) -> Iterable[Name]:
+        if self.group is not Group.family:
+            return
+        replacements = list(self.get_tags(self.tags, NameTag.ReplacedFamilyGroupName))
+        assessments = list(self.get_tags(self.tags, NameTag.FamilyGroupPrevailingUsage))
+        if replacements or assessments:
+            if len(assessments) == 1 and assessments[0].is_in_prevailing_usage:
+                yield from dict.fromkeys(
+                    tag.name
+                    for tag in replacements
+                    if self.get_family_group_replacement_issue(tag) is None
+                )
+        else:
+            # Keep existing records readable until their guarded data migrations run.
+            for tag in self.get_tags(self.tags, NameTag.TakesPriorityOf):
+                if tag.is_in_prevailing_usage:
                     yield tag.name
+
+    def get_priority_date(self) -> datetime.date:
+        return min([
+            self.get_date_object(),
+            *(name.get_date_object() for name in self.get_names_taking_priority()),
+        ])
 
     def add_tag(self, tag: NameTag) -> None:
         tags = self.tags
@@ -1233,8 +1278,16 @@ class Name(BaseModel):
         return True
 
     def has_priority_over(self, nam: Name) -> bool:
-        my_date = self.get_date_object()
-        their_date = nam.get_date_object()
+        if self.group is nam.group is Group.family:
+            if nam in self.get_names_taking_priority():
+                return True
+            if self in nam.get_names_taking_priority():
+                return False
+            my_date = self.get_priority_date()
+            their_date = nam.get_priority_date()
+        else:
+            my_date = self.get_date_object()
+            their_date = nam.get_date_object()
 
         # First, check the date
         if my_date < their_date:
@@ -1836,14 +1889,16 @@ class Name(BaseModel):
             intro_line = getinput.green(out)
         result = " " * ((depth + 1) * 4) + intro_line + "\n"
         if full:
-            data: dict[str, Any] = {}
+            width = (depth + 2) * 4
+            lines = [result]
             if not skip_lint:
-                lints = "; ".join(map(str, self.lint()))
-                if lints:
-                    data["lint"] = lints
+                lines.append(
+                    getinput.format_indented_list("lint", self.lint(), width=width)
+                )
             missing = models.name.required_fields.describe_missing_requirements(self)
-            if missing:
-                data["missing"] = missing
+            lines.append(getinput.format_indented_list("missing", missing, width=width))
+
+            data: dict[str, Any] = {}
             if self.type_locality is not None:
                 data["locality"] = repr(self.type_locality)
             type_info = []
@@ -1861,10 +1916,9 @@ class Name(BaseModel):
             if include_data:
                 data["data"] = self.data
 
-            spacing = " " * ((depth + 2) * 4)
-            lines = (
-                [result]
-                + [f"{spacing}{key}: {value}\n" for key, value in data.items() if value]
+            spacing = " " * width
+            lines.extend(
+                f"{spacing}{key}: {value}\n" for key, value in data.items() if value
             )
             if only_tags is not None:
                 lines.extend(
@@ -1994,11 +2048,11 @@ class Name(BaseModel):
         try:
             self.get_description(full=True, include_taxon=True, skip_lint=True)
         except Exception as e:
-            yield f"{self.id}: cannot display due to {e}"
+            yield f"cannot display due to {e}"
             return
         yield from models.name.LINT.run(self, cfg)
         if not self.check_authors():
-            yield f"{self}: discrepancy in authors"
+            yield "discrepancy in authors"
 
     @classmethod
     def clear_lint_caches(cls) -> None:
@@ -2119,6 +2173,11 @@ class Name(BaseModel):
     def open_url(self) -> bool:
         if self.original_citation is None:
             print(f"{self.description()}: original citation unknown")
+            for citation in self.get_tags(
+                self.type_tags, TypeTag.StructuredVerbatimCitation
+            ):
+                if citation.url and citation.url.startswith(("https://", "http://")):
+                    subprocess.call(["open", citation.url])
         else:
             self.original_citation.openurl()
         for tag in self.get_tags(self.type_tags, TypeTag.AuthorityPageLink):
@@ -2677,7 +2736,7 @@ class NameTag(adt.ADT):
     # "opinion" is a reference to an Article containing an ICZN Opinion
     PartiallySuppressedBy(opinion=Article, comment=NotRequired[Markdown], tag=7)  # type: ignore[name-defined]
     FullySuppressedBy(opinion=Article, comment=NotRequired[Markdown], tag=8)  # type: ignore[name-defined]
-    # ICZN Art. 40.2. Family-group name replaced another name before 1961 because of synonymy of the type genus.
+    # Legacy encoding of ICZN Art. 40.2. Retained for existing data and manifests.
     TakesPriorityOf(  # type: ignore[name-defined]
         name=Name,
         comment=NotRequired[Markdown],
@@ -2790,6 +2849,26 @@ class NameTag(adt.ADT):
     PendingRejection(comment=NotRequired[Markdown], tag=36)  # type: ignore[name-defined]
 
     RerankingOf(name=Name, comment=NotRequired[Markdown], tag=37)  # type: ignore[name-defined]
+
+    # ICZN Art. 40.2. Historical replacement due to synonymy of the type genus.
+    ReplacedFamilyGroupName(  # type: ignore[name-defined]
+        name=Name,
+        source=Article,
+        comment=NotRequired[Markdown],
+        page=NotRequired[Managed],
+        page_link=NotRequired[URL],
+        tag=38,
+    )
+    # ICZN Art. 40.2. Assessment of the replacement name across coordinated ranks.
+    FamilyGroupPrevailingUsage(  # type: ignore[name-defined]
+        is_in_prevailing_usage=bool,
+        source=Article,
+        assessed_on=Managed,
+        comment=NotRequired[Markdown],
+        page=NotRequired[Managed],
+        page_link=NotRequired[URL],
+        tag=39,
+    )
 
 
 VARIANT_TAGS = (
@@ -3125,6 +3204,9 @@ class TypeTag(adt.ADT):
     # Reviewed disagreement between sources; leave the corresponding derived tag unset.
     ConflictingTypeData(field=Managed, comment=Markdown, tag=78)  # type: ignore[name-defined]
 
+    # Records an unsuccessful search for the original source as of this date.
+    OriginalCitationSearch(date=Managed, comment=Markdown, tag=79)  # type: ignore[name-defined]
+
 
 CONFLICTING_TYPE_DATA_FIELDS = frozenset(
     {"Age", "Altitude", "CollectedBy", "Coordinates", "Date", "Gender", "Organ"}
@@ -3156,6 +3238,16 @@ DETAIL_TAG_TO_CE_TAG = {
 }
 
 NO_DATA_FROM_SOURCE_TAGS = (TypeTag.NoEtymology, TypeTag.NoLocation, TypeTag.NoSpecimen)
+SOURCE_ABSENCE_TAG_TO_CE_TAG = {
+    TypeTag.NoLocation: ClassificationEntryTag.NoLocation,
+    TypeTag.NoSpecimen: ClassificationEntryTag.NoSpecimen,
+    TypeTag.NoEtymology: ClassificationEntryTag.NoEtymology,
+}
+SOURCE_ABSENCE_TAG_TO_DETAIL_TAG = {
+    TypeTag.NoLocation: TypeTag.LocationDetail,
+    TypeTag.NoSpecimen: TypeTag.SpecimenDetail,
+    TypeTag.NoEtymology: TypeTag.EtymologyDetail,
+}
 ETYMOLOGY_TAGS = (TypeTag.EtymologyDetail, TypeTag.NoEtymology)
 LOCATION_TAGS = (TypeTag.LocationDetail, TypeTag.NoLocation)
 SPECIMEN_TAGS = (TypeTag.SpecimenDetail, TypeTag.NoSpecimen)

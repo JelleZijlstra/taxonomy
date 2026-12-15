@@ -136,13 +136,11 @@ HEADER_BLOCK_CONTEXT = re.compile(
     r"bulletin|museum|novitates|soc[il]ety|societe|abhandlungen|beitr\.?|livraison|"
     r"\bnumber\s*\d|\bno\.?\s*\d|\bnr\.?\s*\d)"
 )
+ISSUE_NUMBER_LABEL = r"\b(?:issue|part|pt\.?|number|no\.?|nr\.?)"
 VOLUME_LABEL = re.compile(
-    r"(?:\bvolume|\bvol\.?|\bband|\btome|\bissue|\bpart|\bnumber|\bno\.?|"
-    r"\bnr\.?|\bbulletin|\bpaper)\s*$"
+    rf"(?:\bvolume|\bvol\.?|\bband|\btome|{ISSUE_NUMBER_LABEL}|\bbulletin|\bpaper)\s*$"
 )
-NUMBER_RANGE_PREFIX = re.compile(
-    r"(?:\bissue|\bpart|\bnumber|\bno\.?|\bnr\.?)\s*\d+\s*[-–—]\s*$"
-)
+NUMBER_RANGE_PREFIX = re.compile(rf"{ISSUE_NUMBER_LABEL}\s*\d+\s*[-–—]\s*$")
 PRODUCTION_TIMESTAMP = re.compile(
     r"(?:\bdtpro\b|\ballen press\b|\bfile\s*#|"
     r"\b\d{1,2}:\d{2}\s*(?:(?:am|pm)\b|uhr\b))"
@@ -330,9 +328,7 @@ def _is_day_range_before_month(text: FoldedText, start: int) -> bool:
     if match is None:
         return False
     before_range = prefix[: match.start()]
-    return not bool(
-        re.search(r"(?:\bissue|\bpart|\bnumber|\bno\.?|\bnr\.?)\s*$", before_range)
-    )
+    return not bool(re.search(rf"{ISSUE_NUMBER_LABEL}\s*$", before_range))
 
 
 def _is_header_match(

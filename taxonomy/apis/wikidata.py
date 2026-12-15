@@ -29,7 +29,8 @@ from taxonomy.db.url_cache import (
 from .util import RateLimiter
 
 API_URL = "https://www.wikidata.org/w/api.php"
-CACHE_TTL = datetime.timedelta(days=30)
+CACHE_TTL = datetime.timedelta(days=365)
+CACHE_TTL_JITTER = datetime.timedelta(days=30)
 MISSING_TTL = datetime.timedelta(days=1)
 rate_limiter = RateLimiter(min_interval=1.0)
 
@@ -69,7 +70,7 @@ def _get_snapshot(
     rate_limiter.wait()
     response = httpx.get(
         url,
-        params={"format": "json", "formatversion": "2", "maxlag": "5", **params},
+        params={"format": "json", "formatversion": "2", "maxlag": "600", **params},
         headers={
             "User-Agent": (
                 "taxonomy-wikidata/1.0 (https://github.com/JelleZijlstra/taxonomy)"
@@ -84,12 +85,18 @@ def _get_snapshot(
     if not isinstance(payload, dict) or "error" in payload or "errors" in payload:
         raise WikidataAPIError(f"Wikimedia API error: {payload!r}")
     found = validate(payload)
+    ttl = MISSING_TTL
+    if found:
+        # Spread expiry across a month while caching every success for a full year.
+        digest = hashlib.sha256(f"{domain.value}:{key}".encode()).digest()
+        fraction = int.from_bytes(digest[:8]) / (2**64 - 1)
+        ttl = CACHE_TTL + CACHE_TTL_JITTER * fraction
     retrieved_at = datetime.datetime.now(tz=datetime.UTC).isoformat()
     set_expiring_cached_value(
         domain,
         key,
         json.dumps({"retrieved_at": retrieved_at, "response": payload}),
-        ttl=CACHE_TTL if found else MISSING_TTL,
+        ttl=ttl,
     )
     return Snapshot(retrieved_at, payload)
 

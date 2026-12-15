@@ -12,6 +12,7 @@ from taxonomy.db.constants import (
     OccurrenceValidity,
     Rank,
 )
+from taxonomy.db.models import detail as detail_lint
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.lint import (
     IgnoreLint,
@@ -244,6 +245,13 @@ def check_location_age(record: OccurrenceRecord, cfg: LintConfig) -> Iterable[st
             f"is assigned to {record.taxon.age.name.replace('_', ' ')} taxon "
             f"{record.taxon}"
         )
+
+
+@LINT.add("detail_paraphrase")
+def check_detail_paraphrase(record: OccurrenceRecord, cfg: LintConfig) -> Iterable[str]:
+    for tag in record.get_tags(record.tags, OccurrenceRecordTag.SpecimenDetail):
+        if signal := detail_lint.paraphrase_signal(tag.text):
+            yield f"SpecimenDetail: {signal}; check the wording in the cited source"
 
 
 @LINT.add("basis_tags")
@@ -784,7 +792,7 @@ def check_distribution_rules(
             continue
         if _has_review(record, tag.source, taxon):
             continue
-        cutoff_year = _tag_cutoff_year(tag)
+        cutoff_year = None if tag.all_years else _tag_cutoff_year(tag)
         if (
             cutoff_year is not None
             and record_year is not None

@@ -38,10 +38,12 @@ class DoiAuthor:
 
 
 @lru_cache
-def get_doi_json(doi: str) -> dict[str, Any] | None:
+def get_doi_json(doi: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
     try:
         return json.loads(get_doi_json_cached(doi))
     except Exception:
+        if raise_on_error:
+            raise
         traceback.print_exc()
         print(f"Could not resolve DOI {doi}")
         return None
@@ -55,10 +57,13 @@ def clear_doi_cache(doi: str) -> None:
 def clear_crossref_memory_caches() -> None:
     """Drop in-process CrossRef caches without deleting persistent URL-cache rows."""
     get_doi_json.cache_clear()
+    get_crossref_serial_year.cache_clear()
     clear_memory_cache({
         CacheDomain.doi,
         CacheDomain.crossref_openurl,
         CacheDomain.crossref_search_by_journal,
+        CacheDomain.crossref_member,
+        CacheDomain.crossref_serial_year,
         CacheDomain.doi_resolution,
         CacheDomain.is_doi_valid,
     })
@@ -72,6 +77,15 @@ def get_doi_json_cached(doi: str) -> str:
     if response.status_code == 404:
         # Cache "null" for missing data
         return json.dumps(None)
+    response.raise_for_status()
+    return response.text
+
+
+@cached(CacheDomain.crossref_member)
+def get_crossref_member_json_cached(member_id: str) -> str:
+    response = httpx.get(f"https://api.crossref.org/members/{member_id}")
+    if response.status_code == 404:
+        return "null"
     response.raise_for_status()
     return response.text
 
@@ -96,6 +110,50 @@ def get_crossref_search_by_journal(data_str: str) -> str:
         return "{}"
     response.raise_for_status()
     return response.text
+
+
+_crossref_serial_rate_limiter = RateLimiter(min_interval=1.1)
+_CROSSREF_SERIAL_ROWS = 500
+
+
+@cached(CacheDomain.crossref_serial_year)
+def _get_crossref_serial_year(key: str) -> str:
+    year, *issns = key.split(":")
+    response = _crossref_serial_rate_limiter.get(
+        "https://api.crossref.org/works",
+        params={
+            "filter": ",".join([
+                *(f"issn:{issn}" for issn in issns),
+                f"from-pub-date:{year}-01-01",
+                f"until-pub-date:{year}-12-31",
+                "type:journal-article",
+            ]),
+            "rows": _CROSSREF_SERIAL_ROWS,
+            "select": "DOI,author,container-title,issue,page,published,volume",
+            "mailto": "jelle.zijlstra@gmail.com",
+        },
+        headers={"User-Agent": "taxonomy-citation-lint/1.0"},
+        timeout=15,
+    )
+    response.raise_for_status()
+    data = response.json()["message"]
+    items = data["items"]
+    total = data["total-results"]
+    if not isinstance(total, int) or not isinstance(items, list):
+        raise TypeError("Invalid Crossref journal response")
+    # A partial result cannot establish uniqueness. Cache the decision and do
+    # not turn an individual lint into an unbounded metadata harvest.
+    if total > _CROSSREF_SERIAL_ROWS:
+        return "null"
+    if total != len(items) or not all(isinstance(item, dict) for item in items):
+        raise ValueError("Incomplete Crossref journal response")
+    return json.dumps(items)
+
+
+@lru_cache(maxsize=64)
+def get_crossref_serial_year(issns: tuple[str, ...], year: int) -> list[RawData] | None:
+    """Return a bounded, complete set, or None if it would require pagination."""
+    return json.loads(_get_crossref_serial_year(":".join([str(year), *issns])))
 
 
 @cached(CacheDomain.doi_resolution)
@@ -559,8 +617,10 @@ FIELD_TO_DATE_SOURCE = {
 }
 
 
-def expand_doi_json(doi: str) -> RawData:
-    result = get_doi_json(doi)
+def expand_doi_json(doi: str, *, raise_on_error: bool = False) -> RawData:
+    result = (
+        get_doi_json(doi, raise_on_error=True) if raise_on_error else get_doi_json(doi)
+    )
     if result is None:
         return {}
     work = result["message"]

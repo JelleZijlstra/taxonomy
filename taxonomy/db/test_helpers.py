@@ -16,6 +16,7 @@ from .helpers import (
     group_of_rank,
     make_roman_numeral,
     parse_roman_numeral,
+    romanize_bulgarian,
     romanize_russian,
     romanize_ukrainian,
     trimdoi,
@@ -436,8 +437,11 @@ def test_extract_coordinates_source_variants(
 
 
 def test_romanize_russian() -> None:
-    # These test cases taken from the examples in
-    # https://en.wikipedia.org/wiki/BGN/PCGN_romanization_of_Russian
+    assert_romanizes("Евгения Вениаминовна Мартино", "Evgeniya Veniaminovna Martino")
+    assert_romanizes("Е.Ё.Э.", "E.E.E.")
+    assert_romanizes("Ю.Щ.", "Yu.Shch.")
+    assert_romanizes("Е\u0308лкин", "Elkin")
+    assert_romanizes("Ye.P. Kryukova", "Ye.P. Kryukova")
     assert_romanizes("Азов", "Azov")
     assert_romanizes("Тамбов", "Tambov")
     assert_romanizes("Барнаул", "Barnaul")
@@ -448,18 +452,18 @@ def test_romanize_russian() -> None:
     assert_romanizes("Волгодонск", "Volgodonsk")
     assert_romanizes("Дзержинский", "Dzerzhinskiy")
     assert_romanizes("Нелидово", "Nelidovo")
-    assert_romanizes("Елизово", "Yelizovo")
-    assert_romanizes("Чапаевск", "Chapayevsk")
-    assert_romanizes("Мейеровка", "Meyyerovka")
-    assert_romanizes("Юрьев", "Yur'yev")
-    assert_romanizes("Объезд", 'Ob"yezd')
+    assert_romanizes("Елизово", "Elizovo")
+    assert_romanizes("Чапаевск", "Chapaevsk")
+    assert_romanizes("Мейеровка", "Meyerovka")
+    assert_romanizes("Юрьев", "Yur'ev")
+    assert_romanizes("Объезд", "Ob'ezd")
     assert_romanizes("Белкино", "Belkino")
-    assert_romanizes("Ёдва", "Yëdva")
-    assert_romanizes("Змииёвка", "Zmiiyëvka")
-    assert_romanizes("Айёган", "Ayyëgan")
-    assert_romanizes("Воробьёво", "Vorob'yëvo")
-    assert_romanizes("Кебанъёль", "Keban\"yël'")
-    assert_romanizes("Озёрный", "Ozërnyy")
+    assert_romanizes("Ёдва", "Edva")
+    assert_romanizes("Змииёвка", "Zmiievka")
+    assert_romanizes("Айёган", "Ayegan")
+    assert_romanizes("Воробьёво", "Vorob'evo")
+    assert_romanizes("Кебанъёль", "Keban'el'")
+    assert_romanizes("Озёрный", "Ozernyy")
     assert_romanizes("Жуков", "Zhukov")
     assert_romanizes("Лужники", "Luzhniki")
     assert_romanizes("Звенигород", "Zvenigorod")
@@ -472,10 +476,10 @@ def test_romanize_russian() -> None:
     assert_romanizes("Йошкар-Ола", "Yoshkar-Ola")
     assert_romanizes("Бийск", "Biysk")
     assert_romanizes("Киров", "Kirov")
-    assert_romanizes("Енисейск", "Yeniseysk")
+    assert_romanizes("Енисейск", "Eniseysk")
     assert_romanizes("Ломоносов", "Lomonosov")
     assert_romanizes("Нелидово", "Nelidovo")
-    assert_romanizes("Менделеев", "Mendeleyev")
+    assert_romanizes("Менделеев", "Mendeleev")
     assert_romanizes("Каменка", "Kamenka")
     assert_romanizes("Новосибирск", "Novosibirsk")
     assert_romanizes("Кандалакша", "Kandalaksha")
@@ -496,20 +500,20 @@ def test_romanize_russian() -> None:
     assert_romanizes("Хабаровск", "Khabarovsk")
     assert_romanizes("Прохладный", "Prokhladnyy")
     assert_romanizes("Цимлянск", "Tsimlyansk")
-    assert_romanizes("Елец", "Yelets")
+    assert_romanizes("Елец", "Elets")
     assert_romanizes("Чебоксары", "Cheboksary")
     assert_romanizes("Печора", "Pechora")
-    assert_romanizes("Шахтёрск", "Shakhtërsk")
+    assert_romanizes("Шахтёрск", "Shakhtersk")
     assert_romanizes("Мышкин", "Myshkin")
-    assert_romanizes("Щёлково", "Shchëlkovo")
+    assert_romanizes("Щёлково", "Shchelkovo")
     assert_romanizes("Ртищево", "Rtishchevo")
-    assert_romanizes("Куыркъявр", 'Kuyrk"yavr')
+    assert_romanizes("Куыркъявр", "Kuyrk'yavr")
     assert_romanizes("Ыгыатта", "Ygyatta")
     assert_romanizes("Тыайа", "Tyaya")
     assert_romanizes("Тыэкан", "Tyekan")
     assert_romanizes("Суык-Су", "Suyk-Su")
-    assert_romanizes("Куыркъявр", 'Kuyrk"yavr')
-    assert_romanizes("Ыттык-Кюёль", "Yttyk-Kyuyël'")
+    assert_romanizes("Куыркъявр", "Kuyrk'yavr")
+    assert_romanizes("Ыттык-Кюёль", "Yttyk-Kyuel'")
     assert_romanizes("Тында", "Tynda")
     assert_romanizes("Тюмень", "Tyumen'")
     assert_romanizes("Улан-Удэ", "Ulan-Ude")
@@ -546,6 +550,21 @@ def test_romanize_russian() -> None:
 )
 def test_romanize_ukrainian(cyrillic: str, latin: str) -> None:
     assert romanize_ukrainian(cyrillic) == latin
+
+
+@pytest.mark.parametrize(
+    ("cyrillic", "latin"),
+    [
+        ("Димитър Ковачев", "Dimitar Kovachev"),
+        ("Христо Щерев", "Hristo Shterev"),
+        ("Мария-Йорданка", "Maria-Yordanka"),
+        ("МАРИЯ ЩЕРЕВ", "MARIA SHTEREV"),
+        ("Ч. Ж.", "Ch. Zh."),
+        ("Латинка Hristova", "Latinka Hristova"),
+    ],
+)
+def test_romanize_bulgarian(cyrillic: str, latin: str) -> None:
+    assert romanize_bulgarian(cyrillic) == latin
 
 
 def test_trimdoi() -> None:

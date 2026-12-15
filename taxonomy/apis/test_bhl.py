@@ -1,8 +1,25 @@
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from taxonomy.apis import bhl
+
+
+@pytest.mark.parametrize("bom", ["", "\ufeff"])
+def test_read_titles_with_literal_quotes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bom: str
+) -> None:
+    monkeypatch.setattr(bhl, "get_cache_dir", lambda: tmp_path)
+    (tmp_path / "titles.txt").write_text(
+        f'{bom}TitleID\tShortTitle\n1\t"Unpaired quote\n2\tForstzoologie\n',
+        encoding="utf-8",
+    )
+
+    assert bhl.get_titles_data() == [
+        {"TitleID": "1", "ShortTitle": '"Unpaired quote'},
+        {"TitleID": "2", "ShortTitle": "Forstzoologie"},
+    ]
 
 
 def _page(page_id: int, number: str) -> dict[str, Any]:

@@ -412,6 +412,7 @@ def maybe_fix_issues(
     issues: list[Issue],
     column_to_idx: dict[str, int],
     headings: Sequence[str],
+    worksheet: Any | None,
     *,
     dry_run: bool,
 ) -> None:
@@ -422,8 +423,8 @@ def maybe_fix_issues(
             bool(issue.suggested_change),
         )
 
-    sheet = get_sheet()
-    worksheet = sheet.get_worksheet_by_id(get_options().mdd_higher_taxa_worksheet_gid)
+    if worksheet is None and not dry_run:
+        raise ValueError("applying changes requires the live MDD higher-taxon sheet")
     maybe_add_rows(issues, headings, worksheet, dry_run=dry_run)
 
     issues = [issue for issue in issues if issue.suggested_row is None]
@@ -454,7 +455,7 @@ def maybe_fix_issues(
                 case "edit":
                     should_edit = True
                 case "ask_individually":
-                    print(issue.describe())
+                    print(diff.describe())
                     individual_choice = getinput.choose_one_by_name(
                         ["edit", "skip"],
                         allow_empty=False,
@@ -474,7 +475,7 @@ def maybe_fix_issues(
 
         if dry_run:
             print("Make change:", updates_to_make)
-        elif updates_to_make:
+        elif worksheet is not None and updates_to_make:
             done = 0
             print(
                 f"Applying {len(updates_to_make)} changes for column {sample.mdd_column}"
@@ -493,8 +494,10 @@ def process_value_for_sheets(value: str) -> str | int:
     return value
 
 
-def check_species_tags(species: Sequence[MDDHigherTaxon]) -> None:
+def check_species_tags(species: Sequence[MDDHigherTaxon], *, dry_run: bool) -> None:
     for sp in species:
+        if not sp.row["id"]:
+            continue
         name = sp.row["sciName"]
         rank = sp.row["rank"]
         if rank == "class":
@@ -515,10 +518,15 @@ def check_species_tags(species: Sequence[MDDHigherTaxon]) -> None:
             expected_tags = [TaxonTag.MDD(sp.row["id"])]
             if existing_tags != expected_tags:
                 print(f"{name} ({sp.row['id']}): {existing_tags} -> {expected_tags}")
-                taxon.tags = [
-                    *[tag for tag in taxon.tags if not isinstance(tag, TaxonTag.MDD)],
-                    *expected_tags,
-                ]
+                if not dry_run:
+                    taxon.tags = [
+                        *[
+                            tag
+                            for tag in taxon.tags
+                            if not isinstance(tag, TaxonTag.MDD)
+                        ],
+                        *expected_tags,
+                    ]
         else:
             print(f"No single taxon found for {name}: {taxa}")
 
@@ -558,6 +566,9 @@ def run(
     input_csv: str | None = None,
     syn_sheet_csv: str | None = None,
 ) -> None:
+    if input_csv is not None and not dry_run:
+        print("--input-csv uses dry-run mode")
+        dry_run = True
     options = get_options()
     backup_path = (
         options.data_path
@@ -567,6 +578,7 @@ def run(
     backup_path.mkdir(parents=True, exist_ok=True)
 
     print("downloading MDD higher taxa... ")
+    worksheet = None
     if input_csv is None:
         sheet = get_sheet()
         worksheet = sheet.get_worksheet_by_id(options.mdd_higher_taxa_worksheet_gid)
@@ -599,14 +611,14 @@ def run(
             syn_sheet_rows = list(csv.reader(f))
     else:
         sheet = get_sheet()
-        worksheet = sheet.get_worksheet_by_id(options.mdd_higher_worksheet_gid)
-        syn_sheet_rows = worksheet.get()
+        syn_worksheet = sheet.get_worksheet_by_id(options.mdd_higher_worksheet_gid)
+        syn_sheet_rows = syn_worksheet.get()
     syn_sheet_headings = syn_sheet_rows[0]
     syns = [
         dict(zip(syn_sheet_headings, row, strict=False)) for row in syn_sheet_rows[1:]
     ]
     issues += check_with_syns_match(taxa, syns, sheet_headings)
-    check_species_tags(taxa)
+    check_species_tags(taxa, dry_run=dry_run)
 
     for issue in issues:
         print(issue.describe())
@@ -621,12 +633,14 @@ def run(
             )
     write_grouped_differences(backup_path, issues)
 
-    maybe_fix_issues(issues, column_to_idx, sheet_headings, dry_run=dry_run)
+    maybe_fix_issues(issues, column_to_idx, sheet_headings, worksheet, dry_run=dry_run)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input-csv", type=str, default=None)
+    parser.add_argument(
+        "--input-csv", type=str, help="review a local CSV in dry-run mode"
+    )
     parser.add_argument("--syn-sheet-csv", type=str, default=None)
     parser.add_argument("--dry-run", action="store_true", default=False)
     args = parser.parse_args()

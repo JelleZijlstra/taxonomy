@@ -89,6 +89,15 @@ def _page_match(article: Article, pages: tuple[str, ...]) -> tuple[bool | None, 
     return (True if True in matches else None), None in matches
 
 
+def article_may_contain_pages(article: Article, page_text: str | None) -> bool:
+    """Require a printed-page match and no known page outside the Article.
+
+    Uninterpretable locators (e.g. plates) do not disqualify an otherwise possible
+    match, but cannot establish one on their own.
+    """
+    return _page_match(article, tuple(_page_numbers(page_text)))[0] is True
+
+
 def _lineage(article: Article) -> Iterable[Article]:
     seen: set[Article] = set()
     while article not in seen:

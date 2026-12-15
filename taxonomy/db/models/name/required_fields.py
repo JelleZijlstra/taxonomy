@@ -1,7 +1,7 @@
 import enum
 from collections.abc import Container, Iterable
 from dataclasses import dataclass
-from typing import assert_never
+from typing import Any, assert_never
 
 import clirm
 
@@ -75,7 +75,39 @@ def has_accessible_original_citation(nam: Name) -> bool:
     )
 
 
+def has_recent_original_citation(nam: Name) -> bool:
+    """Identify newly cataloged original works for ordinary field requirements.
+
+    Intake proposals have negative virtual IDs until application; their explicit
+    catalog date identifies new Articles without changing legacy virtual copies.
+    """
+    article = nam.original_citation
+    if article is None or not has_accessible_original_citation(nam):
+        return False
+    if article.has_tag(models.article.ArticleTag.NeedsTranslation):
+        return False
+    origin = article._clirm_virtual_origin if article.is_virtual else None
+    return (origin.id if origin is not None else article.id) >= 70_000 or (
+        article.is_virtual
+        and origin is None
+        and "addyear" not in article.missing_virtual_fields
+        and bool(article.addyear)
+    )
+
+
 def get_requiredness(nam: Name, field: str) -> tuple[Requiredness, str | None]:
+    requiredness, message = _get_requiredness(nam, field)
+    if (
+        requiredness is Requiredness.pending_required_high_coverage
+        # A later type fixation often cannot be established from the original work.
+        and field != "genus_type_kind"
+        and has_recent_original_citation(nam)
+    ):
+        requiredness = Requiredness.required_high_coverage
+    return requiredness, message
+
+
+def _get_requiredness(nam: Name, field: str) -> tuple[Requiredness, str | None]:
     match field:
         case "original_name":
             if has_accessible_original_citation(nam):
@@ -293,7 +325,7 @@ class FieldStatus:
     value: object
 
 
-def get_status(nam: Name, field: clirm.Field) -> FieldStatus:
+def get_status(nam: Name, field: clirm.Field[Any]) -> FieldStatus:
     """Return a FieldStatus object representing the status of the field on the Name object."""
     requiredness, message = get_requiredness(nam, field.attribute_name)
     value = getattr(nam, field.attribute_name)
@@ -374,19 +406,9 @@ def get_type_tag_status(
         )
     )
     message = requirement.message
-    if not matching_tags and requirement.requiredness.is_desired():
-        expected = [getattr(tag_cls, "__name__", str(tag_cls))]
-        if requirement.alternative_with_citation is not None:
-            expected.append(requirement.alternative_with_citation.__name__)
-        description = " or ".join(expected)
-        if requirement.must_be_from_original_citation:
-            description += " from original_citation"
-        if requirement.alternative is not None:
-            description += f" or {requirement.alternative.__name__}"
-        if accepts_conflict:
-            description += f" or ConflictingTypeData({conflict_field!r})"
-        explanation = f"expected {description}"
-        message = f"{message}; {explanation}" if message else explanation
+    if not matching_tags and requirement.must_be_from_original_citation:
+        source = "from the original citation"
+        message = f"{message}; {source}" if message else source
     return FieldStatus(
         requiredness=requirement.requiredness,
         message=message,
@@ -425,12 +447,12 @@ def get_missing_requirements(
                 yield f"type tag {label}", status
 
 
-def describe_missing_requirements(nam: Name) -> str:
-    """Describe all missing desired data, or return an empty string if complete."""
-    return "; ".join(
+def describe_missing_requirements(nam: Name) -> list[str]:
+    """Describe each missing desired field or tag."""
+    return [
         f"{label} ({status.message})" if status.message else label
         for label, status in get_missing_requirements(nam, levels=None)
-    )
+    ]
 
 
 def iter_field_statuses(nam: Name) -> Iterable[tuple[str, FieldStatus]]:
@@ -546,16 +568,29 @@ def get_type_tag_requiredness(
                     must_be_from_original_citation=True,
                     alternative_with_citation=TypeTag.NoEtymology,
                 )
-        case TypeTag.LocationDetail | TypeTag.SpecimenDetail:
+        case TypeTag.SpecimenDetail:
             if nam.numeric_year() >= 1900 and nam.nomenclature_status.requires_type():
                 return TypeTagRequiredness(
                     requiredness=_detail_tag_requiredness(nam, cfg),
                     must_be_from_original_citation=True,
-                    alternative_with_citation=(
-                        TypeTag.NoLocation
-                        if tag_cls is TypeTag.LocationDetail
-                        else TypeTag.NoSpecimen
-                    ),
+                    alternative_with_citation=TypeTag.NoSpecimen,
+                )
+        case TypeTag.LocationDetail:
+            if nam.numeric_year() >= 1900 and nam.nomenclature_status.requires_type():
+                if (
+                    nam.original_citation is None
+                    or not has_accessible_original_citation(nam)
+                    or nam.original_citation.has_tag(
+                        models.article.ArticleTag.NeedsTranslation
+                    )
+                ):
+                    requiredness = Requiredness.desired
+                else:
+                    requiredness = Requiredness.required_high_coverage
+                return TypeTagRequiredness(
+                    requiredness=requiredness,
+                    must_be_from_original_citation=True,
+                    alternative_with_citation=TypeTag.NoLocation,
                 )
         case (
             TypeTag.Date
@@ -597,6 +632,7 @@ def get_type_tag_requiredness(
                 nam.group is Group.species
                 and nam.is_patronym()
                 and not nam.nomenclature_status.is_variant()
+                and nam.get_variant_base_name() is None
             ):
                 if nam.has_type_tag(TypeTag.EtymologyDetail):
                     return TypeTagRequiredness(Requiredness.required)
@@ -708,6 +744,7 @@ def get_type_tag_requiredness(
             | TypeTag.PartialTypeLocality
             | TypeTag.TypeLocalityValidity
             | TypeTag.ConflictingTypeData
+            | TypeTag.OriginalCitationSearch
         ):
             # Alternatives have no independent requirement; other tags retain
             # their specialized validation in the lint package.
@@ -725,7 +762,7 @@ def _detail_tag_requiredness(nam: Name, cfg: LintConfig) -> Requiredness:
     ):
         return Requiredness.desired
     if (
-        # Deliberately start enforcing completeness only after some original
+        # Start enforcing completeness only after some original
         # source data has been entered. Use the same evidence as the data level.
         any(get_tags_from_original_citation(nam))
         and ExperimentalLintCondition(above_article_id=69_000).should_apply(nam, cfg)

@@ -11,10 +11,10 @@ from typing import Any, Final
 
 import Levenshtein
 
-from scripts import mdd_diff
+from scripts import mdd_diff, mdd_names, mdd_taxa
 from taxonomy import getinput
 from taxonomy.db import export
-from taxonomy.db.constants import AgeClass, Group, Rank, RegionKind, Status
+from taxonomy.db.constants import AgeClass, Group, Rank, Status
 from taxonomy.db.models import Name, Taxon
 from taxonomy.db.models.name import TypeTag
 
@@ -160,28 +160,6 @@ def get_mdd_like_species_name(name: Name) -> str:
         return ""
 
 
-def get_mdd_status(name: Name) -> str:
-    match name.status:
-        case Status.valid:
-            match name.taxon.rank:
-                case Rank.species:
-                    return "species"
-                case Rank.subspecies:
-                    if name.taxon.parent.base_name == name:
-                        return "species"
-                    return "synonym"
-                case _:
-                    return f"unexpected ({name.taxon.rank})"
-        case Status.synonym:
-            match name.taxon.base_name.status:
-                case Status.valid:
-                    return "synonym"
-                case _:
-                    return name.taxon.base_name.status.name
-        case _:
-            return name.status.name
-
-
 def get_original_name_from_mdd(row: dict[str, str]) -> str:
     if original_combination := row["MDD_original_combination"]:
         if "_" not in original_combination:
@@ -203,16 +181,7 @@ def normalize_original_name(name: str) -> str:
 def get_type_locality_region(nam: Name) -> str:
     if nam.type_locality is None:
         return ""
-    region = nam.type_locality.region
-    regions = [region.name]
-    while region is not None and region.kind not in (
-        RegionKind.planet,
-        RegionKind.continent,
-        RegionKind.country,
-    ):
-        region = region.parent
-        regions.append(region.name)
-    return ": ".join(reversed(regions))
+    return ": ".join(mdd_taxa.get_type_locality_region_path(nam.type_locality.region))
 
 
 def get_hesp_row(name: Name, need_initials: set[str]) -> dict[str, Any]:
@@ -551,7 +520,7 @@ def run(
                     )
 
                     # validity_status
-                    expected_mdd_status = get_mdd_status(name)
+                    expected_mdd_status = mdd_names.get_mdd_status(name)
                     compare_column(
                         single_row,
                         hesp_column=ComputedValue(expected_mdd_status),

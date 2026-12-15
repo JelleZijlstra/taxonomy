@@ -1091,14 +1091,16 @@ class Location(BaseModel):
     def clear_lint_caches(cls) -> None:
         models.location.lint.LINT.clear_caches()
 
-    def is_general(self) -> bool:
-        if self.has_tag(models.tags.LocationTag.General):
-            return True
-        if (
+    def is_region_wide(self) -> bool:
+        """Whether this is the canonical Location for its Region and period."""
+        return (
             self.min_period == self.max_period
             and self.min_period is not None
             and get_expected_general_name(self.region, self.min_period) == self.name
-        ):
+        )
+
+    def is_general(self) -> bool:
+        if self.has_tag(models.tags.LocationTag.General) or self.is_region_wide():
             return True
         if (
             self.stratigraphic_unit is not None

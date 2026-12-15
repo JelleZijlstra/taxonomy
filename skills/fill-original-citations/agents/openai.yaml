@@ -1,0 +1,6 @@
+interface:
+  display_name: "Fill Original Citations"
+  short_description: "Resolve original-citation gaps for a scope of Names"
+  default_prompt:
+    "Use $fill-original-citations to account for every Name in the requested scope with
+    an original citation, a source link, or a dated search record."

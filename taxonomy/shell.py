@@ -28,7 +28,8 @@ import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar, cast
@@ -51,7 +52,7 @@ from taxonomy.search import search as internal_search
 
 from . import getinput, summary_tree, urlparse
 from .command_set import CommandSet
-from .db import constants, derived_data, export, helpers, models
+from .db import constants, derived_data, export, helpers, lint_report, models
 from .db.constants import (
     NEED_TEXTUAL_RANK,
     AgeClass,
@@ -76,9 +77,12 @@ from .db.models import (
     Taxon,
     TypeTag,
 )
-from .db.models.base import LintConfig, Linter, LintResource, ModelT
+from .db.models.article import folder_validator
+from .db.models.article import lint as article_lint
+from .db.models.base import BaseModel, LintConfig, Linter, LintResource, ModelT
 from .db.models.ignored_doi import IgnoreReason
 from .db.models.item_file import ItemFile
+from .db.models.lint_types import LintIssue
 from .db.models.name import citation_match, required_fields
 from .db.models.name.required_fields import is_desired
 from .db.models.person import PersonLevel
@@ -1927,6 +1931,99 @@ def fix_justified_emendations() -> None:
 
 
 @command
+def fix_folders(prefix: str | None = None) -> None:
+    """Review root launchers and unresolved Article folder lint findings."""
+    queue = getinput.get_with_completion(
+        ("root", "lint", "both"),
+        "Review c root (root), folder lint (lint), or both> ",
+        default="both",
+        disallow_other=True,
+        allow_empty=False,
+    )
+    if queue is None:
+        return
+
+    print("Checking Article folders...")
+    folder_validator.clear_caches()
+    validator = folder_validator.get_validator()
+    candidates = []
+    if queue == "root":
+        articles = Article.select_valid().filter(Article.path == None)
+    else:
+        articles = Article.select_valid()
+    if prefix is not None:
+        articles = articles.filter(Article.path.startswith(prefix))
+    for art in getinput.print_every_n(
+        articles.order_by(Article.name), label="Articles", n=10_000
+    ):
+        if art.path == "NOFILE":
+            continue
+        path = tuple(art.path_list()) if art.path else ()
+        if queue not in ("both", "lint" if path else "root"):
+            continue
+        if path and article_lint.LINT.is_ignoring_lint(art, "folder"):
+            continue
+        findings = list(validator.validate(art, path=path))
+        if path and not findings:
+            continue
+        if art.kind is not ArticleKind.electronic and not art.has_pdf():
+            continue
+        candidates.append((art, findings, bool(path)))
+
+    print(f"Found {len(candidates)} Articles to review.")
+    for art, findings, from_lint in candidates:
+        destinations = folder_validator.suggested_folders(findings)
+        getinput.print_header(f"{art.name} ({art.path or 'c root'})")
+        for finding in findings:
+            print(finding)
+        options = {"n": "Skip", "c": "Change folder"}
+        if destinations:
+            accept = "Choose a suggested folder" if len(destinations) > 1 else "Accept"
+            options = {"y": accept, **options}
+        else:
+            print("No confident folder suggestion.")
+        if from_lint:
+            options["i"] = "Add IgnoreLint"
+        prompt = ", ".join(f"{label} ({key})" for key, label in options.items()) + "> "
+        reviewed = (art.name, art.title, art.path, art.kind)
+        choice = getinput.get_with_completion(
+            tuple(options),
+            prompt,
+            disallow_other=True,
+            allow_empty=False,
+            callbacks=art.get_wrapped_adt_callbacks(),
+        )
+        if choice in ("y", "i") and reviewed != (
+            art.name,
+            art.title,
+            art.path,
+            art.kind,
+        ):
+            print("Article changed during review. Skipping the earlier finding.")
+            continue
+        if choice == "c":
+            art.change_folder()
+        elif choice == "i" and from_lint:
+            if article_lint.LINT.is_ignoring_lint(art, "folder"):
+                continue
+            comment = (
+                getinput.get_line("IgnoreLint comment (blank to cancel)> ") or ""
+            ).strip()
+            if comment:
+                article_lint.add_ignore(art, "folder", comment)
+        elif choice == "y":
+            folder = (
+                destinations[0]
+                if len(destinations) == 1
+                else getinput.choose_one(
+                    destinations, message="Accept which folder? ", display_fn="/".join
+                )
+            )
+            if folder is not None:
+                art.change_folder(folder=folder)
+
+
+@command
 def run_linter_and_fix(
     model_cls: type[ModelT],
     linter: Linter[ModelT] | None = None,
@@ -1983,6 +2080,54 @@ def run_linter_and_fix(
             except getinput.StopException:
                 return
             obj.load()
+
+
+@command
+def fix_lint_report(
+    path: str | Path = lint_report.DEFAULT_OUTPUT,
+    *,
+    models: Sequence[type[BaseModel]] | None = None,
+    codes: set[str] | None = None,
+) -> None:
+    """Re-lint objects saved by scripts/lint_all_models.py and edit remaining issues.
+
+    Uses the script's default output path unless another JSONL file is supplied.
+    Like run_linter_and_fix(), applies autofixes and opens the editor only for
+    objects that still have issues. Deleted objects are skipped.
+    """
+    ids_by_model = lint_report.load_object_ids(Path(path))
+    for model_cls, object_ids in ids_by_model.items():
+        if models is not None and model_cls not in models:
+            continue
+        getinput.print_header(model_cls.__name__)
+        run_linter_and_fix(
+            model_cls, query=_get_lint_report_objects(model_cls, object_ids)
+        )
+
+
+def _get_lint_report_objects(
+    model_cls: type[ModelT], object_ids: Iterable[int], codes: set[str] | None = None
+) -> Iterable[ModelT]:
+    for object_id in object_ids:
+        try:
+            obj = model_cls.get(id=object_id)
+        except clirm.DoesNotExist:
+            print(f"Skipping deleted {model_cls.__name__} #{object_id}")
+            continue
+        if codes is not None:
+            cfg = LintConfig(autofix=True, interactive=False, include_object=True)
+            issues = list(obj.general_lint(cfg))
+            obj_codes = {(
+                (
+                    issue.code
+                    if isinstance(issue, LintIssue) and issue.code is not None
+                    else "uncoded"
+                )
+                for issue in issues
+            )}
+            if not (codes & obj_codes):
+                continue
+        yield obj
 
 
 @command
@@ -2151,11 +2296,23 @@ def _must_have_citation_groups() -> list[CitationGroup]:
     ]
 
 
+type CitationMatchReporter = Callable[
+    [Name, Sequence[citation_match.CitationMatch]], None
+]
+
+
 @command
 def find_potential_citations(
-    *, fix: bool = True, region: models.Region | None = None, aggressive: bool = True
+    *,
+    fix: bool = True,
+    region: models.Region | None = None,
+    aggressive: bool = True,
+    report_matches: CitationMatchReporter | None = None,
 ) -> int:
-    """Suggest original citations for review; aggressive adds corroborated fallbacks."""
+    """Suggest original citations for review; aggressive adds corroborated fallbacks.
+
+    Supply report_matches to replace the per-Name display with a custom report.
+    """
     cgs: Iterable[CitationGroup]
     if region is None:
         cgs = CitationGroup.select_valid()
@@ -2164,7 +2321,11 @@ def find_potential_citations(
     index = citation_match.CitationIndex(Article.select_valid())
     count = sum(
         find_potential_citations_for_group(
-            cg, fix=fix, aggressive=aggressive, _index=index
+            cg,
+            fix=fix,
+            aggressive=aggressive,
+            _index=index,
+            report_matches=report_matches,
         )
         for cg in cgs
         if not cg.has_tag(CitationGroupTag.IgnorePotentialCitations)
@@ -2178,6 +2339,7 @@ def find_potential_citations(
             fix=fix,
             aggressive=aggressive,
             label="Names without a citation group",
+            report_matches=report_matches,
         )
     return count
 
@@ -2215,6 +2377,7 @@ def find_potential_citations_for_group(
     fix: bool = True,
     aggressive: bool = True,
     _index: citation_match.CitationIndex | None = None,
+    report_matches: CitationMatchReporter | None = None,
 ) -> int:
     if cg is None:
         cg = CitationGroup.getter(None).get_one()
@@ -2226,7 +2389,12 @@ def find_potential_citations_for_group(
     if _index is None:
         _index = citation_match.CitationIndex(Article.select_valid())
     return _find_potential_citations_for_names(
-        nams, _index, fix=fix, aggressive=aggressive, label=str(cg)
+        nams,
+        _index,
+        fix=fix,
+        aggressive=aggressive,
+        label=str(cg),
+        report_matches=report_matches,
     )
 
 
@@ -2237,6 +2405,7 @@ def _find_potential_citations_for_names(
     fix: bool,
     aggressive: bool,
     label: str,
+    report_matches: CitationMatchReporter | None = None,
 ) -> int:
     count = 0
     for nam in nams:
@@ -2248,29 +2417,31 @@ def _find_potential_citations_for_names(
             aggressive=aggressive,
             classification_entries=nam.get_classification_entries(),
         )
-        candidates = [match.article for match in matches]
-
-        if candidates:
+        if matches:
             if count == 0:
                 print(f"Trying {label}...", flush=True)
-            getinput.print_header(nam)
             count += 1
-            nam.display()
-            for match in matches:
-                print(repr(match.article))
-                print(f"    Match: {'; '.join(match.reasons)}")
+            if report_matches is None:
+                getinput.print_header(nam)
+                nam.display()
+                for match in matches:
+                    print(repr(match.article))
+                    print(f"    Match: {'; '.join(match.reasons)}")
+            else:
+                report_matches(nam, matches)
             if fix:
-                for candidate in candidates:
+                for match in matches:
+                    candidate = match.article
                     candidate.openf()
                     candidate.add_to_history()
                 nam.edit()
                 if nam.original_citation is not None:
                     nam.edit_until_clean()
                 elif getinput.yes_no("Add IgnorePotentialCitationFrom?"):
-                    for candidate in candidates:
+                    for match in matches:
                         nam.add_type_tag(
                             TypeTag.IgnorePotentialCitationFrom(
-                                article=candidate, comment=""
+                                article=match.article, comment=""
                             )
                         )
     if count:
@@ -2891,6 +3062,7 @@ def download_bhl_parts(
 def download_bhl_items(
     nams: Iterable[Name] | None = None, *, dry_run: bool = False
 ) -> None:
+
     options = get_options()
     if nams is None:
         nams = Name.with_type_tag(TypeTag.AuthorityPageLink).filter(
@@ -2917,12 +3089,14 @@ def download_bhl_items(
             # Line by itself for easier copy-pasting
             print(url)
             response = httpx.get(url, follow_redirects=True)
-            # Save directly under item_file_path so we can create ItemFile immediately
+            # Save to intake before registering the ItemFile
             filename = f"{item_id}.pdf"
-            target_dir = options.item_file_path
+            response.raise_for_status()
+            target_dir = options.new_path
             target_dir.mkdir(parents=True, exist_ok=True)
             path = target_dir / filename
-            path.write_bytes(response.content)
+            with path.open("xb") as stream:
+                stream.write(response.content)
 
             # Build ItemFile data from the Name
             cg = nam.get_citation_group()
@@ -2949,6 +3123,7 @@ def download_bhl_items(
                 volume=volume,
                 url=item_url,
             )
+            itf.promote_file(path, reason="BHL ItemFile download")
             print(f"Created {itf}; opening editor to fix fields…")
             itf.edit()
 
@@ -2984,7 +3159,7 @@ def fill_namedafter(label: str = "patronym_masculine") -> None:
     )
     nams = list(
         Name.select_valid().filter(
-            Name.type_tags.contains(f"[{TypeTag.NoEtymology._tag},"),
+            Name.type_tags.contains(f"[{TypeTag.EtymologyDetail._tag},"),
             ~Name.type_tags.contains(f"[{TypeTag.NamedAfter._tag},"),
             Name.species_name_complex == sc,
         )
@@ -3485,6 +3660,66 @@ def _species_ces_of_article(art: Article, rank: Rank) -> Iterable[Classification
         yield from _species_ces_of_article(child, rank)
 
 
+@dataclass
+class OriginalCitationInventory:
+    total_names: int
+    with_original_citation: int
+    with_authority_page_link: int
+    with_structured_verbatim_citation_url: int
+    with_original_citation_search: int
+    remaining: int
+    remaining_names: list[Name] = dataclass_field(repr=False)
+
+
+@command
+def original_citation_inventory() -> OriginalCitationInventory | None:
+    taxon = Taxon.getter(None).get_one()
+    if taxon is None:
+        return None
+    total_names = 0
+    with_original_citation = 0
+    with_authority_page_link = 0
+    with_structured_verbatim_citation_url = 0
+    with_original_citation_search = 0
+    remaining = 0
+    remaining_names = []
+    for nam in taxon.all_names():
+        total_names += 1
+        if nam.original_citation is not None:
+            with_original_citation += 1
+        elif nam.has_type_tag(TypeTag.AuthorityPageLink):
+            with_authority_page_link += 1
+        else:
+            tag = nam.get_type_tag(TypeTag.StructuredVerbatimCitation)
+            if tag is not None and tag.url is not None:
+                with_structured_verbatim_citation_url += 1
+            elif nam.has_type_tag(TypeTag.OriginalCitationSearch):
+                with_original_citation_search += 1
+            else:
+                remaining += 1
+                remaining_names.append(nam)
+    print("Total names:", total_names)
+    if with_original_citation > 0:
+        print("With original citation:", with_original_citation)
+    if with_authority_page_link > 0:
+        print("With page link:", with_authority_page_link)
+    if with_structured_verbatim_citation_url > 0:
+        print("With structured verbatim URL:", with_structured_verbatim_citation_url)
+    if with_original_citation_search > 0:
+        print("With OriginalCitationSearch:", with_original_citation_search)
+    if remaining > 0:
+        print("Remaining:", remaining)
+    return OriginalCitationInventory(
+        total_names=total_names,
+        with_original_citation=with_original_citation,
+        with_authority_page_link=with_authority_page_link,
+        with_structured_verbatim_citation_url=with_structured_verbatim_citation_url,
+        with_original_citation_search=with_original_citation_search,
+        remaining=remaining,
+        remaining_names=remaining_names,
+    )
+
+
 @command
 def fill_in_type_localities() -> None:
     for species in Taxon.select_valid().filter(
@@ -3518,8 +3753,8 @@ def fill_in_type_localities() -> None:
 class _TagCount:
     total: int = 0
     unique_objs: int = 0
-    field_to_presence: Counter[str] = field(default_factory=Counter)
-    field_to_counts: dict[str, Counter[object]] = field(
+    field_to_presence: Counter[str] = dataclass_field(default_factory=Counter)
+    field_to_counts: dict[str, Counter[object]] = dataclass_field(
         default_factory=lambda: defaultdict(Counter)
     )
 

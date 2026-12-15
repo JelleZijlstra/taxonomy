@@ -16,6 +16,8 @@ from taxonomy.db.models.lint import add_tag_issue, field_issue, replace_tag_issu
 from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.name.name import (
     DETAIL_TAG_TO_CE_TAG,
+    SOURCE_ABSENCE_TAG_TO_CE_TAG,
+    SOURCE_ABSENCE_TAG_TO_DETAIL_TAG,
     Name,
     NameTag,
     SourceTag,
@@ -239,7 +241,26 @@ def infer_tags_from_mapped_entries(nam: Name, cfg: LintConfig) -> Iterable[LintR
     if not ces:
         return
     tag_name = nam.resolve_variant(unavailable_version=False)
+    inferred_absences = set(tag_name.type_tags)
     for ce in ces:
+        for tag_type, ce_tag in SOURCE_ABSENCE_TAG_TO_CE_TAG.items():
+            # Name tag lint removes absences contradicted by source quotations.
+            # Do not recreate those tags from a stale CE assertion on every pass.
+            if ce_tag in ce.tags and not any(
+                tag.source == ce.article
+                for tag in tag_name.get_tags(
+                    tag_name.type_tags, SOURCE_ABSENCE_TAG_TO_DETAIL_TAG[tag_type]
+                )
+            ):
+                absence = tag_type(ce.article)
+                if absence not in inferred_absences:
+                    inferred_absences.add(absence)
+                    yield add_tag_issue(
+                        f"adding source absence from {ce} to {tag_name}: {absence}",
+                        tag_name,
+                        absence,
+                        field="type_tags",
+                    )
         for tag_type, ce_tag_type in DETAIL_TAG_TO_CE_TAG.items():
             for ce_tag in ce.tags:
                 if not isinstance(ce_tag, ce_tag_type):

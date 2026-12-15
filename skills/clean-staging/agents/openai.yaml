@@ -1,0 +1,7 @@
+interface:
+  display_name: "Clean Staging"
+  short_description: "Review manifests, MDD changefiles, staged PDFs and stray files"
+  default_prompt:
+    "Use $clean-staging to clean up taxonomy manifests and MDD changefiles, prepare
+    recommendations for unclaimed staged files, and recommend what to do with untracked
+    repository files."

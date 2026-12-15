@@ -4,17 +4,18 @@ description: >-
   Build a source-faithful, dependency-aware bundle that extends taxonomy database
   coverage for a named taxonomic group. Use when asked to add a classification or
   database coverage for a family, order, genus, or other group, including discovering
-  literature, downloading PDFs, recommending Articles and CitationGroups, creating taxa
-  and base Names, transcribing ClassificationEntries and occurrences, and producing
-  staged reviewable recommendation manifests.
+  literature, downloading source files, recommending Articles and CitationGroups,
+  creating taxa and base Names, transcribing ClassificationEntries and occurrences, and
+  producing staged reviewable recommendation manifests.
 ---
 
 # Add a taxonomic group
 
-Produce staged source PDFs plus one native recommendation JSONL manifest per application
-stage. A mostly covered group may need one manifest. A largely uncovered group normally
-needs a bootstrap manifest, an authorized materialization/cleanup pass, and then an
-enrichment manifest generated against the resulting Names. Do not mutate the database.
+Produce staged source files plus one native recommendation JSONL manifest per
+application stage. A mostly covered group may need one manifest. A largely uncovered
+group normally needs a bootstrap manifest, an authorized materialization/cleanup pass,
+and then an enrichment manifest generated against the resulting Names. Do not mutate the
+database.
 
 ## Workflow
 
@@ -25,9 +26,10 @@ enrichment manifest generated against the resulting Names. Do not mutate the dat
    a new genus may recombine old species without supplying their original type evidence.
    Prefer primary classifications, revisions, catalogues, original descriptions, and
    later corrections. Record landing-page provenance for every download.
-3. Use the `add-article` skill for each new work. Stage PDFs in configured `new_path`,
-   verify source identity and SHA-256, and emit `create_article` rows with Article refs.
-   Never substitute a different paper for a requested or identified source.
+3. Use the `add-article` skill for each new work. Stage all downloaded files in
+   `~/Desktop/PDFs/rec-staging/` by default, verify source identity and SHA-256, and
+   emit `create_article` rows with Article refs. Never substitute a different paper for
+   a requested or identified source.
 4. Use the `ingest-classification` skill and
    `taxonomy.applicator.classification.ClassificationBundleBuilder` to transcribe each
    Article. Keep source hierarchy separate from accepted Taxon placement. Treat the
@@ -89,7 +91,7 @@ enrichment manifest generated against the resulting Names. Do not mutate the dat
    of the guarded old state and its proposed replacement; report it as a virtual-graph
    limitation rather than weakening the manifest's quotation or provenance rules.
 
-10. Report the downloaded PDFs, manifest path, source gaps, reconciliation decisions,
+10. Report the downloaded files, manifest path, source gaps, reconciliation decisions,
     and validation results. Stop before `--apply` unless explicitly authorized.
 
 ## Enrichment stage

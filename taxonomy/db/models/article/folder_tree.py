@@ -1,9 +1,13 @@
 """Data structure that maintains a tree of folders, for the purpose of placement suggestions."""
 
+import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
 from typing import NamedTuple, Protocol
+
+from taxonomy.library.progress import progress_iter
 
 _ArticlePath = tuple[str, ...]
 _IGNORED_FIRST_WORDS = {
@@ -56,6 +60,28 @@ class CountTreeNode:
         self.entries: set[str] = set()
         self.children = defaultdict(CountTreeNode)
 
+    @classmethod
+    def from_launchers(
+        cls, root: Path, *, progress: Callable[[str], None] | None = None
+    ) -> "CountTreeNode":
+        if root == Path():
+            raise ValueError("Configure launcher_path to check folders")
+        tree = cls()
+        for dirpath, directories, filenames in progress_iter(
+            os.walk(root), "Reading launcher folders", progress
+        ):
+            directory = Path(dirpath)
+            directories[:] = [
+                name for name in directories if not (directory / name).is_symlink()
+            ]
+            node = tree.get_tree(directory.relative_to(root).parts)
+            node.entries.update(
+                name for name in filenames if name.endswith(".taxonomy")
+            )
+            for name in directories:
+                node.get_tree((name,))
+        return tree
+
     def get_tree(self, path: Sequence[str]) -> "CountTreeNode":
         if not path:
             return self
@@ -102,7 +128,7 @@ class CountTreeNode:
             # an opinion on whether or not it should have subdirectories. This was
             # probably not originally intentional, but seems like a reasonable idea.
             if node.tree_size_data.total_count < limit and node.children:
-                path_str = "/".join(path)
+                path_str = "/".join(path) or "."
                 print(
                     f"{path_str}: {node.tree_size_data.total_count},"
                     f" {len(node.children)} children"
@@ -120,7 +146,7 @@ class CountTreeNode:
                 effective_limit = limit * 2
             count = len(node.entries) + len(node.children)
             if count > effective_limit:
-                print(f'{"/".join(path)}: {count}')
+                print(f'{"/".join(path) or "."}: {count}')
                 oversized.append(path)
 
         self.walk(callback=callback)
@@ -164,12 +190,13 @@ class FolderTree:
         self.folder_name_occurrences = defaultdict(set)
 
     def add(self, article: Entry) -> None:
-        name_key = _get_name_key(article)
         path_key = _get_path_key(article)
-        if not any(path_key) or path_key[0] == "NOFILE":
-            # probably the path hasn't been set
+        if not any(path_key):
+            self.count_tree.entries.add(article.name)
             return
-        self.full_path_suggestions[name_key][path_key].add(article.name)
+        if path_key[0] == "NOFILE":
+            return
+        self.full_path_suggestions[_get_name_key(article)][path_key].add(article.name)
         tree = self.count_tree
         for i, part in enumerate((*path_key, "")):
             if not part:

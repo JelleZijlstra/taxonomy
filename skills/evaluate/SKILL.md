@@ -15,9 +15,9 @@ Determine both whether the proposed biological delimitation is supported and whe
 names applied to the delimited taxa are justified by type material, type localities,
 original descriptions, and subsequent usage.
 
-Use papers in the local taxonomy literature database and files under
-`/Users/jelle/Dropbox/c` unless the user explicitly authorizes another source. Prefer
-the database catalog and article paths over web search.
+Use papers in the local taxonomy literature catalog unless the user explicitly
+authorizes another source. Prefer resolving the catalog's Article records and managed
+files over web search.
 
 ## Resolve the focal article first
 
@@ -30,11 +30,12 @@ Treat a brace-delimited reference such as `{Agathaeromys nov.pdf}` as an exact
 ```
 
 Use `query_article.name` as the database identity. Use `file.path` to read or render the
-physical source and `extracted_text.path` when `extracted_text.exists` is true. If
-cached text is missing, rerun with `--extract`; this writes only the configured PDF-text
-cache, not the database. The resolver follows `part`, redirect, and other parent-backed
-records to the actual electronic Article. Never call `get_path()` directly on a `NOFILE`
-or otherwise non-electronic child record.
+physical source when it is cached, and `extracted_text.path` when
+`extracted_text.exists` is true. If cached text is missing, rerun with `--extract` to
+populate the configured PDF-text cache from locally available content. If the source is
+unavailable locally, use the managed library's open or prefetch workflow. The resolver
+follows `part`, redirect, and other parent-backed records to the underlying file.
+Resolve the source before opening a non-electronic child record.
 
 The report also provides citation metadata, the parent chain, names established in the
 article, and the number of existing classification entries. If resolution is ambiguous,
@@ -138,9 +139,10 @@ recent research context and the nomenclatural anchors behind the names.
    - When possible, follow database links from `Name`, `Taxon`, and `Article` objects
      instead of relying on filename searches alone.
 
-3. Search the local PDF library.
-   - Search `/Users/jelle/Dropbox/c` by taxonomic folder, genus, subgenus, epithet,
-     author/year, and geographic region.
+3. Search the Article launcher tree.
+   - Search the configured `launcher_path` by taxonomic folder, genus, subgenus,
+     epithet, author/year, and geographic region. Its `.taxonomy` filenames identify
+     Article records that can be resolved to their managed files.
    - Include adjacent folders when the group has moved among genera, subgenera, tribes,
      country folders, or "Inter-group" folders.
    - Use filename searches to discover candidates, then confirm relevance from the

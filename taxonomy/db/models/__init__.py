@@ -13,6 +13,7 @@ __all__ = [
     "IgnoredDoi",
     "IssueDate",
     "ItemFile",
+    "LibraryFile",
     "Location",
     "Name",
     "NameComment",
@@ -38,6 +39,7 @@ __all__ = [
     "tags",
 ]
 from .base import BaseModel as BaseModel
+from .library_file import LibraryFile as LibraryFile
 from .article import Article as Article, ArticleComment as ArticleComment
 from .collection import Collection as Collection
 from .location import Location as Location

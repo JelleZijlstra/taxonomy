@@ -7,7 +7,6 @@ foreign-key and enum values use structured JSON representations.
 
 import enum
 import json
-import re
 import typing
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -15,7 +14,15 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from taxonomy import adt
-from taxonomy.applicator import taxon_synonymy
+from taxonomy.applicator import (
+    article_media_type,
+    article_part,
+    article_pdf_backing,
+    article_pdf_ranges,
+    article_placement,
+    library_merge,
+    taxon_synonymy,
+)
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db import constants, models
 from taxonomy.db.models import BaseModel
@@ -33,11 +40,20 @@ REMOVE_TAG = "remove_tag"
 MANUAL_REVIEW = "manual_review"
 MERGE_COLLECTION = "merge_collection"
 MERGE_PERSON = "merge_person"
+MERGE_ARTICLE = "merge_article"
+CONSOLIDATE_ARTICLE_COPY = "consolidate_article_copy"
+MERGE_ITEM_FILE = "merge_item_file"
 REASSIGN_PERSON_REFERENCES = "reassign_person_references"
 MERGE_REGION = "merge_region"
 SYNONYMIZE_TAXON = "synonymize_taxon"
 DELETE_REGION = "delete_region"
+RELOCATE_ARTICLE = "relocate_article"
+SET_ARTICLE_AUXILIARY_RANGES = "set_article_auxiliary_ranges"
+ATTACH_ARTICLE_PDF_BACKING = "attach_article_pdf_backing"
+FILE_ARTICLE_PART = "file_article_part"
+CORRECT_ARTICLE_PDF_MEDIA_TYPE = "correct_article_pdf_media_type"
 ALLOWED_ACTIONS = {
+    CORRECT_ARTICLE_PDF_MEDIA_TYPE,
     CREATE_OBJECT,
     UPDATE_OBJECT,
     SET_FIELD,
@@ -46,10 +62,17 @@ ALLOWED_ACTIONS = {
     MANUAL_REVIEW,
     MERGE_COLLECTION,
     MERGE_PERSON,
+    MERGE_ARTICLE,
+    CONSOLIDATE_ARTICLE_COPY,
+    MERGE_ITEM_FILE,
     REASSIGN_PERSON_REFERENCES,
     MERGE_REGION,
     SYNONYMIZE_TAXON,
     DELETE_REGION,
+    RELOCATE_ARTICLE,
+    SET_ARTICLE_AUXILIARY_RANGES,
+    ATTACH_ARTICLE_PDF_BACKING,
+    FILE_ARTICLE_PART,
 }
 ALLOWED_CONFIDENCES = {"high", "medium", "low"}
 
@@ -269,6 +292,58 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     reason = _required_str(data, "reason", line_number)
     evidence = _parse_evidence(data.get("evidence"), line_number)
     object_spec = _parse_object(data.get("object"), line_number)
+    pdf_parsers = {
+        SET_ARTICLE_AUXILIARY_RANGES: article_pdf_ranges.parse,
+        ATTACH_ARTICLE_PDF_BACKING: article_pdf_backing.parse,
+        article_media_type.ACTION: article_media_type.parse,
+        FILE_ARTICLE_PART: article_part.parse,
+    }
+    if action in pdf_parsers:
+        if (
+            version != SCHEMA_VERSION_2
+            or object_spec.model != "Article"
+            or object_spec.object_id is None
+        ):
+            raise RecommendationError(
+                f"line {line_number}: {action} requires schema_version 2 and an existing Article"
+            )
+        match, values = pdf_parsers[action](data)
+        return Recommendation(
+            line_number,
+            action,
+            confidence,
+            reason,
+            evidence,
+            object_spec,
+            None,
+            match=match,
+            values=values,
+            schema_version=version,
+        )
+    if action == RELOCATE_ARTICLE:
+        if (
+            version != SCHEMA_VERSION_2
+            or object_spec.model != "Article"
+            or object_spec.object_id is None
+        ):
+            raise RecommendationError(
+                "relocate_article requires schema_version 2 and an existing Article"
+            )
+        placement_match, placement_values = article_placement.parse(
+            data, object_spec.label
+        )
+        return Recommendation(
+            line_number,
+            action,
+            confidence,
+            reason,
+            evidence,
+            object_spec,
+            None,
+            match=placement_match,
+            values=placement_values,
+            schema_version=version,
+        )
     if action == DELETE_REGION:
         if version != SCHEMA_VERSION_2:
             raise RecommendationError(
@@ -297,6 +372,9 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     if action in {
         MERGE_COLLECTION,
         MERGE_PERSON,
+        MERGE_ARTICLE,
+        CONSOLIDATE_ARTICLE_COPY,
+        MERGE_ITEM_FILE,
         REASSIGN_PERSON_REFERENCES,
         MERGE_REGION,
         SYNONYMIZE_TAXON,
@@ -308,6 +386,9 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         expected_model = {
             MERGE_COLLECTION: "Collection",
             MERGE_PERSON: "Person",
+            MERGE_ARTICLE: "Article",
+            CONSOLIDATE_ARTICLE_COPY: "Article",
+            MERGE_ITEM_FILE: "ItemFile",
             REASSIGN_PERSON_REFERENCES: "Person",
             MERGE_REGION: "Region",
             SYNONYMIZE_TAXON: "Taxon",
@@ -329,7 +410,14 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             )
         person_guard: Mapping[str, Any] | None = None
         person_resolution: Mapping[str, Any] | None = None
-        if action in {MERGE_PERSON, REASSIGN_PERSON_REFERENCES, SYNONYMIZE_TAXON}:
+        if action in {
+            MERGE_PERSON,
+            REASSIGN_PERSON_REFERENCES,
+            SYNONYMIZE_TAXON,
+            MERGE_ARTICLE,
+            CONSOLIDATE_ARTICLE_COPY,
+            MERGE_ITEM_FILE,
+        }:
             guard = data.get("guard")
             if not isinstance(guard, dict):
                 raise RecommendationError(
@@ -395,24 +483,26 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             raise RecommendationError(
                 f"line {line_number}: create_object requires object.ref"
             )
-        values = data.get("values")
-        if not isinstance(values, dict) or not values:
+        maybe_values = data.get("values")
+        if not isinstance(maybe_values, dict) or not maybe_values:
             raise RecommendationError(
                 f"line {line_number}: create_object requires nonempty values"
             )
-        if not all(isinstance(key, str) and key for key in values):
+        if not all(isinstance(key, str) and key for key in maybe_values):
             raise RecommendationError(
                 f"line {line_number}: create_object field names must be strings"
             )
-        match = data.get("match")
-        if version == SCHEMA_VERSION_2 and (not isinstance(match, dict) or not match):
+        maybe_match = data.get("match")
+        if version == SCHEMA_VERSION_2 and (
+            not isinstance(maybe_match, dict) or not maybe_match
+        ):
             raise RecommendationError(
                 f"line {line_number}: schema-version 2 create_object requires "
                 "nonempty match"
             )
-        if match is not None and (
-            not isinstance(match, dict)
-            or not all(isinstance(key, str) and key for key in match)
+        if maybe_match is not None and (
+            not isinstance(maybe_match, dict)
+            or not all(isinstance(key, str) and key for key in maybe_match)
         ):
             raise RecommendationError(
                 f"line {line_number}: match must be an object with string field names"
@@ -425,8 +515,8 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             evidence,
             object_spec,
             None,
-            values=values,
-            match=match,
+            values=maybe_values,
+            match=maybe_match,
             schema_version=version,
         )
     if action == UPDATE_OBJECT:
@@ -569,6 +659,45 @@ def _object_label(model: type[BaseModel], obj: Any) -> str:
     return str(getattr(obj, model.label_field))
 
 
+class _PlanReferences(dict[str, BaseModel]):
+    """Local refs plus the exact persisted-label transitions guarded by this plan."""
+
+    def __init__(
+        self,
+        initial: Mapping[str, BaseModel],
+        rows: Sequence[Recommendation],
+        registry: Mapping[str, type[BaseModel]],
+    ) -> None:
+        super().__init__(initial)
+        self.label_changes: dict[tuple[str, int], set[tuple[str, str]]] = {}
+        for row in rows:
+            if row.action == RELOCATE_ARTICLE and row.object.object_id is not None:
+                assert row.values is not None
+                self.label_changes.setdefault(
+                    (row.object.model, row.object.object_id), set()
+                ).add((row.object.label, row.values["name"]))
+            model = registry.get(row.object.model)
+            if (
+                model is None
+                or row.action != UPDATE_OBJECT
+                or row.object.object_id is None
+            ):
+                continue
+            for change in row.changes:
+                old_value = change.get("old_value")
+                if (
+                    change["operation"] == "set"
+                    and change["field"] == model.label_field
+                    and (old_value is None or isinstance(old_value, str))
+                    and str(old_value) == row.object.label
+                    and isinstance(change["new_value"], str)
+                    and change["new_value"]
+                ):
+                    self.label_changes.setdefault(
+                        (row.object.model, row.object.object_id), set()
+                    ).add((row.object.label, change["new_value"]))
+
+
 def _decode_reference(
     data: Any,
     expected_model: type[BaseModel],
@@ -626,7 +755,17 @@ def _decode_reference(
         assert object_id is not None
         obj = _get_object(expected_model, object_id)
     actual_label = _object_label(expected_model, obj)
-    if label is not None and actual_label != label:
+    allowed_labels = {label}
+    if object_id is not None and isinstance(references, _PlanReferences):
+        # On a retry the referenced object may already have its final label.
+        # Accept only a single exact guarded transition for this model and ID;
+        # the companion row still undergoes all normal old/new-value checks.
+        transitions = references.label_changes.get((expected_model.__name__, object_id))
+        if transitions and len(transitions) == 1:
+            old_label, new_label = next(iter(transitions))
+            if label in (old_label, new_label):
+                allowed_labels.update((old_label, new_label))
+    if label is not None and actual_label not in allowed_labels:
         identity = f"ref {ref!r}" if ref is not None else str(object_id)
         raise RecommendationError(
             f"{context}: {expected_model.__name__} {identity} changed from "
@@ -770,7 +909,10 @@ def _decode_tag(
 ) -> adt.ADT:
     if isinstance(data, dict):
         return _decode_structured_adt(
-            field.adt_type, data, context=context, references=references or {}
+            field.adt_type,
+            data,
+            context=context,
+            references=references if references is not None else {},
         )
     try:
         return field.adt_type.unserialize(data)
@@ -1173,24 +1315,17 @@ def _validate_create_invariants(
 ) -> None:
     if model.__name__ == "ClassificationEntry":
         page = values.get("page")
-        raw_page_is_valid = False
-        if isinstance(page, str) and page.startswith("@"):
-            parts = list(parse_page_text(page))
-            raw_page_is_valid = (
-                len(parts) == 1
-                and parts[0].is_raw
-                and bool(parts[0].text)
-                and str(parts[0]) == page
-                and not any(char in page for char in "\r\n")
-                and not list(parts[0].lint())
-            )
+        parts = list(parse_page_text(page)) if isinstance(page, str) else []
         if (
             not isinstance(page, str)
-            or re.fullmatch(r"[1-9][0-9]*(?:, [1-9][0-9]*)*", page) is None
-        ) and not raw_page_is_valid:
+            or not parts
+            or any(not part.text or list(part.lint()) for part in parts)
+            or ", ".join(map(str, parts)) != page
+            or any(char in page for char in "\r\n")
+        ):
             raise RecommendationError(
-                f"{context}: ClassificationEntry.page must be one or more "
-                "comma-separated page numbers or one valid @-prefixed raw page"
+                f"{context}: ClassificationEntry.page must contain valid "
+                "comma-separated page locators (including plates and @-prefixed raw pages)"
             )
         parent = values.get("parent")
         article = values.get("article")
@@ -1304,6 +1439,11 @@ def build_plan(
     ] = _find_collection_references,
 ) -> RecommendationPlan:
     original_rows = list(recommendations)
+    article_placement.validate_rows(original_rows)
+    article_media_type.validate_rows(original_rows)
+    article_pdf_ranges.validate_rows(original_rows)
+    article_pdf_backing.validate_rows(original_rows)
+    article_part.validate_rows(original_rows)
     person_references_refreshed = False
     try:
         rows = _order_by_dependencies(
@@ -1318,7 +1458,7 @@ def build_plan(
     errors: list[str] = []
     seen: set[tuple[str, str, str | None, str]] = set()
     planned_values: dict[tuple[str, str, str], Any] = {}
-    references: dict[str, BaseModel] = dict(initial_references or {})
+    references = _PlanReferences(initial_references or {}, original_rows, registry)
     planned_creates: list[tuple[Recommendation, BaseModel]] = []
     object_identities: dict[int, str] = {}
     unique_constraints: dict[type[BaseModel], tuple[tuple[str, ...], ...]] = {}
@@ -1501,6 +1641,9 @@ def build_plan(
                 UPDATE_OBJECT,
                 MERGE_COLLECTION,
                 MERGE_PERSON,
+                MERGE_ARTICLE,
+                CONSOLIDATE_ARTICLE_COPY,
+                MERGE_ITEM_FILE,
                 REASSIGN_PERSON_REFERENCES,
                 MERGE_REGION,
                 SYNONYMIZE_TAXON,
@@ -1542,7 +1685,19 @@ def build_plan(
                 person_references_refreshed = True
             label = _object_label(model, obj)
             allowed_object_labels = {row.object.label}
+            if row.action == RELOCATE_ARTICLE:
+                assert row.values is not None
+                allowed_object_labels.add(row.values["name"])
             if row.action == UPDATE_OBJECT:
+                # Placement permits companion bibliographic updates. On retry
+                # accept only the exact destination of its guarded relocation.
+                allowed_object_labels.update(
+                    companion.values["name"]
+                    for companion in original_rows
+                    if companion.action == RELOCATE_ARTICLE
+                    and companion.object == row.object
+                    and companion.values is not None
+                )
                 allowed_object_labels.update(
                     change["new_value"]
                     for change in row.changes
@@ -1564,6 +1719,13 @@ def build_plan(
                     and change["old_value"] == row.object.label
                     and isinstance(change["new_value"], str)
                 )
+                allowed_object_labels.update(
+                    companion.values["name"]
+                    for companion in original_rows
+                    if companion.action == RELOCATE_ARTICLE
+                    and companion.object == row.object
+                    and companion.values is not None
+                )
             if label not in allowed_object_labels and not (
                 allow_manual_label_changes and row.action == MANUAL_REVIEW
             ):
@@ -1571,6 +1733,38 @@ def build_plan(
                     f"{model.__name__} {obj.id} changed from {row.object.label!r} "
                     f"to {label!r}"
                 )
+            if row.action == RELOCATE_ARTICLE:
+                assert isinstance(obj, models.Article)
+                actions.append(
+                    article_placement.plan(
+                        row,
+                        obj,
+                        lambda name: find_objects_by_label(models.Article, name),
+                    )
+                )
+                continue
+            if row.action == article_media_type.ACTION:
+                assert isinstance(obj, models.Article)
+                actions.append(article_media_type.plan(row, obj))
+                continue
+            if row.action == SET_ARTICLE_AUXILIARY_RANGES:
+                assert isinstance(obj, models.Article)
+                actions.append(article_pdf_ranges.plan(row, obj))
+                continue
+            if row.action == ATTACH_ARTICLE_PDF_BACKING:
+                assert isinstance(obj, models.Article)
+                actions.append(article_pdf_backing.plan(row, obj))
+                continue
+            if row.action == FILE_ARTICLE_PART:
+                assert isinstance(obj, models.Article)
+                actions.append(article_part.plan(row, obj))
+                continue
+            if row.action in library_merge.ACTIONS:
+                assert isinstance(obj, (models.Article, models.ItemFile))
+                assert row.target is not None and row.target.object_id is not None
+                target = get_object(model, row.target.object_id)
+                actions.append(library_merge.plan(row, obj, target))
+                continue
             if row.action == SYNONYMIZE_TAXON:
                 assert isinstance(obj, models.Taxon)
                 assert row.target is not None and row.target.object_id is not None
@@ -2535,6 +2729,7 @@ def build_plan(
             errors.append(f"line {row.line_number}: {exc}")
     try:
         taxon_synonymy.validate_interactions(actions)
+        library_merge.validate_interactions(actions)
     except RecommendationError as exc:
         errors.append(str(exc))
     if errors:
@@ -2603,6 +2798,12 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
                 f"move guarded references and ORCID {row.values['orcid']} to Person "
                 f"{row.target.object_id} {row.target.label}; retain source Person"
             )
+        elif row.action in library_merge.ACTIONS:
+            assert row.target is not None
+            if row.action == CONSOLIDATE_ARTICLE_COPY:
+                change = f"keep a secondary copy on Article {row.target.object_id} {row.target.label}; redirect the source"
+            else:
+                change = f"merge identical file into {row.target.model} {row.target.object_id} {row.target.label}; retain source redirect"
         elif row.action == SYNONYMIZE_TAXON:
             assert row.target is not None
             change = (
@@ -2615,6 +2816,24 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
                 f"merge into Region {row.target.object_id} {row.target.label}; "
                 "redirect ordinary references"
             )
+        elif row.action == RELOCATE_ARTICLE:
+            assert row.match is not None and row.values is not None
+            change = f"{row.match['name']!r} ({row.match['path']!r}) -> {row.values['name']!r} ({row.values['path']!r}); preserve redirect and reconcile launcher"
+        elif row.action == SET_ARTICLE_AUXILIARY_RANGES:
+            assert row.match is not None and row.values is not None
+            change = f"auxiliary PDF ranges {row.match['auxiliary_ranges']} -> {row.values['auxiliary_ranges']}"
+        elif row.action == article_media_type.ACTION:
+            assert row.match is not None
+            change = f"LibraryFile {row.match['file_id']}: application/octet-stream -> application/pdf; preserve verified bytes and file ID"
+        elif row.action == ATTACH_ARTICLE_PDF_BACKING:
+            assert row.values is not None
+            change = (
+                f"attach {len(row.values['segments'])} ordered ranges "
+                f"from {len(row.values['sources'])} PDF sources"
+            )
+        elif row.action == FILE_ARTICLE_PART:
+            assert row.match is not None and row.values is not None
+            change = f"file part of Article {row.match['parent_id']}, PDF pages {row.values['start_page']}-{row.values['end_page']}, in {row.values['path']!r}"
         elif row.action == DELETE_REGION:
             change = "mark deleted after verifying no valid references"
         elif row.action == MANUAL_REVIEW:
@@ -2656,13 +2875,31 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
                 _print_review_detail(
                     "change", _format_update_change(row, guarded_change, registry)
                 )
+        elif row.action == ATTACH_ARTICLE_PDF_BACKING:
+            assert row.values is not None
+            for segment in row.values["segments"]:
+                source = row.values["sources"][segment["source"]]
+                _print_review_detail(
+                    "segment",
+                    f"{source['model']} {source['id']} {source['label']!r} "
+                    f"PDF {segment['start_page']}–{segment['end_page']} "
+                    f"{segment['locator']}",
+                )
+        elif row.action == FILE_ARTICLE_PART:
+            assert row.match is not None
+            _print_review_detail(
+                "source",
+                f"{row.match['parent_name']!r} (SHA-256 {row.match['parent_sha256']})",
+            )
+            for evidence in row.evidence:
+                _print_review_detail(f"evidence ({evidence.kind})", evidence.text)
         elif row.action == DELETE_REGION:
             for field_name, value in (row.match or {}).items():
                 _print_review_detail(
                     "guard",
                     f"{field_name}={_format_create_value(model, field_name, value)}",
                 )
-        elif row.action == SYNONYMIZE_TAXON:
+        elif row.action == SYNONYMIZE_TAXON or row.action in library_merge.ACTIONS:
             for key, snapshot in (row.match or {}).items():
                 _print_review_detail("guard", f"{key}={snapshot!r}")
         elif row.action == MERGE_COLLECTION:
@@ -2708,6 +2945,21 @@ def add_virtual_models(plan: RecommendationPlan, builder: ProposalBuilder) -> No
     """Apply generic plan actions to shared virtual model copies."""
     for planned in plan.actions:
         row = planned.recommendation
+        if row.action == article_media_type.ACTION:
+            article_media_type.add_virtual(planned, builder)
+            continue
+        if row.action == RELOCATE_ARTICLE:
+            article_placement.add_virtual(planned, builder)
+            continue
+        if row.action == SET_ARTICLE_AUXILIARY_RANGES:
+            article_pdf_ranges.add_virtual(planned, builder)
+            continue
+        if row.action == ATTACH_ARTICLE_PDF_BACKING:
+            article_pdf_backing.add_virtual(planned, builder)
+            continue
+        if row.action == FILE_ARTICLE_PART:
+            article_part.add_virtual(planned, builder)
+            continue
         if row.action == CREATE_OBJECT:
             if planned.already_applied:
                 continue
@@ -2734,6 +2986,9 @@ def add_virtual_models(plan: RecommendationPlan, builder: ProposalBuilder) -> No
             or planned.already_applied
             or not isinstance(planned.object, BaseModel)
         ):
+            continue
+        if row.action in library_merge.ACTIONS:
+            library_merge.add_virtual_models(planned, builder)
             continue
         if row.action == SYNONYMIZE_TAXON:
             taxon_synonymy.add_virtual_models(planned, builder)
@@ -3062,6 +3317,41 @@ def execute_plan(
     replacements: dict[int, BaseModel] = dict(initial_replacements or {})
     for planned in plan.actions:
         row = planned.recommendation
+        if row.action == article_media_type.ACTION:
+            article_media_type.execute(planned, apply=apply)
+            if planned.already_applied:
+                already_applied += 1
+            else:
+                applied += 1
+            continue
+        if row.action == RELOCATE_ARTICLE:
+            article_placement.execute(planned, apply=apply)
+            if planned.already_applied:
+                already_applied += 1
+            else:
+                applied += 1
+            continue
+        if row.action == SET_ARTICLE_AUXILIARY_RANGES:
+            article_pdf_ranges.execute(planned, apply=apply)
+            if planned.already_applied:
+                already_applied += 1
+            else:
+                applied += 1
+            continue
+        if row.action == ATTACH_ARTICLE_PDF_BACKING:
+            article_pdf_backing.execute(planned, apply=apply)
+            if planned.already_applied:
+                already_applied += 1
+            else:
+                applied += 1
+            continue
+        if row.action == FILE_ARTICLE_PART:
+            article_part.execute(planned, apply=apply)
+            if planned.already_applied:
+                already_applied += 1
+            else:
+                applied += 1
+            continue
         if row.action == CREATE_OBJECT:
             assert row.object.ref is not None
             if planned.already_applied:
@@ -3100,6 +3390,22 @@ def execute_plan(
                 f"SKIP_ALREADY_APPLIED action={row.action} "
                 f"object={row.object.model}:{row.object.object_id} field={row.field!r}"
             )
+            continue
+        if row.action in library_merge.ACTIONS:
+            source = planned.object
+            target = planned.new_value["target"]
+            verb = row.action.upper() if apply else "WOULD_" + row.action.upper()
+            print(
+                f"{verb} source={type(source).__name__}:{source.id} target={type(target).__name__}:{target.id}"
+            )
+            if apply:
+                # Recheck guards immediately before the model performs the merge.
+                if row.action == CONSOLIDATE_ARTICLE_COPY:
+                    library_merge.consolidate_copy(row, source, target)
+                else:
+                    library_merge.plan(row, source, target)
+                    source.merge(target)
+            applied += 1
             continue
         if row.action == SYNONYMIZE_TAXON:
             taxon_source = cast(models.Taxon, planned.object)

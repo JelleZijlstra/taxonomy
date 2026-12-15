@@ -14,3 +14,4 @@ source data:
 - [Was the type series of _Heosemys leytensis_ really from Leyte?](/docs/research-notes/heosemys-leytensis-type-locality)
 - [Where was the type locality of _Dipodomys spectabilis baileyi_?](/docs/research-notes/dipodomys-spectabilis-baileyi-type-locality)
 - [The Costa Rican degu](/docs/research-notes/the-costa-rican-degu)
+- [Was Herluf Winge’s Lagoa Santa rodent offprint published in 1887?](/docs/research-notes/winge-lagoa-santa-rodent-offprint-date)

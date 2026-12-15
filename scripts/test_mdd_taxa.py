@@ -2,11 +2,12 @@ import csv
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import gspread
 import pytest
 
-from scripts import mdd_taxa
+from scripts import mdd_higher_taxa, mdd_taxa
 from taxonomy import getinput
 from taxonomy.db.constants import (
     AgeClass,
@@ -15,11 +16,187 @@ from taxonomy.db.constants import (
     OccurrenceBasis,
     OccurrenceValidity,
     Rank,
+    Status,
 )
 from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.occurrence_record import OccurrenceRecordTag
 from taxonomy.db.models.tags import TaxonTag
 from taxonomy.db.models.taxon import Taxon
+from taxonomy.recommendation_archive import ArchivePlan
+
+
+def _species(row_idx: int, sci_name: str, mdd_id: str) -> mdd_taxa.MDDSpecies:
+    return mdd_taxa.MDDSpecies(
+        row_idx, cast(mdd_taxa.MDDSpeciesRow, {"sciName": sci_name, "id": mdd_id})
+    )
+
+
+def _accepted(sci_name: str, mdd_id: str, status: str = "available") -> mdd_taxa.Syn:
+    return {
+        "MDD_species": sci_name,
+        "MDD_species_id": mdd_id,
+        "MDD_validity": "species",
+        "MDD_nomenclature_status": status,
+    }
+
+
+def test_species_match_keeps_stable_id_across_rename() -> None:
+    old = _species(2, "Sminthopsis_murina", "1000213")
+    base_name = _accepted("Parasminthopsis murina", "1000213")
+    synonym = {**base_name, "MDD_validity": "synonym"}
+    matches = mdd_taxa.generate_match([old], [base_name, synonym], [])
+
+    rename = next(matches)
+    assert (
+        (rename.row_idx, rename.mdd_id, rename.mdd_column, rename.suggested_change)
+        == (2, "1000213", "sciName", "Parasminthopsis_murina")
+    )
+    with pytest.raises(StopIteration) as exc:
+        next(matches)
+    [match] = exc.value.value
+    assert match.species is old
+    assert match.base_name is base_name
+    assert match.syns == [base_name, synonym]
+
+
+def test_species_match_refuses_conflicting_ids() -> None:
+    sheet = [_species(2, "Example_old", "100"), _species(3, "Example_new", "200")]
+    base_name = _accepted("Example new", "100")
+
+    first, second = mdd_taxa.generate_match(sheet, [base_name], [])
+
+    assert "already has a species row" in first.description
+    assert "conflicting species ID" in second.description
+    assert not any(
+        issue.suggested_change or issue.suggested_row for issue in (first, second)
+    )
+
+
+def test_species_match_preserves_reserved_ids_and_adds_pending_species(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        mdd_taxa.SpeciesWithSyns,
+        "get_expected_new_row",
+        lambda self, headings: {"id": self.species.row["id"]},
+    )
+    existing = [_species(2, "Example_matched", ""), _species(3, "Example_other", "102")]
+    syns = [
+        _accepted("Example matched", ""),
+        _accepted("Example other", "102"),
+        _accepted("Example assigned", "104"),
+        _accepted("Example new", ""),
+        _accepted("Example pending", "", "unpublished_pending"),
+    ]
+
+    issues = list(mdd_taxa.generate_match(existing, syns, []))
+
+    assert {issue.sci_name: issue.suggested_row for issue in issues} == {
+        "Example_matched": None,
+        "Example_assigned": {"id": "104"},
+        "Example_new": {"id": "106"},
+        "Example_pending": {"id": "107"},
+    }
+    assert issues[0].suggested_change == "105"
+
+
+@pytest.mark.parametrize("module", [mdd_taxa, mdd_higher_taxa])
+def test_csv_review_is_read_only(
+    module: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = tmp_path / "taxa.csv"
+    snapshot.write_text("id,sciName,rank,authority\n11,Test_name,genus,Old author\n")
+    synonyms = tmp_path / "synonyms.csv"
+    synonyms.write_text("MDD_species\n")
+    get_sheet = Mock(side_effect=AssertionError("CSV review should not open the sheet"))
+    monkeypatch.setattr(module, "get_sheet", get_sheet)
+    monkeypatch.setattr(
+        module, "get_options", lambda: SimpleNamespace(data_path=tmp_path)
+    )
+    lint = "lint_species" if module is mdd_taxa else "lint_taxa"
+    issue = module.Issue(
+        2, "11", "Test_name", "authority", "Old author", "Test", "New author"
+    )
+    monkeypatch.setattr(module, lint, lambda taxa: [issue])
+    taxon = SimpleNamespace(
+        base_name=SimpleNamespace(status=Status.valid),
+        rank=Rank.species,
+        valid_name="Test name",
+        tags=[TaxonTag.MDD("22")],
+    )
+    monkeypatch.setattr(
+        Taxon,
+        "select_valid",
+        Mock(return_value=Mock(**{"filter.return_value": [taxon]})),
+    )
+    monkeypatch.setattr(getinput, "choose_one_by_name", lambda *args, **kwargs: "edit")
+    if module is mdd_taxa:
+
+        def match_species(
+            taxa: list[mdd_taxa.MDDSpecies],
+            *args: Any,
+            matched_output: list[mdd_taxa.SpeciesWithSyns],
+        ) -> list[mdd_taxa.Issue]:
+            matched_output.append(
+                mdd_taxa.SpeciesWithSyns(taxa[0], _accepted("Test name", "11"), [])
+            )
+            return []
+
+        monkeypatch.setattr(module, "check_with_syns_match", match_species)
+        monkeypatch.setattr(module, "write_distribution_problems", Mock())
+        monkeypatch.setattr(module, "export_cited_references_csv", Mock())
+    else:
+        monkeypatch.setattr(module, "check_with_syns_match", Mock(return_value=[]))
+
+    module.run(input_csv=str(snapshot), syn_sheet_csv=str(synonyms), dry_run=False)
+
+    get_sheet.assert_not_called()
+    assert taxon.tags == [TaxonTag.MDD("22")]
+
+
+@pytest.mark.parametrize("module", [mdd_taxa, mdd_higher_taxa])
+def test_individual_review_displays_the_row_being_edited(
+    module: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worksheet = Mock()
+    first = module.Issue(2, "11", "First", "authority", "Old A", "Test", "New A")
+    second = module.Issue(3, "12", "Second", "authority", "Old B", "Test", "New B")
+    choices = iter(["ask_individually", "edit", "skip"])
+    displayed_rows = []
+
+    def choose(*args: Any, **kwargs: Any) -> str:
+        displayed_rows.append(capsys.readouterr().out)
+        return next(choices)
+
+    monkeypatch.setattr(getinput, "choose_one_by_name", choose)
+    module.maybe_fix_issues(
+        [first, second], {"authority": 1}, ["authority"], worksheet, dry_run=False
+    )
+
+    assert first.describe() in displayed_rows[1]
+    assert second.describe() in displayed_rows[2]
+    [cell] = worksheet.update_cells.call_args.args[0]
+    assert (cell.row, cell.value) == (2, "New A")
+
+
+def test_species_projection_preserves_wrapped_type_longitude(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base_name = dict.fromkeys((syn_col for _, syn_col in mdd_taxa.SIMPLE_COLUMNS), "")
+    base_name.update(
+        MDD_type_latitude="(-20 to -16)",
+        MDD_type_longitude="(177 to -178)",
+        MDD_authority_page_link="",
+        MDD_authority_link="",
+        MDD_authority_citation="",
+        MDD_unchecked_authority_citation="",
+    )
+    monkeypatch.setattr(mdd_taxa.SpeciesWithSyns, "get_hesp_taxon", lambda self: None)
+    species = mdd_taxa.MDDSpecies(2, cast(mdd_taxa.MDDSpeciesRow, {}))
+    expected = mdd_taxa.SpeciesWithSyns(species, base_name, []).get_expected_row()
+
+    assert expected["typeLocalityLatitude"] == "(-20 to -16)"
+    assert expected["typeLocalityLongitude"] == "(177 to -178)"
 
 
 @pytest.mark.parametrize(
@@ -60,6 +237,7 @@ def _taxon_with_occurrence_record() -> Taxon:
     article = SimpleNamespace(name="source.pdf")
     record = SimpleNamespace(
         id=12,
+        is_invalid=lambda: False,
         location=location,
         tags=(),
         classification_entry=SimpleNamespace(article=article),
@@ -71,9 +249,81 @@ def _taxon_with_occurrence_record() -> Taxon:
     return cast(
         Taxon,
         SimpleNamespace(
-            id=13, age=AgeClass.extant, tags=(), occurrence_records=[record]
+            id=13,
+            age=AgeClass.extant,
+            tags=(),
+            occurrence_records=[record],
+            children_of_rank=lambda rank: [],
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("region", "country", "code"),
+    [
+        ("Ashmore and Cartier Islands", "Ashmore and Cartier Islands", "ACI"),
+        ("Baker Island", "Baker Island", "UM-81"),
+        ("British Indian Ocean Territory", "Chagos Archipelago", "IO"),
+        ("Clipperton", "Clipperton Island", "CP"),
+        ("Coral Sea Islands", "Coral Sea Islands", "CSI"),
+        (
+            "Heard Island and McDonald Islands",
+            "Heard Island and McDonald Islands",
+            "HM",
+        ),
+        ("Howland Island", "Howland Island", "UM-84"),
+        ("Jan Mayen", "Jan Mayen", "NO-22"),
+        ("Jarvis Island", "Jarvis Island", "UM-86"),
+        ("Johnston Atoll", "Johnston Atoll", "UM-67"),
+        ("Kingman Reef", "Kingman Reef", "UM-89"),
+        ("Midway Atoll", "Midway Atoll", "UM-71"),
+        ("Navassa Island", "Navassa Island", "UM-76"),
+        ("Palmyra Atoll", "Palmyra Atoll", "UM-95"),
+        ("Saint Pierre and Miquelon", "Saint Pierre and Miquelon", "PM"),
+        ("Svalbard", "Svalbard", "NO-21"),
+        ("Tristan da Cunha", "Tristan da Cunha", "TA"),
+        ("Wake Island", "Wake Island", "UM-79"),
+    ],
+)
+def test_outlying_regions(region: str, country: str, code: str) -> None:
+    assert mdd_taxa._country_for_location(_location(region)) == country
+    assert mdd_taxa.COUNTRIES[country].code == code
+    assert mdd_taxa.COUNTRY_BY_CODE[code].name == country
+    assert not mdd_taxa._mdd_distribution_has_country(
+        country, {"United States", "Australia", "Norway", "Saint Helena", "France"}
+    )
+
+
+def test_subspecies_occurrence_contributes_to_species_distribution() -> None:
+    child = _taxon_with_occurrence_record()
+    record = cast(Any, child).occurrence_records[0]
+    record.location = _location_with_regions("Navassa Island", "Caribbean")
+    parent = cast(
+        Taxon,
+        SimpleNamespace(
+            occurrence_records=[],
+            children_of_rank=lambda rank: [child] if rank is Rank.subspecies else [],
+        ),
+    )
+    species = mdd_taxa.SpeciesWithSyns(
+        mdd_taxa.MDDSpecies(
+            2, cast(mdd_taxa.MDDSpeciesRow, {"sciName": "Macrotus_waterhousii"})
+        ),
+        {},
+        [],
+    )
+    evidence = species.get_distribution_evidence(parent, {"United States"})
+    assert [(e.country, e.record) for e in evidence] == [("Navassa Island", "OR:12")]
+    assert not species.get_distribution_evidence(parent, {"Navassa Island"})
+    cast(Any, child).tags = (
+        TaxonTag.RegionalOrigin(
+            record.location.region, DistributionOrigin.introduced, SimpleNamespace()
+        ),
+    )
+    assert not species.get_distribution_evidence(parent, set())
+    cast(Any, child).tags = ()
+    record.is_invalid = lambda: True
+    assert not species.get_distribution_evidence(parent, set())
 
 
 def test_taxon_distribution_evidence_includes_occurrence_records() -> None:
@@ -175,11 +425,32 @@ def test_regional_extirpation_keeps_globally_extinct_taxon() -> None:
 
 
 @pytest.mark.parametrize(
+    ("taxon_age", "location_age", "expected"),
+    [
+        (AgeClass.extant, 3_000, 0),
+        (AgeClass.extant, 450, 1),
+        (AgeClass.extant, 0, 1),
+        (AgeClass.recently_extinct, 3_000, 1),
+    ],
+)
+def test_occurrence_distribution_uses_youngest_possible_age(
+    taxon_age: AgeClass, location_age: int, expected: int
+) -> None:
+    taxon = _taxon_with_occurrence_record()
+    taxon.age = taxon_age
+    record = cast(Any, taxon).occurrence_records[0]
+    record.location.min_period = SimpleNamespace(get_min_age=lambda: location_age)
+
+    assert len(mdd_taxa.get_taxon_distribution_evidence(taxon)) == expected
+
+
+@pytest.mark.parametrize(
     ("regions", "expected"),
     [
         (("Galápagos Islands", "Ecuador", "South America"), "Galápagos Islands"),
         (("Galápagos Province", "Ecuador", "South America"), "Galápagos Islands"),
         (("Christmas Island", "Australia", "Oceania"), "Christmas Island"),
+        (("Pitcairn Islands", "Oceania"), "Pitcairn"),
         (("Bolívar", "Venezuela", "South America"), "Venezuela"),
     ],
 )
@@ -295,6 +566,24 @@ def test_nomen_novum_inherits_type_locality_for_distribution(
 
     assert [item.country for item in evidence] == ["Ecuador"]
     assert evidence[0].record == "N:1 / MDD synonym:1"
+
+
+@pytest.mark.parametrize("hesp_has_name", [False, True])
+def test_mdd_synonym_country_alone_is_not_hesp_distribution_evidence(
+    monkeypatch: pytest.MonkeyPatch, *, hesp_has_name: bool
+) -> None:
+    species = mdd_taxa.MDDSpecies(
+        2, cast(mdd_taxa.MDDSpeciesRow, {"id": "1234", "sciName": "Example_species"})
+    )
+    species_with_syns = mdd_taxa.SpeciesWithSyns(
+        species, {}, [{"MDD_type_country": "Ecuador"}]
+    )
+    name = SimpleNamespace(id=1, type_locality=None, get_tag_target=lambda tag: None)
+    monkeypatch.setattr(
+        mdd_taxa, "_get_hesp_name", lambda syn: name if hesp_has_name else None
+    )
+
+    assert species_with_syns.get_distribution_evidence(None, set()) == []
 
 
 def test_nomen_novum_inherits_type_locality_validity(
@@ -967,6 +1256,35 @@ def test_msw3_source_check_flags_inconsistent_match_type(
     assert description_fragment in issues[0].description
 
 
+def test_mixed_region_codes_preserve_islands(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mdd_taxa, "USE_ISO_3166", True)
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": (
+                    "ACI|Ascension|NO-21|Tristan da Cunha|UM-79|Navassa Island?"
+                ),
+            },
+        ),
+    )
+    issues = [
+        issue
+        for issue in species.lint_distribution_standalone()
+        if issue.mdd_column == "countryDistribution"
+    ]
+    assert (
+        [issue.suggested_change for issue in issues]
+        == ["AC|ACI|NO-21|TA|UM-79|UM-76?"]
+    )
+    assert mdd_taxa._mdd_distribution_has_country(
+        "Wake Island", species.get_countries()
+    )
+
+
 def test_iso_country_conversion_sorts_uncertain_countries_last(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1498,3 +1816,201 @@ def test_apply_changefile_dry_run_does_not_require_worksheet(
     assert "[manual review required; no suggested replacement]" in output
     assert "printed 1 applicable suggested changes, 1 manual reviews" in output
     assert "no changes applied" in output
+
+
+def test_country_registry_consistency(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mdd_taxa, "USE_ISO_3166", True)
+    assert (
+        mdd_taxa._country_for_location(_location_with_regions("Bouvet"))
+        == "Bouvet Island"
+    )
+    codes = set()
+    for country in mdd_taxa.COUNTRY_LIST:
+        assert country.continents <= mdd_taxa.CONTINENTS
+        assert country.realms <= mdd_taxa.REALMS
+        if country.name in {"NA", "Domesticated"}:
+            continue
+        assert country.code and country.code not in codes
+        codes.add(country.code)
+        assert country.code != country.containing_code
+        code = mdd_taxa._distribution_code(country.name)
+        assert mdd_taxa._mdd_distribution_has_country(country.name, {code})
+    assert not mdd_taxa._mdd_distribution_has_country("Namibia", {"NA"})
+    assert not mdd_taxa._mdd_distribution_has_country("Galápagos Islands", {"EC"})
+    assert mdd_taxa._mdd_distribution_has_country("Cocos Islands", {"CC"})
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": (
+                    "CC|Cocos Islands?|Galápagos Islands|Namibia|Andaman and Nicobar Islands"
+                ),
+            },
+        ),
+    )
+    assert [
+        i.suggested_change
+        for i in species.lint_distribution_standalone()
+        if i.description.startswith("convert to ISO")
+    ] == ["COC|EC-GAL|IN-ANI|Namibia"]
+
+
+@pytest.mark.parametrize(
+    ("distribution", "subregions", "expected"),
+    [
+        ("Chile", "Argentina(ARR)|Chile(CLLL)", "absent country"),
+        ("United States?", "USA(AK,MD?)", "predicted country"),
+        (
+            "United States",
+            "USA(AK,AK)",
+            "duplicate subregion codes for United States: AK",
+        ),
+        ("United States", "USA(AK,CA,AK?,CA?)", "United States: AK, CA"),
+        ("United States", "USA(AK)|USA(AK?)", "United States: AK"),
+        ("Australia", "Australia(NSW, NSW?)", "Australia: NSW"),
+        ("Australia|United States", "Australia(WA)|USA(WA)", None),
+        ("United States", "USA(DC,HI,AK?)", None),
+        (
+            "United States",
+            "USA(AK,NSW?)",
+            "invalid subregion codes for United States: 'NSW?'",
+        ),
+        (
+            "United States",
+            "United States(ZZ)",
+            "invalid subregion codes for United States",
+        ),
+        (
+            "United States",
+            "USA(AK,,CA)",
+            "invalid subregion codes for United States: ''",
+        ),
+        ("United States", "USA(ak)", "invalid subregion codes for United States: 'ak'"),
+        ("Australia", "Australia(ACT,NSW,NT,QLD,SA,TAS,VIC,WA?)", None),
+        (
+            "Australia",
+            "Australia(AK,NSW??)",
+            "invalid subregion codes for Australia: 'AK', 'NSW??'",
+        ),
+        ("Argentina|Chile", "Argentina(ARR)|Chile(CLLL,CLLR)", None),
+        ("United States", "USA(WA,OR", "invalid subregion list"),
+        ("Nepal", "Author 2019. doi:10.123/example", "invalid subregion list"),
+        ("United States?", "USA(AK?)", None),
+    ],
+)
+def test_subregion_consistency(
+    distribution: str, subregions: str, expected: str | None
+) -> None:
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": distribution,
+                "subregionDistribution": subregions,
+            },
+        ),
+    )
+    messages = [
+        i.description
+        for i in species.lint_distribution_standalone()
+        if i.mdd_column == "subregionDistribution"
+    ]
+    if expected is None:
+        assert not messages
+    else:
+        assert any(expected in message for message in messages)
+
+
+def test_confirmed_country_takes_precedence() -> None:
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": "Iran|Iran?|Turkey?",
+            },
+        ),
+    )
+    assert [
+        i.suggested_change
+        for i in species.lint_distribution_standalone()
+        if i.mdd_column == "countryDistribution"
+    ] == ["Iran|Turkey?"]
+    assert mdd_taxa._sort_subregions("USA(,CA, CO)") == "USA(CA,CO)"
+
+
+@pytest.mark.parametrize(
+    ("choice", "dry_run", "archived"),
+    [
+        ("apply", False, True),
+        ("edit", False, True),
+        ("already applied", False, True),
+        ("skip", False, False),
+        ("quit", False, False),
+        ("apply", True, False),
+        ("already applied", True, False),
+    ],
+)
+def test_changefile_archive_after_live_review(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+    *,
+    dry_run: bool,
+    archived: bool,
+) -> None:
+    queue = tmp_path / "changefiles"
+    source = queue / "batch" / "changes.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        '{"taxon_id":1,"column":"countryDistribution","action":"replace",'
+        '"old_text":"A","new_text":"B"}\n'
+        '{"taxon_id":2,"column":"countryDistribution","action":"replace",'
+        '"old_text":"C","new_text":"D"}\n'
+    )
+    original = source.read_bytes()
+    sheet = Mock()
+    worksheet = sheet.get_worksheet_by_id.return_value
+    worksheet.get.return_value = [
+        ["id", "sciName", "countryDistribution"],
+        ["1", "Mus_musculus", "B" if choice == "already applied" else "A"],
+        ["2", "Mus_caroli", "D" if choice == "already applied" else "C"],
+    ]
+    options = SimpleNamespace(data_path=tmp_path, mdd_species_worksheet_gid=1)
+    monkeypatch.setattr(mdd_taxa, "CHANGEFILE_DIRECTORY", queue)
+    monkeypatch.setattr(mdd_taxa, "get_options", lambda: options)
+    monkeypatch.setattr(mdd_taxa, "get_sheet", lambda: sheet)
+    monkeypatch.setattr(
+        getinput, "choose_one_by_name", Mock(side_effect=["apply", choice])
+    )
+    monkeypatch.setattr(getinput, "get_line", Mock(return_value="E"))
+
+    mdd_taxa.run(changefile=source, dry_run=dry_run)
+
+    target = queue / "archive" / "batch" / source.name
+    assert target.exists() == archived
+    assert source.exists() != archived
+    assert (target if archived else source).read_bytes() == original
+    if dry_run or choice == "already applied":
+        worksheet.update_cells.assert_not_called()
+    else:
+        assert worksheet.update_cells.call_count == (2 if archived else 1)
+
+
+def test_changefile_archive_leaves_revised_source_active(tmp_path: Path) -> None:
+    source = tmp_path / "changes.jsonl"
+    source.write_text("original")
+    plan = ArchivePlan.prepare(source, tmp_path)
+    assert plan is not None
+    source.write_text("newer proposal")
+    plan.move("changefile")
+    assert source.read_text() == "newer proposal"
+    assert not (tmp_path / "archive").exists()

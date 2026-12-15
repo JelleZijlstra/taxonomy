@@ -98,6 +98,8 @@ def test_standardize_coordinate() -> None:
         ("2°N to 1°N", "latitude", "1°N-2°N", 1, 2),
         ("-10.5 to -12", "latitude", "12°S-10.5°S", -12, -10.5),
         ("10.2167°E–10.2°E", "longitude", "10.2°E-10.2167°E", 10.2, 10.2167),
+        ("177°E to 178°W", "longitude", "177°E to 178°W", 177, -178),
+        ("177°E-178°W", "longitude", "178°W-177°E", -178, 177),
         ("-12--10.5", "latitude", "12°S-10.5°S", -12, -10.5),
     ],
 )
@@ -155,6 +157,53 @@ def test_coordinate_extent_map_urls_mark_opposite_range_corners() -> None:
         f"{prefix}&mlat=25.3329597&mlon=-79.1791883",
     )
     assert extent.openstreetmap_url == extent.openstreetmap_urls[0]
+
+
+def test_wrapped_extent_contains_both_sides_and_joins_across_antimeridian() -> None:
+    west = coordinate_lint.make_extent("1°S-1°N", "177°E-178°E")
+    east = coordinate_lint.make_extent("0°N-1°N", "179°W-178°W")
+    dateline = coordinate_lint.make_extent("0°N", "180°W")
+    greenwich = coordinate_lint.make_extent("0°N", "0°E")
+    assert (
+        west is not None
+        and east is not None
+        and dateline is not None
+        and greenwich is not None
+    )
+
+    extent = west.union(east)
+
+    assert extent.longitude.standardized_text == "177°E to 178°W"
+    assert extent.center == coordinates.Point(179.5, 0)
+    assert extent.contains(west) and extent.contains(east)
+    assert extent.contains(dateline) and not extent.contains(greenwich)
+    assert coordinate_lint.extent_distance_km(extent, dateline) == 0
+    assert coordinate_lint.extent_distance_km(extent, greenwich) > 19_000
+    assert len(extent.openstreetmap_urls) == 4
+    assert "minlon=177.0" in extent.openstreetmap_urls[0]
+    assert "maxlon=-178.0" in extent.openstreetmap_urls[-1]
+
+
+def test_wrapped_extent_geometry_checks() -> None:
+    geometry = coordinates.parse_geojson_geometry({
+        "type": "Polygon",
+        "coordinates": [[[175, -4], [-175, -4], [-175, 4], [175, 4], [175, -4]]],
+    })
+    short_extent = coordinate_lint.make_extent("1°S-1°N", "177°E to 178°W")
+    long_extent = coordinate_lint.make_extent("1°S-1°N", "178°W to 177°E")
+    greenwich = coordinate_lint.make_extent("1°S-1°N", "1°W-1°E")
+    assert (
+        short_extent is not None and long_extent is not None and greenwich is not None
+    )
+
+    assert coordinates.geometry_bounds(geometry) == (175, -4, -175, 4)
+    assert coordinate_lint.extent_is_in_geometry(
+        short_extent, geometry, require_full_containment=True
+    )
+    assert not coordinate_lint.extent_is_in_geometry(
+        long_extent, geometry, require_full_containment=True
+    )
+    assert not coordinate_lint.extent_is_in_geometry(greenwich, geometry)
 
 
 def test_coordinate_extent_map_url_keeps_openstreetmap_for_point() -> None:

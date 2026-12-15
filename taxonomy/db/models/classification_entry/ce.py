@@ -830,6 +830,12 @@ class ClassificationEntryTag(ADT):
         tag=32,
     )
 
+    # Absence of information in this entry's Article, normally recorded for an
+    # original citation. Name equivalents carry the Article explicitly.
+    NoLocation(tag=33)  # type: ignore[name-defined]
+    NoSpecimen(tag=34)  # type: ignore[name-defined]
+    NoEtymology(tag=35)  # type: ignore[name-defined]
+
 
 DETAIL_TAGS = (
     ClassificationEntryTag.TypeSpecimenData,

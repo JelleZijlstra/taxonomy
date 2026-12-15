@@ -1,26 +1,29 @@
 """Lint steps for Articles."""
 
 import bisect
-import enum
 import functools
+import html
 import pprint
 import re
 import subprocess
 import unicodedata
 import urllib.parse
 from collections import defaultdict
-from collections.abc import Container, Generator, Hashable, Iterable, Sequence
+from collections.abc import Container, Generator, Hashable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
+from itertools import batched, pairwise
 from typing import Any
 
 import Levenshtein
 import requests
 
 from taxonomy import getinput, urlparse
-from taxonomy.apis import bhl, orcid, zoobank
+from taxonomy.apis import bhl, google_books, orcid, zoobank
 from taxonomy.apis.hdl import is_hdl_valid as api_is_hdl_valid
 from taxonomy.apis.zoobank import clean_lsid, get_zoobank_data_for_act, is_valid_lsid
 from taxonomy.db import dates, helpers, models
 from taxonomy.db.constants import (
+    TRANSLITERATED_NAMING_CONVENTIONS,
     ArticleIdentifier,
     ArticleKind,
     ArticleType,
@@ -31,6 +34,8 @@ from taxonomy.db.constants import (
     PersonType,
     Rank,
 )
+from taxonomy.db.issn import ISSNKind as ISSNKind
+from taxonomy.db.issn import ISSNSource, normalize_issn
 from taxonomy.db.models.base import ADTField, BaseModel, LintConfig, LintResource
 from taxonomy.db.models.citation_group import lint as cg_lint
 from taxonomy.db.models.citation_group.cg import CitationGroup, CitationGroupTag
@@ -40,6 +45,9 @@ from taxonomy.db.models.issue_date import IssueDate, parse_page_number
 from taxonomy.db.models.lint import (
     IgnoreLint,
     Lint,
+    LintFix,
+    LintFixError,
+    LintIncomplete,
     add_tag_fix,
     add_tag_issue,
     field_fix,
@@ -61,11 +69,16 @@ from taxonomy.db.models.person.name_matching import (
     external_identity_matches_person,
     format_external_identity,
 )
+from taxonomy.library.integration import backing as library_backing
+from taxonomy.library.integration import source as library_source
+from taxonomy.library.references import NotAvailableOffline, PDFReference
 
-from . import date_bounds, jstor_db
+from . import date_bounds, folder_validator, jstor_db
 from .article import Article, ArticleComment, ArticleTag, PresenceStatus
 from .lsid import extract_safe_publication_lsid
 from .name_parser import get_name_parser
+from .pdf import PDFSource
+from .pdf_matching import matching_ranges
 from .publication_date import PublicationDateEvidence, extract_publication_date_evidence
 
 
@@ -143,6 +156,11 @@ def check_tags(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         elif isinstance(tag, ArticleTag.KnownAlternativeYear):
             if not tag.year.isnumeric():
                 yield f"invalid alternative date {tag.year!r}"
+        elif isinstance(tag, ArticleTag.GoogleBooksSection):
+            try:
+                google_books.Section.from_urls(tag.start_url, tag.end_url)
+            except ValueError as exc:
+                yield str(exc)
         elif isinstance(tag, ArticleTag.IgnoreORCIDProfile):
             if not is_valid_orcid(tag.orcid):
                 yield f"invalid ignored ORCID {tag.orcid!r}"
@@ -182,11 +200,24 @@ def check_path(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         if art.path is None or art.path == "NOFILE":
             yield "electronic article should have a path"
     elif art.path is not None:
+        if art.has_pdf():
+            return  # The folder locates a launcher for a shared PDF.
+        if (
+            art.kind is ArticleKind.part
+            and art.parent is not None
+            and art.parent.has_pdf()
+        ):
+            return  # Keep the placement while the missing part backing is reviewed.
         message = (
             f"non-electronic article (kind {art.kind!r}) should have no"
             f" path, but has {art.path}"
         )
         yield field_issue(message, art, "path", None)
+
+
+@LINT.add("folder", clear_caches=folder_validator.clear_caches)
+def check_folder(art: Article, cfg: LintConfig) -> Iterable[str]:
+    yield from folder_validator.lint(art)
 
 
 @LINT.add("type_kind")
@@ -225,6 +256,53 @@ def check_type_and_kind(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
                     "kind",
                     ArticleKind.reference,
                 )
+
+
+@LINT.add("part_backing")
+def check_part_backing(art: Article, cfg: LintConfig) -> Iterable[str]:
+    locations = tuple(art.get_tags(art.tags, ArticleTag.PartLocation))
+    if art.kind is ArticleKind.part:
+        if art.parent is None:
+            yield "part Article has no parent"
+        if len(locations) > 1:
+            yield "part Article has multiple PartLocation ranges"
+        for location in locations:
+            if location.parent != art.parent:
+                yield "PartLocation names a different Article than the bibliographic parent"
+            if not 1 <= location.start_page <= location.end_page:
+                yield "PartLocation requires a positive, ordered PDF page range"
+        if locations and art.has_tag(ArticleTag.ItemFile):
+            yield "ItemFile and PartLocation both select backing pages for this Article"
+        if art.primary_file is not None:
+            yield "part Article has its own primary file; use electronic kind for a separately filed part"
+        elif locations and library_backing(art) is not None:
+            yield "PartLocation is ignored because this Article has bound PDF pages"
+        elif (
+            not locations
+            and art.parent is not None
+            and not art.has_pdf()
+            and art.parent.has_pdf()
+        ):
+            yield "part has no PDF selection; bind its pages from the parent PDF"
+    elif locations:
+        yield "PartLocation is only used for part Articles"
+    elif (
+        art.kind in (ArticleKind.physical, ArticleKind.reference)
+        and art.type is ArticleType.CHAPTER
+        and art.parent is not None
+        and art.url is None
+        and not art.has_pdf()
+        and art.parent.has_pdf()
+    ):
+        yield "chapter has no PDF selection; review filing it as a backed part of the parent PDF"
+
+
+@LINT.add("alternative_version_backing")
+def check_alternative_version_backing(art: Article, cfg: LintConfig) -> Iterable[str]:
+    if art.kind is ArticleKind.alternative_version and art.parent is not None:
+        file = art.primary_file
+        if file is not None and file == art.parent.primary_file:
+            yield "alternative version shares the parent's primary file; review whether separate metadata is needed"
 
 
 @LINT.add("article_number")
@@ -1068,6 +1146,150 @@ def bhl_part_from_page(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     )
 
 
+@LINT.add("item_file")
+def check_item_file(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
+    tags = list(art.get_tags(art.tags, ArticleTag.ItemFile))
+    extra = list(art.get_tags(art.tags, ArticleTag.AuxiliaryPageRange))
+    if not tags:
+        if extra:
+            yield "AuxiliaryPageRange requires a primary ItemFile tag"
+        return
+    if len(tags) > 1:
+        yield "multiple ItemFile tags; only one primary range is supported"
+    ranges = sorted((tag.start_page, tag.end_page) for tag in (*tags, *extra))
+    if any(start < 1 or end < start for start, end in ranges):
+        yield "PDF page range must be positive and ordered"
+    if any(left[1] >= right[0] for left, right in pairwise(ranges)):
+        yield "ItemFile PDF ranges overlap"
+    if extra and art.kind.is_electronic():
+        yield "AuxiliaryPageRange is only supported on ItemFile-backed Articles"
+    if art.kind not in (
+        ArticleKind.electronic,
+        ArticleKind.alternative_version,
+        ArticleKind.reference,
+        ArticleKind.part,
+    ):
+        yield f"ItemFile tag is incompatible with kind {art.kind.name}"
+    for tag in tags:
+        if tag.start_page < 1 or tag.end_page < tag.start_page:
+            yield "ItemFile PDF page range must be positive and ordered"
+        yield from _item_file_metadata_errors(art, tag.item_file)
+
+
+def _item_file_metadata_errors(art: Article, itf: models.ItemFile) -> Iterable[str]:
+    if art.citation_group is not None and art.citation_group != itf.citation_group:
+        yield f"Citation group mismatch between Article and ItemFile {itf}"
+    if art.volume is not None and art.volume not in itf.get_allowed_volumes():
+        yield f"Volume mismatch between Article ({art.volume}) and ItemFile {itf}"
+    if art.series != itf.series:
+        yield f"Series mismatch between Article ({art.series}) and ItemFile {itf}"
+    # An ItemFile can contain an entire volume, so an absent issue is fine.
+    if art.issue is not None and itf.issue is not None and art.issue != itf.issue:
+        yield f"Issue mismatch between Article ({art.issue}) and ItemFile {itf}"
+
+
+@LINT.add("item_file_pdf", required_resources={LintResource.SLOW})
+def check_item_file_pdf(art: Article, cfg: LintConfig) -> Iterable[str]:
+    for tag in art.get_tags(art.tags, ArticleTag.ItemFile):
+        try:
+            extra = tuple(
+                (extra.start_page, extra.end_page)
+                for extra in art.get_tags(art.tags, ArticleTag.AuxiliaryPageRange)
+            )
+            bound = art.get_pdf_reference()
+            if bound is not None:
+                source = art.get_pdf_source()
+                assert source is not None
+                source.validate()
+            else:
+                item_source = tag.item_file.get_pdf_source()
+                source = (
+                    library_source(
+                        PDFReference(
+                            item_source.reference.file,
+                            tag.start_page,
+                            tag.end_page,
+                            extra,
+                        )
+                    )
+                    if isinstance(item_source.reference, PDFReference)
+                    else PDFSource(
+                        item_source.path, tag.start_page, tag.end_page, extra
+                    )
+                )
+                source.validate()
+        except NotAvailableOffline:
+            yield "ItemFile content unavailable offline; metadata backing is retained"
+        except (OSError, ValueError, RuntimeError) as exc:
+            yield f"Invalid ItemFile PDF backing: {exc}"
+
+
+@LINT.add(
+    "infer_item_file", requires_network=True, required_resources={LintResource.SLOW}
+)
+def infer_item_file(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
+    if not art.ispdf() or art.has_tag(ArticleTag.ItemFile):
+        return
+    if art.is_virtual and art.virtual_origin is None:
+        return
+    source_art = art.virtual_origin if art.is_virtual else art
+    assert isinstance(source_art, Article)
+    candidates = list(art.get_matching_item_files())
+    matches: list[tuple[ArticleTag, str]] = []
+    diagnostics = []
+    failed = False
+    for item in candidates:
+        errors = list(_item_file_metadata_errors(art, item))
+        if errors:
+            diagnostics.extend(errors)
+            continue
+        try:
+            article_source = source_art.get_pdf_source()
+            if article_source is None:
+                continue
+            ranges = matching_ranges(
+                article_source,
+                item.get_pdf_source(),
+                cache_dir=item.get_pdf_matching_cache_dir(),
+                start_label=art.start_page,
+                end_label=art.end_page,
+                progress=lambda message: print(
+                    f"{{{art.name}}}: {message} [infer_item_file]", flush=True
+                ),
+            )
+        except (OSError, ValueError, RuntimeError, NotAvailableOffline) as exc:
+            yield f"Could not compare ItemFile {item}: {exc}"
+            failed = True
+            continue
+        matches.extend(
+            (
+                ArticleTag.ItemFile(item, match.start_page, match.end_page),
+                match.evidence,
+            )
+            for match in ranges.matches
+        )
+        diagnostics.append(f"{item}: {ranges.diagnostic}")
+    if len(matches) == 1 and not failed:
+        tag, evidence = matches[0]
+        yield add_tag_issue(
+            f"inferred ItemFile range from shared source ID: {tag} ({evidence})",
+            art,
+            tag,
+        )
+    elif cfg.verbose:
+        # Failure to infer an optional link is not a database error. Keep these
+        # details available for investigation without creating manual lint work.
+        if len(matches) > 1:
+            print(
+                f"{art}: ambiguous ItemFile PDF match: {len(matches)} matching ranges"
+            )
+        elif candidates and not failed:
+            print(
+                f"{art}: could not establish a unique contiguous ItemFile PDF range: "
+                + "; ".join(diagnostics)
+            )
+
+
 @LINT.add("item_file_consistency", requires_network=True)
 def check_item_file_consistency(art: Article, cfg: LintConfig) -> Iterable[str]:
     """If Article has a BHL URL (page, part, or item), and an ItemFile exists for the
@@ -1817,18 +2039,7 @@ def journal_specific_cleanup(art: Article, cfg: LintConfig) -> Iterable[LintResu
         yield field_issue(message, art, "issue", None)
 
 
-def _format_issn(issn: str | None) -> str | None:
-    if issn is None:
-        return None
-    issn = issn.strip()
-    if re.fullmatch(r"\d{4}-\d{3}[\dX]", issn):
-        return issn
-    if re.fullmatch(r"\d{7}[\dX]", issn):
-        return f"{issn[:4]}-{issn[4:]}"
-    return None
-
-
-@LINT.add("verify_jstor")
+@LINT.add("verify_jstor", requires_subcode=True)
 def verify_jstor(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     # Only for journal articles with a JSTOR id
     tags = list(art.get_tags(art.tags, ArticleTag.JSTOR))
@@ -1837,39 +2048,49 @@ def verify_jstor(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     jstor_id = tags[0].text
     row = jstor_db.get_by_ithaka_doi(f"10.2307/{jstor_id}")
     if row is None:
-        return
+        # The local index covers only part of JSTOR and may be unavailable.
+        raise LintIncomplete("no matching record in the local JSTOR index")
     # Issue/volume
     vol = row.get("issue_volume")
     if vol and art.volume and vol.replace("/", "-") != art.volume:
-        yield f"JSTOR volume {vol!r} does not match {art.volume!r}"
+        yield LintIssue(
+            f"JSTOR volume {vol!r} does not match {art.volume!r}", subcode="volume"
+        )
     iss = row.get("issue_number")
     if iss and art.issue and iss.replace("/", "-") != art.issue:
-        yield f"JSTOR issue {iss!r} does not match {art.issue!r}"
+        yield LintIssue(
+            f"JSTOR issue {iss!r} does not match {art.issue!r}", subcode="issue"
+        )
     # Compare journal metadata if we have a citation group
     if art.citation_group is not None:
         cg = art.citation_group
         journal_name = (row.get("is_part_of") or "").strip()
         if (
-            row["content_type"] != "book"
-            and journal_name
-            and not cg_matches(journal_name, cg)
+            art.type is ArticleType.JOURNAL
+            and cg.type is ArticleType.JOURNAL
+            and row["content_type"] != "book"
         ):
-            yield f"JSTOR journal name {journal_name!r} does not match citation group {cg.name!r}"
-        # ISSNs
-        issn_print = _format_issn(row.get("identifiers_print_issn"))
-        issn_online = _format_issn(row.get("identifiers_online_issn"))
-        new_cg_tags = []
-        if issn_print:
-            tag = CitationGroupTag.ISSN(issn_print)
-            if tag not in cg.tags:
-                new_cg_tags.append(tag)
-        if issn_online:
-            tag = CitationGroupTag.ISSNOnline(issn_online)
-            if tag not in cg.tags:
-                new_cg_tags.append(tag)
-        if new_cg_tags:
-            for tag in new_cg_tags:
-                yield add_tag_issue(f"adding ISSN tag {tag} from JSTOR", cg, tag)
+            if not cg.matches_metadata_title(journal_name):
+                yield LintIssue(
+                    f"JSTOR journal name {journal_name!r} does not match citation group {cg.name!r}",
+                    subcode="journal",
+                )
+            else:
+                pairs = [
+                    (kind, value)
+                    for kind, field in (
+                        (ISSNKind.print, "identifiers_print_issn"),
+                        (ISSNKind.electronic, "identifiers_online_issn"),
+                    )
+                    if (value := row.get(field))
+                ]
+                pairs = _filter_ignored_issns(cg, pairs, ISSNSource.jstor, journal_name)
+                for issue in _infer_issn_tags(cg, pairs, source=ISSNSource.jstor):
+                    yield (
+                        replace(issue, subcode="issn")
+                        if isinstance(issue, LintIssue)
+                        else LintIssue(issue, subcode="issn")
+                    )
     # Title
     if art.title:
         jt = (row.get("title") or "").strip()
@@ -1881,9 +2102,14 @@ def verify_jstor(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
             if art_t and jt_s and art_t != jt_s:
                 dist = Levenshtein.distance(art_t, jt_s)
                 norm = dist / (len(art_t) + len(jt_s) + 1)
-                if not LINT.is_ignoring_lint(art, "verify_jstor"):
+                if cfg.interactive and not LINT.is_ignoring_lint(
+                    art, "verify_jstor:title"
+                ):
                     getinput.diff_strings(art_t, jt_s)
-                yield f"JSTOR title mismatch (norm_dist={norm:.2f}): {jt!r}"
+                yield LintIssue(
+                    f"JSTOR title mismatch (norm_dist={norm:.2f}): {jt!r}",
+                    subcode="title",
+                )
     # Published date -> PublicationDate tag
     pub_date = (row.get("published_date") or "").strip()
     if pub_date:
@@ -1898,7 +2124,7 @@ def verify_jstor(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         if not has_same:
             tag = ArticleTag.PublicationDate(DateSource.jstor, pub_date)
             msg = f"adding PublicationDate {pub_date} from JSTOR"
-            yield add_tag_issue(msg, art, tag)
+            yield add_tag_issue(msg, art, tag, subcode="publication_date")
 
 
 @LINT.add("find_jstor", required_resources={LintResource.SLOW})
@@ -2616,13 +2842,55 @@ def dupe_lsid_article(art: Article) -> str | None:
     return art.get_identifier(ArticleTag.LSID)
 
 
+def _journal_candidate_ids(
+    rows: Iterable[tuple[int, int, str | None, str | None, str | None]],
+) -> set[int]:
+    # All four keys require the same journal and volume. CitationGroup names
+    # are unique. Matching either nonempty page is enough for title/page;
+    # the older checks can also match two papers with no pages at all.
+    first: dict[tuple[int, str | None, str, str | None], int] = {}
+    candidates: set[int] = set()
+    for article_id, journal, volume, start, end in rows:
+        for field, page in (("start", start), ("end", end)):
+            if not page and (start or end):
+                continue
+            previous = first.setdefault((journal, volume, field, page), article_id)
+            if previous != article_id:
+                candidates.update((previous, article_id))
+    return candidates
+
+
+class _JournalDuplicateCandidates:
+    """Share the candidate scan across the four journal duplicate checks."""
+
+    def __iter__(self) -> Iterator[Article]:
+        return iter(self.get())
+
+    @staticmethod
+    @functools.cache
+    def get() -> list[Article]:
+        query = Article.select_valid().filter(
+            Article.type == ArticleType.JOURNAL,
+            Article.kind != ArticleKind.alternative_version,
+            Article.citation_group != None,
+        )
+        sql, params = query.stringify(
+            "id, citation_group_id, volume, start_page, end_page"
+        )
+        ids = _journal_candidate_ids(Article.clirm.select(sql, params))
+        return [
+            art
+            for batch in batched(sorted(ids), 500, strict=False)
+            for art in query.filter(Article.id.is_in(batch))
+        ]
+
+
+_JOURNAL_CANDIDATES = _JournalDuplicateCandidates()
+LINT.cache_clearers.append(_JOURNAL_CANDIDATES.get.cache_clear)
+
+
 @LINT.add_duplicate_finder(
-    "dupe_journal",
-    query=Article.select_valid().filter(
-        Article.type == ArticleType.JOURNAL,
-        Article.kind != ArticleKind.alternative_version,
-    ),
-    interactive_fixer=dupe_fixer,
+    "dupe_journal", query=_JOURNAL_CANDIDATES, interactive_fixer=dupe_fixer
 )
 def dupe_journal(art: Article) -> tuple[object, ...] | None:
     if art.kind == ArticleKind.alternative_version:
@@ -2647,12 +2915,7 @@ def dupe_journal(art: Article) -> tuple[object, ...] | None:
 
 
 @LINT.add_duplicate_finder(
-    "dupe_journal_title",
-    query=Article.select_valid().filter(
-        Article.type == ArticleType.JOURNAL,
-        Article.kind != ArticleKind.alternative_version,
-    ),
-    interactive_fixer=dupe_fixer,
+    "dupe_journal_title", query=_JOURNAL_CANDIDATES, interactive_fixer=dupe_fixer
 )
 def dupe_journal_with_title(art: Article) -> tuple[object, ...] | None:
     if art.kind == ArticleKind.alternative_version:
@@ -2671,6 +2934,108 @@ def dupe_journal_with_title(art: Article) -> tuple[object, ...] | None:
         art.start_page,
         art.end_page,
     )
+
+
+def _duplicate_authors(art: Article) -> tuple[int, ...]:
+    authors = []
+    for person in art.get_authors():
+        seen = set()
+        while (target := person.get_redirect_target()) is not None:
+            if person.id in seen:
+                return ()
+            seen.add(person.id)
+            person = target
+        if person.is_invalid() or person.family_name == "Anonymous":
+            return ()
+        authors.append(person.id)
+    return tuple(authors)
+
+
+def _duplicate_title(art: Article) -> tuple[str, str] | None:
+    if not art.title or not (title := helpers.simplify_string(art.title)):
+        return None
+    # simplify_string discards leading numbers, which may distinguish installments.
+    leading = re.match(r"^\d+", art.title)
+    return (leading.group() if leading else "", title)
+
+
+def _eligible_duplicate(art: Article, article_type: ArticleType) -> bool:
+    return (
+        art.type is article_type
+        and not art.is_invalid()
+        and art.kind is not ArticleKind.alternative_version
+        and not art.is_in_press()
+        and not art.has_tag(ArticleTag.Incomplete)
+    )
+
+
+def _journal_duplicate_key(art: Article) -> tuple[object, ...] | None:
+    if (
+        not _eligible_duplicate(art, ArticleType.JOURNAL)
+        or art.citation_group is None
+        or not art.volume
+        or not (authors := _duplicate_authors(art))
+    ):
+        return None
+    return (art.citation_group.name, art.volume, authors)
+
+
+def journal_title_page_keys(art: Article) -> Iterable[Hashable]:
+    if not art.start_page and not art.end_page:
+        return
+    if (key := _journal_duplicate_key(art)) is None or (
+        title := _duplicate_title(art)
+    ) is None:
+        return
+    for field in ("start_page", "end_page"):
+        if page := getattr(art, field):
+            yield (*key, title, field, page)
+
+
+dupe_journal_title_pages = LINT.add_multi_duplicate_finder(
+    "dupe_journal_title_pages", query=_JOURNAL_CANDIDATES, interactive_fixer=dupe_fixer
+)(journal_title_page_keys)
+
+
+def journal_author_page_key(art: Article) -> tuple[object, ...] | None:
+    if (
+        not art.start_page
+        or not art.end_page
+        or (key := _journal_duplicate_key(art)) is None
+        or art.has_tag(ArticleTag.PartialPage)
+    ):
+        return None
+    return (*key, art.start_page, art.end_page)
+
+
+def _compatible_issues(left: Article, right: Article) -> bool:
+    return not left.issue or not right.issue or left.issue == right.issue
+
+
+dupe_journal_author_pages = LINT.add_duplicate_finder(
+    "dupe_journal_author_pages",
+    query=_JOURNAL_CANDIDATES,
+    matches=_compatible_issues,
+    interactive_fixer=dupe_fixer,
+)(journal_author_page_key)
+
+
+def thesis_duplicate_key(art: Article) -> tuple[object, ...] | None:
+    if (
+        not _eligible_duplicate(art, ArticleType.THESIS)
+        or (title := _duplicate_title(art)) is None
+        or not (authors := _duplicate_authors(art))
+        or not (year := art.get_year_only())
+    ):
+        return None
+    return (title, authors, year)
+
+
+dupe_thesis = LINT.add_duplicate_finder(
+    "dupe_thesis",
+    query=Article.select_valid().filter(Article.type == ArticleType.THESIS),
+    interactive_fixer=dupe_fixer,
+)(thesis_duplicate_key)
 
 
 def _standardize_url(url: str) -> str:
@@ -2692,7 +3057,11 @@ def get_url_from_doi(doi: str) -> str | None:
     return None
 
 
-@LINT.add("replace_duplicate_url", required_resources={LintResource.SLOW})
+@LINT.add(
+    "replace_duplicate_url",
+    requires_network=True,
+    required_resources={LintResource.SLOW},
+)
 def replace_duplicate_url(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     if art.url is None:
         if art.doi is not None:
@@ -2711,11 +3080,11 @@ def replace_duplicate_url(art: Article, cfg: LintConfig) -> Iterable[LintResult]
             yield field_issue(message, art, "url", None)
 
 
-@LINT.add("data_from_doi", requires_network=True)
+@LINT.add("data_from_doi", requires_network=True, requires_subcode=True)
 def data_from_doi(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     if art.doi is None or art.has_tag(ArticleTag.GeneralDOI):
         return
-    data = models.article.api_data.expand_doi_json(art.doi)
+    data = models.article.api_data.expand_doi_json(art.doi, raise_on_error=True)
     if not data:
         return
     new_tags = [tag for tag in data["tags"] if tag not in art.tags]
@@ -2725,22 +3094,29 @@ def data_from_doi(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         # dates still provide direct evidence for their independently stored dates.
         for tag in new_tags:
             if isinstance(tag, ArticleTag.PublicationDate):
-                yield add_tag_issue(f"adding tag {tag} from DOI", art, tag)
+                yield add_tag_issue(
+                    f"adding tag {tag} from DOI", art, tag, subcode="publication_date"
+                )
         return
-    yield from _check_doi_title(art, data)
+    yield from _check_doi_title(art, data, cfg)
     yield from _check_doi_volume(art, data)
-    yield from _check_doi_issue(art, data, cfg)
+    yield from _check_doi_issue(art, data)
     yield from _check_doi_start_page(art, data)
     yield from _check_doi_end_page(art, data)
-    yield from _check_doi_article_number(art, data, cfg)
-    yield from _check_doi_isbn(art, data, cfg)
+    yield from _check_doi_article_number(art, data)
+    yield from _check_doi_isbn(art, data)
     if data.get("isbn") and art.get_identifier(ArticleTag.ISBN) is None:
         isbn_tag = ArticleTag.ISBN(data["isbn"])
         if isbn_tag not in new_tags:
             new_tags.append(isbn_tag)
-    if new_tags:
-        for tag in new_tags:
-            yield add_tag_issue(f"adding tag {tag} from DOI", art, tag)
+    for tag in new_tags:
+        if isinstance(tag, ArticleTag.PublicationDate):
+            subcode = "publication_date"
+        elif isinstance(tag, ArticleTag.ISBN):
+            subcode = "isbn"
+        else:
+            subcode = "tags"
+        yield add_tag_issue(f"adding tag {tag} from DOI", art, tag, subcode=subcode)
     yield from _check_doi_authors(art, data, cfg)
 
 
@@ -2793,10 +3169,7 @@ def _family_name_variants(person: Person) -> set[str]:
             person.tags, models.tags.PersonTag.TransliteratedFamilyName
         )
     )
-    if person.naming_convention in (
-        NamingConvention.russian,
-        NamingConvention.ukrainian,
-    ):
+    if person.naming_convention in TRANSLITERATED_NAMING_CONVENTIONS:
         names.add(person.get_transliterated_family_name())
     variants = {_normalized_author_name_part(name) for name in names}
     if person.naming_convention is NamingConvention.pinyin and "lu" in variants:
@@ -2809,6 +3182,10 @@ def _initial_variants(person: Person | VirtualPerson) -> set[str]:
     variants: set[str] = set()
     if initials := get_initials(person):
         variants.add(_normalized_author_name_part(initials).replace(".", ""))
+        if person.naming_convention is NamingConvention.bulgarian:
+            variants.add(
+                _normalized_author_name_part(helpers.romanize_bulgarian(initials))
+            )
     if person.given_names:
         significant_names = " ".join(
             part
@@ -2844,6 +3221,8 @@ def _full_name_tokens(person: Person | VirtualPerson) -> list[str]:
         )
         if part
     )
+    if person.naming_convention is NamingConvention.bulgarian:
+        text = helpers.romanize_bulgarian(text)
     return [
         _normalized_author_name_part(part) for part in re.split(r"[\s-]+", text) if part
     ]
@@ -2887,9 +3266,12 @@ def _has_abbreviated_name_part(person: Person | VirtualPerson) -> bool:
 def _given_name_tokens(person: Person | VirtualPerson) -> list[str]:
     if not person.given_names:
         return []
+    given_names = person.given_names
+    if person.naming_convention is NamingConvention.bulgarian:
+        given_names = helpers.romanize_bulgarian(given_names)
     return [
         _normalized_author_name_part(part)
-        for part in re.split(r"[\s-]+", person.given_names)
+        for part in re.split(r"[\s-]+", given_names)
         if part and part.strip(".,").casefold() not in _GIVEN_NAME_PARTICLES
     ]
 
@@ -3269,6 +3651,7 @@ def infer_author_orcids_from_orcid(
     "data_from_orcid",
     required_resources={LintResource.NETWORK, LintResource.SLOW},
     disabled=True,
+    requires_subcode=True,
 )
 def data_from_orcid(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     """Compare title and year with consistent public ORCID work summaries.
@@ -3324,10 +3707,11 @@ def data_from_orcid(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         and len(titles_by_normalized) == 1
     ):
         ((_, display_titles),) = titles_by_normalized.items()
-        yield (
+        yield LintIssue(
             f"title mismatch: {sorted(display_titles)!r} "
             f"({evidence_description}) vs. "
-            f"{art.title} (article)"
+            f"{art.title} (article)",
+            subcode="title",
         )
 
     years = {
@@ -3337,13 +3721,16 @@ def data_from_orcid(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     }
     article_year = art.valid_numeric_year()
     if article_year is not None and len(years) == 1 and article_year not in years:
-        yield (
+        yield LintIssue(
             f"year mismatch: {next(iter(years))} ({evidence_description}) vs. "
-            f"{article_year} (article)"
+            f"{article_year} (article)",
+            subcode="year",
         )
 
 
-def _check_doi_title(art: Article, data: dict[str, Any]) -> Iterable[str]:
+def _check_doi_title(
+    art: Article, data: dict[str, Any], cfg: LintConfig
+) -> Iterable[LintIssue]:
     if "title" not in data or art.title is None:
         return
     title = data["title"]
@@ -3377,12 +3764,15 @@ def _check_doi_title(art: Article, data: dict[str, Any]) -> Iterable[str]:
         and simplified_doi.startswith(simplified_art)
     ):
         return
-    if not LINT.is_ignoring_lint(art, "data_from_doi"):
+    if cfg.interactive and not LINT.is_ignoring_lint(art, "data_from_doi:title"):
         getinput.diff_strings(simplified_doi, simplified_art)
-    yield f"title mismatch: {data['title']} (DOI) vs. {art.title} (article)"
+    yield LintIssue(
+        f"title mismatch: {data['title']} (DOI) vs. {art.title} (article)",
+        subcode="title",
+    )
 
 
-def _check_doi_volume(art: Article, data: dict[str, Any]) -> Iterable[str]:
+def _check_doi_volume(art: Article, data: dict[str, Any]) -> Iterable[LintIssue]:
     if (
         not data.get("volume")
         or art.volume is None
@@ -3397,18 +3787,19 @@ def _check_doi_volume(art: Article, data: dict[str, Any]) -> Iterable[str]:
     # Probably a totally different convention
     if abs(int(data["volume"]) - int(art.volume)) > 1000:
         return
-    yield f"volume mismatch: {data['volume']} (DOI) vs. {art.volume} (article)"
+    yield LintIssue(
+        f"volume mismatch: {data['volume']} (DOI) vs. {art.volume} (article)",
+        subcode="volume",
+    )
 
 
-def _check_doi_issue(
-    art: Article, data: dict[str, Any], cfg: LintConfig
-) -> Iterable[LintResult]:
+def _check_doi_issue(art: Article, data: dict[str, Any]) -> Iterable[LintIssue]:
     if not data.get("issue"):
         return
     if art.issue is None:
         if not should_not_have_issue(art):
             message = f"adding issue {data['issue']} from DOI"
-            yield field_issue(message, art, "issue", data["issue"])
+            yield field_issue(message, art, "issue", data["issue"], subcode="issue")
         return
     doi_issue = data["issue"].replace("/", "-").replace("–", "-")
     if doi_issue == "1":
@@ -3420,10 +3811,13 @@ def _check_doi_issue(
     # Probably a totally different convention
     if abs(int(doi_issue) - int(art.issue)) > 10:
         return
-    yield f"issue mismatch: {data['issue']} (DOI) vs. {art.issue} (article)"
+    yield LintIssue(
+        f"issue mismatch: {data['issue']} (DOI) vs. {art.issue} (article)",
+        subcode="issue",
+    )
 
 
-def _check_doi_start_page(art: Article, data: dict[str, Any]) -> Iterable[str]:
+def _check_doi_start_page(art: Article, data: dict[str, Any]) -> Iterable[LintIssue]:
     if not data.get("start_page") or art.start_page is None:
         return
     if not data["start_page"].isnumeric():
@@ -3432,10 +3826,13 @@ def _check_doi_start_page(art: Article, data: dict[str, Any]) -> Iterable[str]:
         return
     if data["start_page"] == data.get("end_page") and art.start_page != art.end_page:
         return
-    yield f"start page mismatch: {data['start_page']} (DOI) vs. {art.start_page} (article)"
+    yield LintIssue(
+        f"start page mismatch: {data['start_page']} (DOI) vs. {art.start_page} (article)",
+        subcode="start_page",
+    )
 
 
-def _check_doi_end_page(art: Article, data: dict[str, Any]) -> Iterable[str]:
+def _check_doi_end_page(art: Article, data: dict[str, Any]) -> Iterable[LintIssue]:
     if not data.get("end_page") or art.start_page is None:
         return
     if data["end_page"] == 1 or not data["end_page"].isnumeric():
@@ -3444,26 +3841,36 @@ def _check_doi_end_page(art: Article, data: dict[str, Any]) -> Iterable[str]:
         return
     if data.get("start_page") == data["end_page"] and art.start_page != art.end_page:
         return
-    yield f"end page mismatch: {data['end_page']} (DOI) vs. {art.end_page} (article)"
+    yield LintIssue(
+        f"end page mismatch: {data['end_page']} (DOI) vs. {art.end_page} (article)",
+        subcode="end_page",
+    )
 
 
 def _check_doi_article_number(
-    art: Article, data: dict[str, Any], cfg: LintConfig
-) -> Iterable[LintResult]:
+    art: Article, data: dict[str, Any]
+) -> Iterable[LintIssue]:
     if not data.get("article_number"):
         return
     if art.article_number is None:
         message = f"adding article number {data['article_number']} from DOI"
-        yield field_issue(message, art, "article_number", data["article_number"])
+        yield field_issue(
+            message,
+            art,
+            "article_number",
+            data["article_number"],
+            subcode="article_number",
+        )
     elif data["article_number"] != art.article_number and not re.fullmatch(
         rf"(e|[a-z]+\.){re.escape(data["article_number"])}", art.article_number
     ):
-        yield f"article number mismatch: {data['article_number']} (DOI) vs. {art.article_number} (article)"
+        yield LintIssue(
+            f"article number mismatch: {data['article_number']} (DOI) vs. {art.article_number} (article)",
+            subcode="article_number",
+        )
 
 
-def _check_doi_isbn(
-    art: Article, data: dict[str, Any], cfg: LintConfig
-) -> Iterable[str]:
+def _check_doi_isbn(art: Article, data: dict[str, Any]) -> Iterable[LintIssue]:
     if "isbn" not in data or not data["isbn"]:
         return
     existing = art.get_identifier(ArticleTag.ISBN)
@@ -3472,7 +3879,10 @@ def _check_doi_isbn(
     existing_cleaned = existing.replace("-", "").replace(" ", "")
     new_cleaned = data["isbn"].replace("-", "").replace(" ", "")
     if existing_cleaned != new_cleaned:
-        yield f"ISBN mismatch: {data['isbn']} (DOI) vs. {existing} (article)"
+        yield LintIssue(
+            f"ISBN mismatch: {data['isbn']} (DOI) vs. {existing} (article)",
+            subcode="isbn",
+        )
 
 
 def _check_doi_authors(
@@ -3483,20 +3893,68 @@ def _check_doi_authors(
     doi_authors = data["author_tags"]
     if len(doi_authors) != len(art.author_tags):
         return
-    new_authors = []
+    new_authors: list[AuthorTag] = []
+    new_people: dict[int, VirtualPerson] = {}
     for doi_author, tag in zip(doi_authors, art.author_tags, strict=True):
         art_author = tag.person
         if is_more_specific_than(doi_author, art_author):
-            new_authors.append(
-                AuthorTag.Author(_resolve_doi_author_person(doi_author, art_author))
-            )
+            candidate = doi_author.find_reusable_person()
+            if candidate is None:
+                new_people[len(new_authors)] = doi_author
+                new_authors.append(tag)
+            else:
+                new_authors.append(
+                    AuthorTag.Author(
+                        _canonical_doi_author_person(candidate, art_author)
+                    )
+                )
         else:
             new_authors.append(tag)
-    if new_authors == list(art.author_tags):
-        return
     message = "updating authors from DOI"
-    getinput.print_diff(art.author_tags, new_authors)
-    yield field_issue(message, art, "author_tags", tuple(new_authors))
+    if new_people:
+        yield LintIssue(
+            message,
+            subcode="authors",
+            fix=LintFix((
+                _UpdateDoiAuthors(
+                    art,
+                    tuple(art.author_tags),
+                    tuple(new_authors),
+                    tuple(new_people.items()),
+                ),
+            )),
+        )
+    elif new_authors != list(art.author_tags):
+        if cfg.interactive and not LINT.is_ignoring_lint(art, "data_from_doi:authors"):
+            getinput.print_diff(art.author_tags, new_authors)
+        yield field_issue(
+            message, art, "author_tags", tuple(new_authors), subcode="authors"
+        )
+
+
+@dataclass(frozen=True)
+class _UpdateDoiAuthors:
+    target: Article
+    expected: tuple[AuthorTag, ...]
+    updated: tuple[AuthorTag, ...]
+    new_people: tuple[tuple[int, VirtualPerson], ...]
+
+    @property
+    def is_virtual_safe(self) -> bool:
+        return False
+
+    def validate(self) -> bool:
+        if tuple(self.target.author_tags) != self.expected:
+            raise LintFixError(f"{self.target}: authors changed before DOI autofix")
+        return True
+
+    def apply(self) -> None:
+        tags = list(self.updated)
+        for index, name in self.new_people:
+            tags[index] = AuthorTag.Author(
+                _resolve_doi_author_person(name, tags[index].person)
+            )
+        self.target.author_tags = tuple(tags)  # type: ignore[assignment]
 
 
 def _resolve_doi_author_person(doi_author: VirtualPerson, current: Person) -> Person:
@@ -3506,7 +3964,10 @@ def _resolve_doi_author_person(doi_author: VirtualPerson, current: Person) -> Pe
     current canonical Person. Returning that spelling made the DOI lint recreate
     references to redirects on every run.
     """
-    candidate = doi_author.create_person()
+    return _canonical_doi_author_person(doi_author.create_person(), current)
+
+
+def _canonical_doi_author_person(candidate: Person, current: Person) -> Person:
     seen: set[int] = set()
     while candidate.type in (PersonType.hard_redirect, PersonType.soft_redirect):
         if candidate.id in seen or candidate.target is None:
@@ -3544,7 +4005,7 @@ def infer_pmid(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     yield add_tag_issue(message, art, ArticleTag.PMID(pmid))
 
 
-@LINT.add("data_from_pubmed", requires_network=True)
+@LINT.add("data_from_pubmed", requires_network=True, requires_subcode=True)
 def data_from_pubmed(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     """Compare article data against PubMed (via ESummary) when PMID is present.
 
@@ -3555,9 +4016,12 @@ def data_from_pubmed(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         return
     data = models.article.api_data.expand_pubmed_json(pmid)
     if not data:
-        return
+        raise LintIncomplete(f"no usable PubMed metadata for PMID {pmid}")
     if data.get("doi") and art.doi and data["doi"].casefold() != art.doi.casefold():
-        yield f"DOI mismatch: {data['doi']} (PubMed) vs. {art.doi} (article)"
+        yield LintIssue(
+            f"DOI mismatch: {data['doi']} (PubMed) vs. {art.doi} (article)",
+            subcode="doi",
+        )
         return
     # Title
     if data.get("title") and art.title:
@@ -3586,9 +4050,14 @@ def data_from_pubmed(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
             .replace("'", "")
         )
         if simplified_src and simplified_art not in options:
-            if not LINT.is_ignoring_lint(art, "data_from_pubmed"):
+            if cfg.interactive and not LINT.is_ignoring_lint(
+                art, "data_from_pubmed:title"
+            ):
                 getinput.diff_strings(simplified_src, simplified_art)
-            yield f"title mismatch: {pubmed_title} (PubMed) vs. {art.title} (article)"
+            yield LintIssue(
+                f"title mismatch: {pubmed_title} (PubMed) vs. {art.title} (article)",
+                subcode="title",
+            )
     # Journal
     if data.get("journal") and art.citation_group is not None:
         pubmed_journal = data["journal"].casefold()
@@ -3598,7 +4067,16 @@ def data_from_pubmed(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         if not pubmed_journal.startswith(
             article_journal
         ) and not pubmed_journal.endswith(pubmed_journal):
-            yield f"journal mismatch: {data['journal']} (PubMed) vs. {art.citation_group.name} (article)"
+            yield LintIssue(
+                f"journal mismatch: {data['journal']} (PubMed) vs. {art.citation_group.name} (article)",
+                subcode="journal",
+            )
+    yield from _check_pubmed_pmc_fields(art, data, "PubMed")
+
+
+def _check_pubmed_pmc_fields(
+    art: Article, data: dict[str, Any], provider: str
+) -> Iterable[LintIssue]:
     # Volume
     if data.get("volume") and art.volume is not None:
         if (
@@ -3607,13 +4085,16 @@ def data_from_pubmed(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
             and art.volume.isnumeric()
         ):
             if abs(int(data["volume"]) - int(art.volume)) <= 1000:
-                yield f"volume mismatch: {data['volume']} (PubMed) vs. {art.volume} (article)"
+                yield LintIssue(
+                    f"volume mismatch: {data['volume']} ({provider}) vs. {art.volume} (article)",
+                    subcode="volume",
+                )
     # Issue (autofix if missing and appropriate)
     if data.get("issue"):
         if art.issue is None:
             if not should_not_have_issue(art):
-                message = f"adding issue {data['issue']} from PubMed"
-                yield field_issue(message, art, "issue", data["issue"])
+                message = f"adding issue {data['issue']} from {provider}"
+                yield field_issue(message, art, "issue", data["issue"], subcode="issue")
         else:
             src_issue = data["issue"].replace("/", "-").replace("–", "-")
             if (
@@ -3623,32 +4104,39 @@ def data_from_pubmed(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
                 and art.issue.isnumeric()
             ):
                 if abs(int(src_issue) - int(art.issue)) <= 10:
-                    yield f"issue mismatch: {data['issue']} (PubMed) vs. {art.issue} (article)"
+                    yield LintIssue(
+                        f"issue mismatch: {data['issue']} ({provider}) vs. {art.issue} (article)",
+                        subcode="issue",
+                    )
 
     if data.get("start_page") and art.start_page is not None:
         sp = data["start_page"]
         if sp.isnumeric() and sp.lstrip("0") != art.start_page:
             if not (data.get("end_page") == sp and art.start_page != art.end_page):
-                yield (
-                    f"start page mismatch: {sp} (PubMed) vs. {art.start_page} (article)"
+                yield LintIssue(
+                    f"start page mismatch: {sp} ({provider}) vs. {art.start_page} (article)",
+                    subcode="start_page",
                 )
 
     if data.get("end_page") and art.end_page is not None:
         ep = data["end_page"]
         if ep.isnumeric() and ep != "1" and ep.lstrip("0") != art.end_page:
             if not (data.get("start_page") == ep and art.start_page != art.end_page):
-                yield f"end page mismatch: {ep} (PubMed) vs. {art.end_page} (article)"
+                yield LintIssue(
+                    f"end page mismatch: {ep} ({provider}) vs. {art.end_page} (article)",
+                    subcode="end_page",
+                )
 
     if (
         data.get("doi")
         and not art.doi
         and models.article.api_data.is_doi_valid(data["doi"])
     ):
-        message = f"adding DOI {data['doi']} from PubMed"
-        yield field_issue(message, art, "doi", data["doi"])
+        message = f"adding DOI {data['doi']} from {provider}"
+        yield field_issue(message, art, "doi", data["doi"], subcode="doi")
 
 
-@LINT.add("data_from_pmc", requires_network=True)
+@LINT.add("data_from_pmc", requires_network=True, requires_subcode=True)
 def data_from_pmc(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     """Compare article data against PMC (via Europe PMC) when PMCID is present."""
     pmc = art.get_identifier(ArticleTag.PMC)
@@ -3656,9 +4144,11 @@ def data_from_pmc(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         return
     data = models.article.api_data.expand_pmc_json(pmc)
     if not data:
-        return
+        raise LintIncomplete(f"no usable PMC metadata for PMCID {pmc}")
     if data.get("doi") and art.doi and data["doi"].casefold() != art.doi.casefold():
-        yield f"DOI mismatch: {data['doi']} (PMC) vs. {art.doi} (article)"
+        yield LintIssue(
+            f"DOI mismatch: {data['doi']} (PMC) vs. {art.doi} (article)", subcode="doi"
+        )
         return
     # Title
     if data.get("title") and art.title:
@@ -3669,61 +4159,22 @@ def data_from_pmc(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
             "*"
         )
         if simplified_src and simplified_src != simplified_art:
-            if not LINT.is_ignoring_lint(art, "data_from_pmc"):
-                getinput.diff_strings(simplified_src, simplified_art)
-            yield f"title mismatch: {data['title']} (PMC) vs. {art.title} (article)"
-    # Skip journal, PMC often shows abbreviated journal names
-    # Volume
-    if data.get("volume") and art.volume is not None:
-        if (
-            data["volume"].lstrip("0") != art.volume
-            and data["volume"].isnumeric()
-            and art.volume.isnumeric()
-        ):
-            if abs(int(data["volume"]) - int(art.volume)) <= 1000:
-                yield f"volume mismatch: {data['volume']} (PMC) vs. {art.volume} (article)"
-    # Issue (autofix if missing and appropriate)
-    if data.get("issue"):
-        if art.issue is None:
-            if not should_not_have_issue(art):
-                message = f"adding issue {data['issue']} from PMC"
-                yield field_issue(message, art, "issue", data["issue"])
-        else:
-            src_issue = data["issue"].replace("/", "-").replace("–", "-")
-            if (
-                src_issue != "1"
-                and src_issue.lstrip("0") != art.issue
-                and src_issue.isnumeric()
-                and art.issue.isnumeric()
+            if cfg.interactive and not LINT.is_ignoring_lint(
+                art, "data_from_pmc:title"
             ):
-                if abs(int(src_issue) - int(art.issue)) <= 10:
-                    yield f"issue mismatch: {data['issue']} (PMC) vs. {art.issue} (article)"
-    # Start page
-    if data.get("start_page") and art.start_page is not None:
-        sp = data["start_page"]
-        if sp.isnumeric() and sp.lstrip("0") != art.start_page:
-            if not (data.get("end_page") == sp and art.start_page != art.end_page):
-                yield f"start page mismatch: {sp} (PMC) vs. {art.start_page} (article)"
-    # End page
-    if data.get("end_page") and art.end_page is not None:
-        ep = data["end_page"]
-        if ep.isnumeric() and ep != "1" and ep.lstrip("0") != art.end_page:
-            if not (data.get("start_page") == ep and art.start_page != art.end_page):
-                yield f"end page mismatch: {ep} (PMC) vs. {art.end_page} (article)"
-    # DOI (optional gentle add if missing)
-    if (
-        data.get("doi")
-        and not art.doi
-        and models.article.api_data.is_doi_valid(data["doi"])
-    ):
-        message = f"adding DOI {data['doi']} from PMC"
-        yield field_issue(message, art, "doi", data["doi"])
+                getinput.diff_strings(simplified_src, simplified_art)
+            yield LintIssue(
+                f"title mismatch: {data['title']} (PMC) vs. {art.title} (article)",
+                subcode="title",
+            )
+    # Skip journal, PMC often shows abbreviated journal names
+    yield from _check_pubmed_pmc_fields(art, data, "PMC")
     # PMID (optional add if present and missing)
     if not art.get_identifier(ArticleTag.PMID):
         for tag in data.get("tags", []) or []:
             if isinstance(tag, ArticleTag.PMID):
                 message = f"adding PMID {tag.text} from PMC"
-                yield add_tag_issue(message, art, tag)
+                yield add_tag_issue(message, art, tag, subcode="pmid")
 
 
 @LINT.add("infer_pmc", requires_network=True)
@@ -3769,29 +4220,37 @@ def infer_pmc(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     yield add_tag_issue(message, art, ArticleTag.PMC(pmcid))
 
 
-def _check_zoobank_year(art: Article, data: dict[str, Any]) -> Iterable[str]:
+def _check_zoobank_year(art: Article, data: dict[str, Any]) -> Iterable[LintIssue]:
     if not data.get("year"):
         return
     zoobank_year = data["year"]
     if zoobank_year.isnumeric():
         art_year = art.numeric_year()
         if abs(int(zoobank_year) - (art_year or 0)) > 1:
-            yield f"year mismatch: {zoobank_year} (Zoobank) vs. {art_year} (article)"
+            yield LintIssue(
+                f"year mismatch: {zoobank_year} (Zoobank) vs. {art_year} (article)",
+                subcode="year",
+            )
     elif zoobank_year != str(art.numeric_year()):
-        yield f"year mismatch: {zoobank_year} (Zoobank) vs. {art.numeric_year()} (article)"
+        yield LintIssue(
+            f"year mismatch: {zoobank_year} (Zoobank) vs. {art.numeric_year()} (article)",
+            subcode="year",
+        )
 
 
-@LINT.add("data_from_zoobank", requires_network=True)
-def data_from_zoobank(art: Article, cfg: LintConfig) -> Iterable[str]:
+@LINT.add("data_from_zoobank", requires_network=True, requires_subcode=True)
+def data_from_zoobank(art: Article, cfg: LintConfig) -> Iterable[LintIssue]:
     if art.kind is ArticleKind.alternative_version:
         return
+    incomplete = False
     for tag in art.get_tags(art.tags, ArticleTag.LSID):
         lsid = tag.text
         try:
             data = zoobank.get_zoobank_data_for_article(lsid)
         except requests.RequestException, zoobank.ZooBankUnavailableError:
             # ZooBank is intermittently unavailable and may return a crawler-
-            # verification page instead of API data. Skip network failures.
+            # verification page instead of API data. Keep checking other LSIDs.
+            incomplete = True
             continue
 
         yield from _check_zoobank_year(art, data)
@@ -3804,15 +4263,23 @@ def data_from_zoobank(art: Article, cfg: LintConfig) -> Iterable[str]:
                 art.title, clean_words=False
             ).rstrip("*")
             if simplified_src and simplified_src != simplified_art:
-                if not LINT.is_ignoring_lint(art, "data_from_zoobank"):
+                if cfg.interactive and not LINT.is_ignoring_lint(
+                    art, "data_from_zoobank:title"
+                ):
                     getinput.diff_strings(simplified_src, simplified_art)
-                yield f"title mismatch: {data['title']} (Zoobank) vs. {art.title} (article)"
+                yield LintIssue(
+                    f"title mismatch: {data['title']} (Zoobank) vs. {art.title} (article)",
+                    subcode="title",
+                )
 
         if data.get("volume") and art.volume:
             if data["volume"].lstrip("0") != art.volume and not (
                 art.volume.isnumeric() and not data["volume"].isnumeric()
             ):
-                yield f"volume mismatch: {data['volume']} (Zoobank) vs. {art.volume} (article)"
+                yield LintIssue(
+                    f"volume mismatch: {data['volume']} (Zoobank) vs. {art.volume} (article)",
+                    subcode="volume",
+                )
 
         if data.get("number") and art.issue:
             if (
@@ -3820,14 +4287,23 @@ def data_from_zoobank(art: Article, cfg: LintConfig) -> Iterable[str]:
                 and not (art.issue.isnumeric() and not data["number"].isnumeric())
                 and data["number"] != art.article_number
             ):
-                yield f"issue mismatch: {data['number']} (Zoobank) vs. {art.issue} (article)"
+                yield LintIssue(
+                    f"issue mismatch: {data['number']} (Zoobank) vs. {art.issue} (article)",
+                    subcode="issue",
+                )
 
         if data.get("startpage") and art.start_page:
             if data["startpage"].lstrip("0") != art.start_page:
-                yield f"start page mismatch: {data['startpage']} (Zoobank) vs. {art.start_page} (article)"
+                yield LintIssue(
+                    f"start page mismatch: {data['startpage']} (Zoobank) vs. {art.start_page} (article)",
+                    subcode="start_page",
+                )
         if data.get("endpage") and art.end_page:
             if data["endpage"].lstrip("0") != art.end_page:
-                yield f"end page mismatch: {data['endpage']} (Zoobank) vs. {art.end_page} (article)"
+                yield LintIssue(
+                    f"end page mismatch: {data['endpage']} (Zoobank) vs. {art.end_page} (article)",
+                    subcode="end_page",
+                )
 
         if data.get("referencetype") == "Journal Article":
             journal_name = data.get("parentreference")
@@ -3839,9 +4315,16 @@ def data_from_zoobank(art: Article, cfg: LintConfig) -> Iterable[str]:
                     art.citation_group.name, clean_words=False
                 )
                 if simplified_src and simplified_art not in simplified_src:
-                    if not LINT.is_ignoring_lint(art, "data_from_zoobank"):
+                    if cfg.interactive and not LINT.is_ignoring_lint(
+                        art, "data_from_zoobank:journal"
+                    ):
                         getinput.diff_strings(simplified_src, simplified_art)
-                    yield f"journal mismatch: {journal_name} (Zoobank) vs. {art.citation_group.name} (article)"
+                    yield LintIssue(
+                        f"journal mismatch: {journal_name} (Zoobank) vs. {art.citation_group.name} (article)",
+                        subcode="journal",
+                    )
+    if incomplete:
+        raise LintIncomplete("at least one ZooBank reference could not be checked")
 
 
 @LINT.add("raw_page_regex", required_resources={LintResource.SLOW})
@@ -3927,12 +4410,6 @@ def lint_referenced_text(text: str, prefix: str = "") -> Generator[str, None, st
     return text
 
 
-class ISSNKind(enum.Enum):
-    print = 1
-    electronic = 2
-    other = 3
-
-
 def get_issns(
     doi: str, *, verbose: bool = False
 ) -> tuple[str, list[tuple[ISSNKind, str]]] | None:
@@ -3965,7 +4442,7 @@ def get_issns(
     for issn in raw_issns:
         if issn not in seen_issns:
             pairs.append((ISSNKind.other, issn))
-    return journal, pairs
+    return html.unescape(journal), pairs
 
 
 def get_cg_by_name(name: str) -> CitationGroup | None:
@@ -3988,60 +4465,96 @@ def cg_matches(journal_name: str, cg: CitationGroup) -> bool:
     return False
 
 
-@LINT.add("infer_issn")
-def infer_issn(art: Article, cfg: LintConfig) -> Iterable[str]:
-    if art.type is not ArticleType.JOURNAL:
-        return
-    if art.doi is None:
+def _filter_ignored_issns(
+    cg: CitationGroup, pairs: list[tuple[ISSNKind, str]], source: ISSNSource, title: str
+) -> list[tuple[ISSNKind, str]]:
+    def normalize_title(value: str) -> str:
+        # Field cleanup escapes hyphens before spaces in some journal titles.
+        value = value.replace("-\\ ", "- ")
+        return unicodedata.normalize("NFC", " ".join(value.split())).casefold()
+
+    normalized_title = normalize_title(title)
+    ignored = {
+        (tag.medium, tag.issn)
+        for tag in cg.get_tags(cg.tags, CitationGroupTag.IgnoreArticleISSN)
+        if tag.source is source and normalize_title(tag.title) == normalized_title
+    }
+    if not ignored:
+        return pairs
+    return [
+        (kind, raw) for kind, raw in pairs if (kind, normalize_issn(raw)) not in ignored
+    ]
+
+
+def _infer_issn_tags(
+    cg: CitationGroup, pairs: Iterable[tuple[ISSNKind, str]], *, source: ISSNSource
+) -> Iterable[LintResult]:
+    source_name = source.label
+    media_by_issn: dict[str, set[ISSNKind]] = defaultdict(set)
+    for kind, raw in pairs:
+        value = normalize_issn(raw)
+        if value is None:
+            yield (
+                f"Ignoring invalid ISSN {raw!r} from {source_name} (format or checksum)"
+            )
+            continue
+        media_by_issn[value].add(kind)
+    for value, media in sorted(media_by_issn.items()):
+        known_media = media - {ISSNKind.other}
+        if not known_media and (
+            CitationGroupTag.ISSN(value) in cg.tags
+            or CitationGroupTag.ISSNOnline(value) in cg.tags
+        ):
+            continue  # Untyped metadata adds no information about an existing ISSN.
+        if len(known_media) != 1:
+            reason = "unknown medium" if not known_media else "conflicting media"
+            yield f"Ignoring ISSN {value} from {source_name}: {reason}"
+            continue
+        kind = next(iter(known_media))
+        tag_type = (
+            CitationGroupTag.ISSNOnline
+            if kind is ISSNKind.electronic
+            else CitationGroupTag.ISSN
+        )
+        opposite_type = (
+            CitationGroupTag.ISSN
+            if kind is ISSNKind.electronic
+            else CitationGroupTag.ISSNOnline
+        )
+        tag = tag_type(value)
+        if opposite_type(value) in cg.tags:
+            yield f"ISSN {value} from {source_name} is {kind.name}, but {cg.name!r} has it under the opposite medium"
+            continue
+        if tag in cg.tags:
+            continue
+        existing = [old.text for old in cg.get_tags(cg.tags, tag_type)]
+        if existing:
+            yield f"ISSN {value} ({kind.name}) from {source_name} differs from {existing} on {cg.name!r}; verify journal identity/title history"
+            continue
+        yield add_tag_issue(f"adding ISSN tag {tag} from {source_name}", cg, tag)
+
+
+@LINT.add("infer_issn", requires_network=True)
+def infer_issn(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
+    if art.type is not ArticleType.JOURNAL or art.doi is None:
         return
     cg = art.citation_group
-    if cg is None:
-        return
-    existing_issn = cg.get_tag(CitationGroupTag.ISSN)
-    existing_issn_online = cg.get_tag(CitationGroupTag.ISSNOnline)
-    if existing_issn or existing_issn_online:
-        if cfg.verbose:
-            print(f"{cg}: ignoring because it has an ISSN")
+    if cg is None or cg.type is not ArticleType.JOURNAL:
         return
     issns = get_issns(art.doi, verbose=cfg.verbose)
     if issns is None:
-        art.maybe_remove_corrupt_doi()
-        if cfg.verbose:
-            print(f"{art}: ignoring because there was no ISSN information")
         return
-    if cfg.verbose:
-        print(f"{art}: got ISSN information {issns}")
     journal_name, pairs = issns
+    pairs = _filter_ignored_issns(cg, pairs, ISSNSource.crossref, journal_name)
     if not pairs:
-        if cfg.verbose:
-            print(f"{art}: no ISSNs")
         return
-    if not cg_matches(journal_name, cg):
+    if not cg.matches_metadata_title(journal_name):
         yield (
             f"Ignoring ISSNs {pairs} because {journal_name!r} (CrossRef)"
             f" does not match {cg.name!r} (citation group)."
         )
-        if cfg.interactive:
-            answer = getinput.yes_no(
-                "Add ISSNs anyway?",
-                default=False,
-                callbacks=art.get_wrapped_adt_callbacks(),
-            )
-            if not answer:
-                return
-        else:
-            return
-    for kind, issn in pairs:
-        if kind is ISSNKind.electronic:
-            tag = CitationGroupTag.ISSNOnline(issn)
-        else:
-            tag = CitationGroupTag.ISSN(issn)
-        if journal_name != cg.name:
-            extra = f" (using name {journal_name})"
-        else:
-            extra = ""
-        print(f"{cg}{extra}: adding tag {tag}")
-        cg.add_tag(tag)
+        return
+    yield from _infer_issn_tags(cg, pairs, source=ISSNSource.crossref)
 
 
 @LINT.add("must_have_doi")

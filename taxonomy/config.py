@@ -23,6 +23,16 @@ class Options(NamedTuple):
     photos_path: Path = Path()
     pdf_text_path: Path = Path()
     item_file_path: Path = Path()
+    launcher_path: Path = Path()
+    library_state_path: Path = Path()
+    library_bucket: str = ""
+    library_region: str = "us-east-1"
+    library_read_profile: str = "hesperomys-library-read"
+    library_archive_profile: str = "hesperomys-library-archive"
+    library_share_profile: str = "hesperomys-library-share"
+    library_dropbox_credentials: Path = Path()
+    library_cache_bytes: int = 300_000_000_000
+    library_min_free_bytes: int = 30 * 1024**3
 
     db_server: str = ""
     db_username: str = ""
@@ -153,7 +163,7 @@ def parse_config_file(filename: Path) -> Options:
         return Options(
             new_path=parse_path(section, "new_path", base_path),
             downloads_path=parse_path(section, "downloads_path", base_path),
-            library_path=parse_path(section, "library_path", base_path),
+            library_path=parse_optional_path(section, "library_path", base_path),
             data_path=parse_path(section, "data_path", base_path),
             parserdata_path=parse_path(section, "parserdata_path", base_path),
             derived_data_filename=parse_path(
@@ -161,7 +171,29 @@ def parse_config_file(filename: Path) -> Options:
             ),
             photos_path=parse_path(section, "photos_path", base_path),
             pdf_text_path=parse_path(section, "pdf_text_path", base_path),
-            item_file_path=parse_path(section, "item_file_path", base_path),
+            item_file_path=parse_optional_path(section, "item_file_path", base_path),
+            launcher_path=parse_optional_path(section, "launcher_path", base_path),
+            library_state_path=parse_optional_path(
+                section, "library_state_path", base_path
+            ),
+            library_bucket=section.get("library_bucket", ""),
+            library_region=section.get("library_region", "us-east-1"),
+            library_read_profile=section.get(
+                "library_read_profile", "hesperomys-library-read"
+            ),
+            library_archive_profile=section.get(
+                "library_archive_profile", "hesperomys-library-archive"
+            ),
+            library_share_profile=section.get(
+                "library_share_profile", "hesperomys-library-share"
+            ),
+            library_dropbox_credentials=parse_optional_path(
+                section, "library_dropbox_credentials", base_path
+            ),
+            library_cache_bytes=int(section.get("library_cache_bytes", "300000000000")),
+            library_min_free_bytes=int(
+                section.get("library_min_free_bytes", str(30 * 1024**3))
+            ),
             db_filename=db_filename,
             urlcache_filename=parse_path(section, "urlcache_filename", base_path),
             search_db_filename=parse_path(section, "search_db_filename", base_path),

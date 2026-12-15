@@ -54,6 +54,28 @@ Articles have the following fields:
     Article's DOI even though that profile belongs to none of the Article's authors.
     Unlike a general lint ignore, this does not suppress other ORCID profiles that may
     later provide valid author evidence for the same Article.
+  - _ItemFile_: The primary text range in an ItemFile, using inclusive, one-based
+    physical PDF positions. A `reference` Article can read and index these pages without
+    owning a separate PDF; its name has no extension and its path is empty.
+  - _AuxiliaryPageRange_: Additional inclusive physical PDF positions in the same
+    ItemFile, usually plates. These nonoverlapping ranges are read after the primary
+    text in physical-page order. Separately published installments are distinct
+    Articles, not auxiliary ranges. Printed bibliographic pagination remains in the
+    usual fields.
+
+## Provider metadata lint ignores
+
+`verify_jstor`, `data_from_doi`, `data_from_zoobank`, `data_from_pubmed`,
+`data_from_pmc`, and the disabled `data_from_orcid` check label findings by field. Use
+the full label from a diagnostic in an `IgnoreLint` tag. For example,
+`verify_jstor:issue` records a discrepancy verified against a printed issue wrapper
+while allowing JSTOR title, ISSN, and publication date checks to run.
+
+If all findings from a complete check share one subcode, autofix narrows the blanket
+ignore to that subcode and keeps its comment. Warnings and proposed autofixes both
+count. When several subcodes are present, the lint lists them for review and keeps the
+blanket ignore active until an editor chooses which fields to ignore. An incomplete
+check keeps existing ignores in place.
 
 ## Publication bounds
 

@@ -19,6 +19,7 @@ from taxonomy.db.constants import (
     PersonType,
     Rank,
     SpeciesGroupType,
+    SpeciesNameKind,
     SpecimenOrgan,
     Status,
 )
@@ -29,6 +30,7 @@ from taxonomy.db.models.person import AuthorTag
 
 from .lint.base import LINT
 from .lint.ce_mapping import infer_included_species, infer_tags_from_mapped_entries
+from .lint.original_name import check_corrected_original_name
 from .lint.other import duplicate_name, parse_date
 from .lint.page_link import infer_bhl_page_id
 from .lint.type_locality import (
@@ -46,6 +48,7 @@ from .lint.type_tags import (
     check_collector_lifespan,
     check_type_specimen_date,
     check_type_tags_for_name,
+    infer_named_after,
 )
 from .lint.variants import (
     _create_name_variant_issue,
@@ -53,6 +56,56 @@ from .lint.variants import (
     take_over_name_issue,
 )
 from .name import Name, NameTag, TypeTag
+from .required_fields import Requiredness, get_type_tag_requiredness
+
+
+@pytest.mark.parametrize(
+    ("name", "rank", "valid"),
+    [
+        ("Equus caballus", Rank.species, True),
+        ("Equus caballus domesticus", Rank.variety, True),
+        ("Equus caballus domesticus arabicus", Rank.subvariety, True),
+        ("Equus caballus domesticus arabicus nobilis", Rank.infrasubspecific, True),
+        ("Equus caballus domesticus arabicus nobilis", Rank.species, False),
+        ("Equus caballus domesticus arabicus nobilis", Rank.subvariety, False),
+        (
+            "Equus caballus domesticus arabicus nobilis minor",
+            Rank.infrasubspecific,
+            False,
+        ),
+        ("Equus caballus domesticus arabicus Nobilis", Rank.infrasubspecific, False),
+    ],
+)
+@pytest.mark.parametrize(
+    "status", [NomenclatureStatus.infrasubspecific, NomenclatureStatus.name_combination]
+)
+def test_corrected_original_name_infrasubspecific(
+    name: str, rank: Rank, status: NomenclatureStatus, *, valid: bool
+) -> None:
+    nam = Name.virtual(
+        group=Group.species,
+        original_name=name,
+        corrected_original_name=name,
+        original_rank=rank,
+        root_name=name.rsplit(maxsplit=1)[-1],
+        nomenclature_status=status,
+    )
+    issues = list(check_corrected_original_name(nam, LintConfig()))
+    assert bool(issues) is not valid
+
+
+def test_five_word_name_checks_root_name() -> None:
+    nam = Name.virtual(
+        group=Group.species,
+        corrected_original_name="Equus caballus domesticus arabicus nobilis",
+        original_rank=Rank.infrasubspecific,
+        root_name="vulgaris",
+        nomenclature_status=NomenclatureStatus.infrasubspecific,
+    )
+    assert list(check_corrected_original_name.linter(nam, LintConfig())) == [
+        "corrected original name 'Equus caballus domesticus arabicus nobilis'"
+        " does not match root_name 'vulgaris'"
+    ]
 
 
 def test_infer_bhl_page_from_name_and_classification_anchors(
@@ -447,6 +500,129 @@ def test_type_specimen_date_allows_neotype_and_ignore() -> None:
     assert list(check_type_specimen_date(nam, LintConfig())) == []
 
 
+def _patronym_with_collectors(root: str, *families: str) -> Name:
+    return Name.virtual(
+        root_name=root,
+        group=Group.species,
+        nomenclature_status=NomenclatureStatus.available,
+        species_name_complex=models.SpeciesNameComplex.virtual(
+            kind=SpeciesNameKind.patronym_masculine
+        ),
+        tags=(),
+        type_tags=(
+            TypeTag.NoEtymology(models.Article.virtual(name="original.pdf")),
+            *(
+                TypeTag.CollectedBy(
+                    models.Person.virtual(
+                        family_name=family,
+                        naming_convention=NamingConvention.general,
+                        type=PersonType.checked,
+                    )
+                )
+                for family in families
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("root", "family"),
+    [
+        ("nelsoni", "Nelson"),
+        ("Douglasii", "Douglas"),
+        ("smithi", "SMITH"),
+        ("mariae", "Mari"),
+        ("mülleri", "Muller"),
+        ("mulleri", "Müller"),
+        ("mulleri", "Mu\u0308ller"),
+        ("schousboeii", "Schousbœ"),
+        ("doeæ", "Doe"),
+        ("smithorum", "Smith"),
+        ("smitharum", "Smith"),
+    ],
+)
+def test_infer_named_after_normalizes_and_checks_all_collectors(
+    root: str, family: str
+) -> None:
+    nam = _patronym_with_collectors(root, "Unrelated", family)
+    collectors = list(nam.get_tags(nam.type_tags, TypeTag.CollectedBy))
+    issues = list(infer_named_after(nam, LintConfig(autofix=False, interactive=False)))
+    assert len(issues) == 1
+    issue = issues[0]
+    assert not isinstance(issue, str)
+    assert issue.fix is not None
+    assert issue.fix.apply() is True
+    assert list(nam.get_tags(nam.type_tags, TypeTag.NamedAfter)) == [
+        TypeTag.NamedAfter(collectors[1].person)
+    ]
+    assert (
+        list(infer_named_after(nam, LintConfig(autofix=False, interactive=False))) == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("root", "family"),
+    [("murii", "Murie"), ("shawi", "Shaw Mayer"), ("i", ""), ("smith", "Smith")],
+)
+def test_infer_named_after_does_not_guess_surname_changes(
+    root: str, family: str
+) -> None:
+    nam = _patronym_with_collectors(root, family)
+    assert (
+        list(infer_named_after(nam, LintConfig(autofix=False, interactive=False))) == []
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no_evidence", "already_named", "non_patronym", "genus", "variant", "linked"],
+)
+def test_infer_named_after_preserves_scope(case: str) -> None:
+    nam = _patronym_with_collectors("smithi", "Smith")
+    if case == "no_evidence":
+        nam.type_tags = tuple(  # type: ignore[assignment]
+            tag for tag in nam.type_tags if not isinstance(tag, TypeTag.NoEtymology)
+        )
+    elif case == "already_named":
+        nam.type_tags = (  # type: ignore[assignment]
+            *nam.type_tags,
+            TypeTag.NamedAfter(models.Person.virtual(family_name="Other")),
+        )
+    elif case == "non_patronym":
+        nam.species_name_complex = models.SpeciesNameComplex.virtual(
+            kind=SpeciesNameKind.genitive
+        )
+    elif case == "genus":
+        nam.group = Group.genus
+    elif case == "variant":
+        nam.nomenclature_status = NomenclatureStatus.name_combination
+    else:
+        nam.nomenclature_status = NomenclatureStatus.nomen_nudum
+        nam.tags = (NameTag.UnavailableVersionOf(Name.virtual()),)  # type: ignore[assignment]
+    assert (
+        list(infer_named_after(nam, LintConfig(autofix=False, interactive=False))) == []
+    )
+
+
+def test_infer_named_after_reports_ambiguous_collectors_without_a_fix() -> None:
+    nam = _patronym_with_collectors("mulleri", "Müller", "Muller")
+    issues = list(infer_named_after(nam, LintConfig(autofix=False, interactive=False)))
+    assert len(issues) == 1
+    assert not isinstance(issues[0], str)
+    assert issues[0].fix is None
+    assert "multiple collectors match patronym" in str(issues[0])
+    assert not nam.has_type_tag(TypeTag.NamedAfter)
+
+
+def test_infer_named_after_deduplicates_collector_tags() -> None:
+    nam = _patronym_with_collectors("smithi", "Smith")
+    nam.type_tags = (*nam.type_tags, nam.type_tags[-1])  # type: ignore[assignment]
+    assert (
+        len(list(infer_named_after(nam, LintConfig(autofix=False, interactive=False))))
+        == 1
+    )
+
+
 def _name_with_collector_dates(
     *, death: str | None, dates: tuple[str, ...], additional_collector: bool = False
 ) -> Name:
@@ -473,8 +649,7 @@ def test_collector_lifespan_flags_collection_after_death() -> None:
     messages = list(check_collector_lifespan(name, LintConfig()))
 
     assert len(messages) == 1
-    assert str(messages[0]).startswith("<virtual Name ")
-    assert "collector Collector" in str(messages[0])
+    assert str(messages[0]).startswith("collector Collector")
     assert "died in 1900, before collection date 2 January 1901" in str(messages[0])
 
 
@@ -546,6 +721,31 @@ def test_collection_date_lint_accepts_canonical_syntax(date: str) -> None:
     detail = TypeTag.SpecimenDetail("Type specimen.", source)
     nam = Name.virtual(type_tags=(TypeTag.Date(date), detail))
     assert list(check_type_tags_for_name(nam, LintConfig())) == []
+
+
+@pytest.mark.parametrize(
+    ("date", "comment", "expected"),
+    [
+        ("2024-02-29", "Checked the BHL volume and its index.", []),
+        ("2025-02-29", "Checked the BHL volume.", ["valid YYYY-MM-DD date"]),
+        ("2025-02", "Checked the BHL volume.", ["valid YYYY-MM-DD date"]),
+        ("2025-02-14", " ", ["comment must describe the search"]),
+    ],
+)
+def test_original_citation_search_tag(
+    date: str, comment: str, expected: list[str]
+) -> None:
+    tag = TypeTag.OriginalCitationSearch(date=date, comment=comment)
+    assert TypeTag.unserialize(tag.serialize()) == tag
+    nam = Name.virtual(type_tags=(tag,))
+    assert (
+        get_type_tag_requiredness(nam, TypeTag.OriginalCitationSearch).requiredness
+        is Requiredness.optional
+    )
+    issues = list(check_type_tags_for_name(nam, LintConfig()))
+    assert len(issues) == len(expected)
+    for issue, message in zip(issues, expected, strict=True):
+        assert message in str(issue)
 
 
 def test_collector_lifespan_requires_known_death() -> None:

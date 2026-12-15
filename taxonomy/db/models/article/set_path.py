@@ -1,10 +1,11 @@
 """Setting the path on a newly added file."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from itertools import islice
 
 from taxonomy import getinput, uitools
 
+from . import folder_validator
 from .article import Article
 
 
@@ -13,12 +14,20 @@ def determine_path(art: Article) -> bool:
     return full_path_suggestions(art) or folder_suggestions(art)
 
 
+def _suggested_paths(art: Article) -> Iterator[folder_validator.Folder]:
+    findings = folder_validator.get_validator().validate(art, path=())
+    preferred = folder_validator.suggested_folders(findings)
+    yield from preferred
+    legacy = Article.get_foldertree().get_full_path_suggestions(art)
+    yield from islice((path for path in legacy if path not in preferred), 5)
+
+
 def full_path_suggestions(art: Article) -> bool:
     def _temp_opener(cmd: str, data: object) -> bool:
         art.openf(place="temp")
         return True
 
-    for sugg in islice(Article.get_foldertree().get_full_path_suggestions(art), 5):
+    for sugg in _suggested_paths(art):
         print(f'Suggested placement: {" -> ".join(sugg)}')
         cmd, _ = uitools.menu(
             options={
@@ -40,9 +49,15 @@ def full_path_suggestions(art: Article) -> bool:
     return False
 
 
-def get_folder_interactively(callbacks: getinput.CallbackMap = {}) -> Sequence[str]:
+def get_folder_interactively(
+    callbacks: getinput.CallbackMap = {},
+    *,
+    folders: Mapping[str, Collection[tuple[str, ...]]] | None = None,
+) -> Sequence[str]:
     """Build a folder path, using full path names from anywhere."""
-    occurrences = Article.get_foldertree().folder_name_occurrences
+    occurrences = (
+        Article.get_foldertree().folder_name_occurrences if folders is None else folders
+    )
     chosen = getinput.get_with_completion(
         message="folder> ",
         options=occurrences,

@@ -11,17 +11,30 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class LintIssue:
-    """A lint message with an optional stable code and deterministic fix."""
+    """A lint message with optional stable codes and a deterministic fix."""
 
     message: str
     code: str | None = None
     fix: LintFix | None = None
+    subcode: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.subcode is not None and (not self.subcode or ":" in self.subcode):
+            raise ValueError(f"invalid lint subcode {self.subcode!r}")
+
+    @property
+    def qualified_code(self) -> str | None:
+        if self.code is not None and self.subcode is not None:
+            return f"{self.code}:{self.subcode}"
+        return self.code
 
     def __str__(self) -> str:
         return self.message
 
     def with_code(self, code: str) -> LintIssue:
-        if self.code is not None:
+        # Subcodes are scoped to the registered lint so their printed label can
+        # be used as an IgnoreLint. Preserve explicit codes on legacy results.
+        if self.code is not None and self.subcode is None:
             return self
         return replace(self, code=code)
 

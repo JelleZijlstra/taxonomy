@@ -290,6 +290,7 @@ class NomenclatureStatus(enum.IntEnum):
             NomenclatureStatus.unpublished_electronic,
             NomenclatureStatus.unpublished_supplement,
             NomenclatureStatus.unpublished_pending,
+            NomenclatureStatus.not_explicitly_new,
         }
 
     def requires_original_parent(self) -> bool:
@@ -1057,6 +1058,12 @@ class NamingConvention(enum.IntEnum):
     french = 22
     italian = 23
     portuguese = 24
+    bulgarian = 25
+
+
+TRANSLITERATED_NAMING_CONVENTIONS = frozenset(
+    {NamingConvention.russian, NamingConvention.ukrainian, NamingConvention.bulgarian}
+)
 
 
 class PersonType(enum.IntEnum):

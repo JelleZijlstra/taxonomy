@@ -57,6 +57,19 @@ class CacheDomain(enum.Enum):
     orcid_record = 25  # ORCID public record by ORCID iD
     wikidata_item = 26  # Full Wikidata entity response, including provenance
     wikipedia_item = 27  # Wikipedia page properties and redirect resolution
+    pubmed_nlmcatalog_records = (
+        28  # Complete NLM candidates with primary title and ISSNs
+    )
+    issn_registry = 29  # Public primary title and medium record
+    pubmed_nlmcatalog_search = 30  # Validated NLM Catalog search pages
+    pubmed_nlmcatalog_fetch = 31  # Validated NLM Catalog record batches
+    crossref_member = 32  # Crossref /members/{id}
+    crossref_serial_year = 33  # Crossref journal articles for an ISSN set and year
+    gallica_pagination = 34  # Printed page numbers and image positions
+    internet_archive_pagination = 35  # Printed page numbers in a single scanned book
+    hathitrust_serial = 36  # HathiTrust bibliographic holdings for an ISSN
+    google_books_pagination = 37  # Printed labels and reader locations for a volume
+    bsb_pagination = 38  # Bavarian State Library IIIF canvas labels and positions
 
 
 KeyT = TypeVar("KeyT")

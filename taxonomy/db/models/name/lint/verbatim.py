@@ -3,11 +3,16 @@ import re
 from collections.abc import Iterable
 
 import clirm
+import httpx
 
+from taxonomy import adt, urlparse
+from taxonomy.apis import hathitrust
 from taxonomy.db import models
 from taxonomy.db.constants import ArticleType
-from taxonomy.db.models.article import Article
-from taxonomy.db.models.base import LintConfig
+from taxonomy.db.issn import normalize_issn
+from taxonomy.db.models.article import Article, api_data, jstor_db
+from taxonomy.db.models.base import LintConfig, LintResource
+from taxonomy.db.models.citation_group import CitationGroup, CitationGroupTag
 from taxonomy.db.models.citation_group import lint as cg_lint
 from taxonomy.db.models.lint import (
     add_tag_fix,
@@ -21,6 +26,7 @@ from taxonomy.db.models.lint import (
 from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.name import parse_citations
 from taxonomy.db.models.name.name import Name, TypeTag
+from taxonomy.db.models.name.page import get_unique_page_text
 
 from .base import LINT
 
@@ -266,3 +272,203 @@ def check_structured_verbatim_citation_fields(
                     pass
             if int(end_page) < int(start_page):
                 yield f"end_page {end_page!r} is less than start_page {start_page!r} in StructuredVerbatimCitation"
+
+
+@LINT.add(
+    "verbatim_citation_url",
+    uses_optional_network=True,
+    clear_caches=hathitrust.get_holdings.cache_clear,
+)
+def infer_verbatim_citation_url(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
+    if nam.original_citation is not None:
+        return
+    citations = list(nam.get_tags(nam.type_tags, TypeTag.StructuredVerbatimCitation))
+    if len(citations) != 1:
+        return
+    (citation,) = citations
+    cg = nam.get_citation_group()
+    year = nam.valid_numeric_year()
+    if (
+        citation.url
+        or not citation.volume
+        or cg is None
+        or cg.type is not ArticleType.JOURNAL
+        or year is None
+    ):
+        return
+    authors = nam.get_authors()
+    families: set[str] = set()
+    if authors:
+        families = {
+            name.casefold().strip()
+            for name in (
+                authors[0].family_name,
+                authors[0].get_transliterated_family_name(),
+            )
+            if name.strip()
+        }
+
+    url = _find_jstor_citation(nam, citation, cg, year, families) if families else None
+    source = "JSTOR article"
+    if url is None and cfg.is_resource_available(LintResource.NETWORK):
+        source = "Crossref article"
+        if families:
+            url = _find_crossref_citation(nam, citation, cg, year, families, cfg)
+        if url is None:
+            source = "HathiTrust volume"
+            url = _find_hathitrust_volume(nam, citation, cg, year, cfg)
+    if url is not None:
+        yield replace_tag_issue(
+            f"inferred {source} for the verbatim citation: {url}",
+            nam,
+            citation,
+            adt.replace(citation, url=url),
+            field="type_tags",
+        )
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def _find_jstor_citation(
+    nam: Name,
+    citation: TypeTag.StructuredVerbatimCitation,  # type: ignore[name-defined]
+    cg: CitationGroup,
+    year: int,
+    families: set[str],
+) -> str | None:
+    if not nam.verbatim_citation:
+        return None
+    verbatim_words = f" {_words(nam.verbatim_citation)} "
+    candidates: set[str] = set()
+    for journal in cg.get_possible_names():
+        for row in jstor_db.get_candidates_by_journal_and_volume(
+            journal, citation.volume
+        ):
+            if (
+                row.get("content_subtype") != "research-article"
+                or (row.get("published_date") or "")[:4] != str(year)
+                or (citation.issue and row.get("issue_number") != citation.issue)
+            ):
+                continue
+            title = _words(row.get("title") or "")
+            # The local index has no page ranges. Require the article title in
+            # the verbatim citation as independent evidence of identity.
+            if len(title.split()) < 4 or f" {title} " not in verbatim_words:
+                continue
+            creators = json.loads(row.get("creators") or "[]")
+            if (
+                not creators
+                or (creators[0].get("last_name") or "").casefold().strip()
+                not in families
+            ):
+                continue
+            if match := re.fullmatch(r"10\.2307/(\d+)", row.get("ithaka_doi") or ""):
+                candidates.add(str(urlparse.JStorUrl(match[1])))
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+_ARTICLE_PAGES = re.compile(r"([0-9]+)(?:\s*[-–—]\s*([0-9]+))?")
+
+
+def _find_crossref_citation(
+    nam: Name,
+    citation: TypeTag.StructuredVerbatimCitation,  # type: ignore[name-defined]
+    cg: CitationGroup,
+    year: int,
+    families: set[str],
+    cfg: LintConfig,
+) -> str | None:
+    start_page = citation.start_page
+    if not start_page or citation.series or cg_lint.get_series_regex(cg) is not None:
+        return None
+    pages = set(get_unique_page_text(nam.page_described))
+    pages.add(start_page)
+    if citation.end_page:
+        pages.add(citation.end_page)
+    if not all(page.isascii() and page.isdecimal() for page in pages):
+        return None
+    first, last = min(map(int, pages)), max(map(int, pages))
+    issns = tuple(
+        sorted({issn for value in cg.get_issns() if (issn := normalize_issn(value))})
+    )
+    if not issns:
+        return None
+    try:
+        items = api_data.get_crossref_serial_year(issns, year)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        if cfg.verbose:
+            print(f"{nam}: Crossref lookup failed: {exc}")
+        return None
+    candidates: set[str] = set()
+    for item in items or ():
+        if item.get("volume") != citation.volume or (
+            citation.issue and item.get("issue") != citation.issue
+        ):
+            continue
+        date_parts = (item.get("published") or {}).get("date-parts") or [[]]
+        if date_parts[0][:1] != [year]:
+            continue
+        if not any(
+            cg.matches_metadata_title(title)
+            for title in item.get("container-title") or ()
+        ):
+            continue
+        authors = item.get("author") or ()
+        if (
+            not authors
+            or (authors[0].get("family") or "").casefold().strip() not in families
+        ):
+            continue
+        match = _ARTICLE_PAGES.fullmatch(item.get("page") or "")
+        if match is None:
+            continue
+        start, end = int(match[1]), int(match[2] or match[1])
+        if not start <= first <= last <= end:
+            continue
+        if citation.end_page and (
+            start != int(start_page) or end != int(citation.end_page)
+        ):
+            continue
+        doi = item.get("DOI") or ""
+        if re.fullmatch(r"10\.[0-9]+/[^\s?#]+", doi):
+            candidates.add(str(urlparse.DOIURL(doi.lower())))
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def _find_hathitrust_volume(
+    nam: Name,
+    citation: TypeTag.StructuredVerbatimCitation,  # type: ignore[name-defined]
+    cg: CitationGroup,
+    year: int,
+    cfg: LintConfig,
+) -> str | None:
+    if citation.series or cg_lint.get_series_regex(cg) is not None:
+        return None
+    print_issns = {
+        tag.text for tag in cg.tags if isinstance(tag, CitationGroupTag.ISSN)
+    }
+    issns = {
+        issn
+        for value in print_issns or set(cg.get_issns())
+        if (issn := normalize_issn(value))
+    }
+    if len(issns) != 1:
+        return None
+    (issn,) = issns
+    try:
+        holdings = hathitrust.get_holdings(issn)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        if cfg.verbose:
+            print(f"{nam}: HathiTrust lookup failed: {exc}")
+        return None
+    candidates = {
+        item.url
+        for item in holdings
+        if item.volume == citation.volume
+        and item.year == year
+        and (item.issue is None or item.issue == citation.issue)
+        and any(cg.matches_metadata_title(title) for title in item.titles)
+    }
+    return next(iter(candidates)) if len(candidates) == 1 else None

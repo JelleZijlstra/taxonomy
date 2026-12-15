@@ -1,4 +1,5 @@
 import ast
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -10,6 +11,7 @@ from taxonomy.db.models.lint import (
     Lint,
     LintFix,
     LintFixError,
+    LintIncomplete,
     add_tag_issue,
     apply_lint_fix,
     count_lint_codes,
@@ -24,7 +26,7 @@ from taxonomy.db.models.lint_types import LintIssue
 @dataclass(frozen=True)
 class FakeIgnore:
     label: str
-    comment: str
+    comment: str | None = None
 
 
 @dataclass
@@ -173,7 +175,7 @@ def test_linter_error_preserves_ignore() -> None:
 
     assert (
         [str(message) for message in messages]
-        == ["FakeObject(1): error running problem linter: broken linter"]
+        == ["error running problem linter: broken linter"]
     )
     assert obj.tags == [FakeIgnore("problem", "earlier review")]
 
@@ -183,7 +185,9 @@ def test_autofix_error_becomes_non_autofixable_issue() -> None:
     lint = make_lint([obj])
     lint.linters[0].linter = lambda item, _cfg: [
         LintIssue(
-            "change rejected field", fix=LintFix((FailingOperation(cast(Any, item)),))
+            "change rejected field",
+            fix=LintFix((FailingOperation(cast(Any, item)),)),
+            subcode="title",
         )
     ]
 
@@ -192,6 +196,7 @@ def test_autofix_error_becomes_non_autofixable_issue() -> None:
     assert isinstance(issue, LintIssue)
     assert issue.fix is None
     assert issue.code == "problem"
+    assert issue.subcode == "title"
     assert "autofix failed with ValueError: rejected change" in issue.message
     assert obj.reload_count == 1
 
@@ -252,10 +257,7 @@ def test_linter_can_skip_virtual_objects_and_preserve_ignore() -> None:
 
     messages = list(lint.run(obj, LintConfig(autofix=True, interactive=False)))
 
-    assert (
-        [str(message) for message in messages]
-        == ["FakeObject(1): has problem [problem]"]
-    )
+    assert [str(message) for message in messages] == ["has problem [problem]"]
     assert calls == []
     assert obj.tags == [FakeIgnore("persisted_only", "requires database state")]
 
@@ -356,10 +358,154 @@ def test_decorator_adds_code_to_plain_lint_issue() -> None:
 
     assert isinstance(message, LintIssue)
     assert not isinstance(message, str)
-    assert message.message == "FakeObject(1): has problem [problem]"
+    assert message.message == "has problem [problem]"
     assert message.code == "problem"
-    assert str(message) == "FakeObject(1): has problem [problem]"
+    assert str(message) == "has problem [problem]"
     assert count_lint_codes([message, "legacy issue"]) == {"problem": 1, "uncoded": 1}
+
+
+def test_subcode_ignore_suppresses_only_matching_issues_and_fixes() -> None:
+    ignore = FakeIgnore("problem:title", "verified title")
+    obj = FakeObject(1, needs_ignore=True, tags=[ignore])
+    lint = make_lint([obj])
+    lint.linters[0].linter = lambda item, _cfg: [
+        field_issue("replace title", item, "needs_ignore", new=False, subcode="title"),
+        LintIssue("wrong volume", subcode="volume"),
+        field_issue("add issue", item, "related", "new", subcode="issue"),
+    ]
+
+    (issue,) = lint.run(obj, LintConfig(autofix=True, interactive=False))
+
+    assert isinstance(issue, LintIssue)
+    assert issue.code == "problem"
+    assert issue.subcode == "volume"
+    assert str(issue) == "wrong volume [problem:volume]"
+    assert obj.needs_ignore is True
+    assert obj.related == "new"
+    assert obj.tags == [ignore]
+
+
+@pytest.mark.parametrize("fix_subcode", ["title", "issue", None])
+def test_blanket_ignore_narrows_only_when_all_findings_share_a_subcode(
+    fix_subcode: str | None,
+) -> None:
+    original = FakeIgnore("problem", "verified title")
+    obj = FakeObject(1, needs_ignore=True, tags=[original], is_virtual=True)
+    lint = make_lint([obj])
+    lint.linters[0].linter = lambda item, _cfg: [
+        LintIssue("wrong title", subcode="title"),
+        LintIssue("alternative title also wrong", subcode="title"),
+        field_issue("fill metadata", item, "related", "new", subcode=fix_subcode),
+    ]
+    preview = list(lint.run(obj, LintConfig(autofix=False, interactive=False)))
+    assert [issue.code for issue in preview if isinstance(issue, LintIssue)] == (
+        ["narrow_ignore"] if fix_subcode == "title" else []
+    )
+    assert obj.tags == [original]
+    assert obj.related is None
+
+    cfg = LintConfig(autofix=False, structured_autofix=True, interactive=False)
+    assert list(lint.run(obj, cfg)) == []
+    assert tuple(obj.tags) == (
+        (
+            FakeIgnore("problem:title", "verified title")
+            if fix_subcode == "title"
+            else original
+        ),
+    )
+    assert obj.related is None
+    assert list(lint.run(obj, cfg)) == []
+
+
+@pytest.mark.parametrize(
+    "other", [LintIssue("different volume", subcode="volume"), "unknown difference"]
+)
+def test_required_subcode_reports_ambiguous_or_uncoded_legacy_ignore(
+    other: LintIssue | str,
+) -> None:
+    original = FakeIgnore("provider", "reviewed some provider data")
+    obj = FakeObject(1, needs_ignore=False, tags=[original])
+    lint = make_lint([obj])
+
+    @lint.add("provider", requires_subcode=True)
+    def provider(_obj: FakeObject, _cfg: LintConfig) -> list[LintIssue | str]:
+        return [LintIssue("different title", subcode="title"), other]
+
+    (issue,) = lint.run(obj, LintConfig(autofix=True, interactive=False))
+
+    assert isinstance(issue, LintIssue)
+    assert issue.code == "ignore_requires_subcode"
+    assert "requires a subcode" in issue.message
+    assert "provider:title" in issue.message
+    assert obj.tags == [original]
+
+
+def test_partial_or_disabled_lint_preserves_subcode_ignores() -> None:
+    tags = [
+        FakeIgnore("partial"),
+        FakeIgnore("partial:volume"),
+        FakeIgnore("disabled:title"),
+    ]
+    obj = FakeObject(1, needs_ignore=False, tags=tags.copy())
+    lint = make_lint([obj])
+
+    @lint.add(
+        "partial", optional_resources={LintResource.NETWORK}, requires_subcode=True
+    )
+    def partial(_obj: FakeObject, _cfg: LintConfig) -> list[LintIssue]:
+        return [LintIssue("bad title", subcode="title")]
+
+    @lint.add("disabled", disabled=True)
+    def disabled(_obj: FakeObject, _cfg: LintConfig) -> list[LintIssue]:
+        return []
+
+    cfg = LintConfig(autofix=True, interactive=False, available_resources=frozenset())
+    assert list(lint.run(obj, cfg)) == []
+    assert obj.tags == tags
+
+
+def test_bulk_ignore_accepts_a_specific_subcode() -> None:
+    title = FakeObject(1, needs_ignore=True)
+    volume = FakeObject(2, needs_ignore=False)
+    lint = make_lint([title, volume])
+
+    @lint.add("provider", requires_subcode=True)
+    def provider(item: FakeObject, _cfg: LintConfig) -> list[LintIssue]:
+        return [
+            LintIssue(
+                "different metadata", subcode="title" if item.needs_ignore else "volume"
+            )
+        ]
+
+    with pytest.raises(ValueError, match="requires a subcode"):
+        lint.add_ignore_lint_to_all("provider", "reviewed")
+    plan = lint.add_ignore_lint_to_all("provider:title", "reviewed", dry_run=False)
+    assert [target.obj for target in plan.targets] == [title]
+    assert title.tags == [FakeIgnore("provider:title", "reviewed")]
+    assert volume.tags == []
+    assert lint.is_ignoring_lint(title, "provider:title")
+    assert not lint.is_ignoring_lint(title, "provider")
+
+
+def test_partial_check_preserves_ignores_and_reports_observed_subcodes() -> None:
+    blanket = FakeIgnore("provider", "earlier review")
+    scoped = FakeIgnore("provider:volume", "verified volume")
+    obj = FakeObject(1, needs_ignore=False, tags=[blanket, scoped])
+    lint = make_lint([obj])
+
+    @lint.add("provider", requires_subcode=True)
+    def provider(_obj: FakeObject, _cfg: LintConfig) -> Iterator[LintIssue]:
+        yield LintIssue("different title", subcode="title")
+        raise LintIncomplete
+
+    assert list(lint.run(obj, LintConfig(autofix=True, interactive=False))) == []
+    assert obj.tags == [blanket, scoped]
+    obj.tags.remove(blanket)
+    (issue,) = lint.run(obj, LintConfig(autofix=True, interactive=False))
+    assert str(issue) == "different title [provider:title]"
+    assert obj.tags == [scoped]
+    plan = lint.add_ignore_lint_to_all("provider:title", "reviewed")
+    assert [target.obj for target in plan.targets] == [obj]
 
 
 def test_structured_autofix_only_changes_virtual_objects() -> None:
@@ -594,10 +740,8 @@ def test_legacy_autofix_branches_are_explicitly_allowlisted() -> None:
             assert isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
             branch = (str(path.relative_to(models_dir)), parent.name)
             if branch in {
-                ("base.py", "_process_lint_results"),
                 ("lint.py", "apply_lint_fix"),
-                ("lint.py", "__call__"),
-                ("lint.py", "run"),
+                ("lint.py", "report_lint_fix"),
             }:
                 # This is the central structured-fix consumer, not a lint rule.
                 continue
@@ -610,3 +754,29 @@ def test_legacy_autofix_branches_are_explicitly_allowlisted() -> None:
         for branch in actual | set(_LEGACY_AUTOFIX_BRANCHES)
         if branch not in actual or branch not in _LEGACY_AUTOFIX_BRANCHES
     }
+
+
+def test_duplicate_pair_filter_does_not_make_transitive_matches() -> None:
+    objects = [FakeObject(i, needs_ignore=True, is_virtual=True) for i in range(1, 4)]
+    lint = make_lint(objects)
+    issues = {1: "one", 2: "two", 3: None}
+
+    @lint.add_duplicate_finder(
+        "duplicate",
+        matches=lambda a, b: not issues[a.id]
+        or not issues[b.id]
+        or issues[a.id] == issues[b.id],
+    )
+    def key(obj: FakeObject) -> str:
+        return "same"
+
+    cfg = LintConfig(autofix=False)
+    assert list(key.linter(cast(Any, objects[0]), cfg)) == []
+    assert list(key.linter(cast(Any, objects[1]), cfg)) == []
+    assert list(key.linter(cast(Any, objects[2]), cfg)) == [
+        "Duplicate of [FakeObject(1), FakeObject(2)] (key 'same')"
+    ]
+    issues[3] = "one"
+    assert list(key.linter(cast(Any, objects[2]), cfg)) == [
+        "Duplicate of [FakeObject(1)] (key 'same')"
+    ]

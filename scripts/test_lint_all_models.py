@@ -34,7 +34,7 @@ class _FakeObject:
         issue = field_issue("autofix label", cast(BaseModel, self), "label", "after")
         assert isinstance(issue, LintIssue)
         assert issue.fix is not None
-        yield from BaseModel._process_lint_results([issue], cfg)
+        yield from BaseModel._process_lint_results(cast(BaseModel, self), [issue], cfg)
         yield "needs review"
 
 
@@ -77,6 +77,15 @@ def test_lint_models_applies_fixes_and_writes_remaining_issues(
     assert "ISSUE model=_FakeModel id=1 code=uncoded: needs review" in printed
     assert "DONE model=_FakeModel objects=1 objects_with_issues=1 issues=1" in printed
     assert _FakeModel.caches_cleared == 2
+
+
+def test_report_preserves_lint_subcode() -> None:
+    issue = LintIssue("title differs", code="data_from_doi", subcode="title")
+    assert lint_all_models.issue_data(issue) == {
+        "code": "data_from_doi",
+        "subcode": "title",
+        "message": "title differs",
+    }
 
 
 def test_lint_models_records_errors_and_continues(

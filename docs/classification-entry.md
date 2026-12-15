@@ -50,6 +50,9 @@ And the following tags:
 - _NomenclatureDetail_: A quotation discussing nomenclature.
 - _SourceDetail_: A quotation about source material used for the name.
 - _DescriptionDetail_: A quoted description of the animal.
+- _NoLocation_, _NoSpecimen_, _NoEtymology_: Argument-free tags indicating that the
+  Article supplies no locality, specimen information, or etymology, respectively.
+  Normally record these for an original citation after reviewing its full account.
 - _OriginalCombination_: The original combination for the name, as given in the source.
 - _OriginalPageDescribed_: The page on which the name was coined, according to the
   source.

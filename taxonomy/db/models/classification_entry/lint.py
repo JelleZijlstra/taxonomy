@@ -5,7 +5,8 @@ import re
 import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Collection, Container, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from itertools import takewhile
 from typing import assert_never
 
@@ -22,6 +23,7 @@ from taxonomy.db.constants import (
     Status,
 )
 from taxonomy.db.models import detail as detail_lint
+from taxonomy.db.models.article import online_pages
 from taxonomy.db.models.article.article import Article, ArticleTag
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.lint import (
@@ -34,6 +36,7 @@ from taxonomy.db.models.lint import (
     field_fix,
     field_issue,
     fixes_issue,
+    remove_tag_issue,
     replace_tag_fix,
 )
 from taxonomy.db.models.lint_types import LintResult
@@ -43,7 +46,12 @@ from taxonomy.db.models.name.lint.page_link import (
     maybe_infer_page_from_other_name,
 )
 from taxonomy.db.models.name.lint.variants import name_combination_name_sort_key
-from taxonomy.db.models.name.name import DETAIL_TAG_TO_CE_TAG, clean_original_name
+from taxonomy.db.models.name.name import (
+    DETAIL_TAG_TO_CE_TAG,
+    SOURCE_ABSENCE_TAG_TO_CE_TAG,
+    SOURCE_ABSENCE_TAG_TO_DETAIL_TAG,
+    clean_original_name,
+)
 from taxonomy.db.models.person import AuthorTag, Person
 from taxonomy.db.models.taxon import Taxon
 
@@ -1179,6 +1187,17 @@ def get_genera_with_shared_species(genera: Iterable[Name]) -> Iterable[Taxon]:
     return taxa
 
 
+def _get_child_and_grandchild_genera(taxon: Taxon) -> Iterable[Taxon]:
+    # A genus can be placed directly under a very broad taxon, even Animalia.
+    # Keep the fallback local rather than traversing that entire subtree.
+    for child in taxon.get_children():
+        if child.rank is Rank.genus:
+            yield child
+        for grandchild in child.get_children():
+            if grandchild.rank is Rank.genus:
+                yield grandchild
+
+
 def get_filtered_possible_mapped_names(
     ce: ClassificationEntry, *, resolve_variants: bool = True
 ) -> Iterable[Name]:
@@ -1289,7 +1308,7 @@ class CandidateName:
     ce: ClassificationEntry
     name: Name
     metadata: CandidateMetadata
-    _score: int | None = field(init=False, default=None)
+    _score: int | None = dataclass_field(init=False, default=None)
 
     def get_score(self) -> int:
         """Possible improvements:
@@ -1636,11 +1655,13 @@ def get_species_group_mapped_names(
                     count += 1
                     yield nam, CandidateMetadata(is_shared_genus=True)
         if count == 0:
+            parents = {
+                genus.parent for genus in shared_genera if genus.parent is not None
+            }
             sister_genera = {
                 genus
-                for sister in shared_genera
-                if sister.parent is not None
-                for genus in sister.parent.children_of_rank(Rank.genus)
+                for parent in parents
+                for genus in _get_child_and_grandchild_genera(parent)
             }
             for genus in sister_genera:
                 if genus in shared_genera:
@@ -1751,8 +1772,10 @@ def check_corrected_name(
             case Group.species:
                 if ce.rank.is_synonym and re.fullmatch(r"[a-z]+", corrected_name):
                     return
+                max_epithets = 4 if ce.rank is Rank.infrasubspecific else 3
                 if not re.fullmatch(
-                    r"[A-Z][a-z]+( (?:[a-z]+|[a-z]-[a-z]+)){1,3}", corrected_name
+                    rf"[A-Z][a-z]+( (?:[a-z]+|[a-z]-[a-z]+)){{1,{max_epithets}}}",
+                    corrected_name,
                 ):
                     yield f"incorrect species name format: {corrected_name}"
             case Group.high:
@@ -1964,7 +1987,10 @@ def infer_page_from_mapped_name(
         yield add_tag_issue(message, ce, tag)
 
 
-@LINT.add("infer_page_from_other_names")
+@LINT.add(
+    "infer_page_from_other_names",
+    clear_caches=online_pages.article_page_anchors.cache_clear,
+)
 def infer_page_from_other_names(
     ce: ClassificationEntry, cfg: LintConfig
 ) -> Iterable[LintResult]:
@@ -1976,7 +2002,11 @@ def infer_page_from_other_names(
         if cfg.verbose:
             print(f"{ce}: no page")
         return
-    pages = models.name.page.get_unique_page_text(ce.page)
+    pages = sorted(
+        set(models.name.page.get_unique_page_text(ce.page))
+        - _get_existing_page_links(ce)
+    )
+    anchors = online_pages.anchored_pages(ce.article)
     for page in pages:
         other_ces = [
             ce
@@ -1985,17 +2015,13 @@ def infer_page_from_other_names(
             )
             if ce.has_tag(ClassificationEntryTag.PageLink)
         ]
-        if not other_ces:
-            if cfg.verbose:
-                print(f"{ce}: {page}: no other classification entries")
-            return
-        inferred_pages: set[str] = set()
+        inferred_pages = set(anchors.get(page, ()))
         for other_ce in other_ces:
             for tag in other_ce.get_tags(
                 other_ce.tags, ClassificationEntryTag.PageLink
             ):
                 if tag.page == page:
-                    inferred_pages.add(tag.url)
+                    inferred_pages.add(online_pages.canonical_page_url(tag.url))
         if len(inferred_pages) != 1:
             if cfg.verbose:
                 print(
@@ -2004,11 +2030,7 @@ def infer_page_from_other_names(
             continue
         (url,) = inferred_pages
         tag = ClassificationEntryTag.PageLink(url=url, page=page)
-        if tag in ce.tags:
-            if cfg.verbose:
-                print(f"{ce}: already has {tag}")
-            continue
-        message = f"inferred URL {url} from other names (add {tag})"
+        message = f"inferred URL {url} from another record in the same work (add {tag})"
         yield add_tag_issue(message, ce, tag)
 
 
@@ -2042,6 +2064,24 @@ def infer_bhl_page_from_article(
             )
             message = f"inferred BHL page {page_id} from {message} (add {tag})"
             yield add_tag_issue(message, ce, tag)
+
+
+@LINT.add("page_link_from_scan", requires_network=True)
+def infer_page_link_from_scan(
+    ce: ClassificationEntry, cfg: LintConfig
+) -> Iterable[LintResult]:
+    pages = sorted(
+        set(models.name.page.get_unique_page_text(ce.page))
+        - _get_existing_page_links(ce)
+    )
+    for page, url in online_pages.infer_scan_pages(
+        pages, article=ce.article, verbose=cfg.verbose
+    ):
+        yield add_tag_issue(
+            f"inferred scan page {page}: {url}",
+            ce,
+            ClassificationEntryTag.PageLink(url=url, page=page),
+        )
 
 
 @LINT.add("infer_bhl_page_from_other_names", requires_network=True)
@@ -2306,7 +2346,29 @@ def infer_lsid_from_mapped(
 def infer_data_from_mapped(
     ce: ClassificationEntry, cfg: LintConfig
 ) -> Iterable[LintResult]:
-    if ce.mapped_name is None or ce.mapped_name.get_mapped_classification_entry() != ce:
+    if ce.mapped_name is None:
+        return
+    tag_name = ce.mapped_name.resolve_variant(unavailable_version=False)
+    for tag_type, ce_tag in SOURCE_ABSENCE_TAG_TO_CE_TAG.items():
+        if any(
+            tag.source == ce.article
+            for tag in tag_name.get_tags(
+                tag_name.type_tags, SOURCE_ABSENCE_TAG_TO_DETAIL_TAG[tag_type]
+            )
+        ):
+            if ce_tag in ce.tags:
+                yield remove_tag_issue(
+                    f"{ce_tag} is contradicted by mapped name source data", ce, ce_tag
+                )
+            continue
+        if ce_tag not in ce.tags and any(
+            tag.source == ce.article
+            for tag in tag_name.get_tags(tag_name.type_tags, tag_type)
+        ):
+            yield add_tag_issue(
+                f"inferred source absence from mapped name: {ce_tag}", ce, ce_tag
+            )
+    if ce.mapped_name.get_mapped_classification_entry() != ce:
         return
     if ce.type_locality is None:
         tags = [
@@ -2611,6 +2673,11 @@ def infer_detail_pages(
     obj: ClassificationEntry, cfg: LintConfig
 ) -> Iterable[LintResult]:
     yield from detail_lint.infer_detail_pages(obj)
+
+
+@LINT.add("detail_paraphrase")
+def check_detail_paraphrase(obj: ClassificationEntry, cfg: LintConfig) -> Iterable[str]:
+    yield from detail_lint.check_detail_paraphrase(obj)
 
 
 @LINT.add("duplicate_details")

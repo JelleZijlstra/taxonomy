@@ -23,8 +23,11 @@ from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.name.lint import ce_mapping, type_tags
 from taxonomy.db.models.name.name import (
     DETAIL_TAG_TO_CE_TAG,
+    SOURCE_ABSENCE_TAG_TO_CE_TAG,
+    SOURCE_ABSENCE_TAG_TO_DETAIL_TAG,
     SOURCE_TAGS,
     Name,
+    SourceAbsenceTagCons,
     SourceTagCons,
     TypeTag,
 )
@@ -150,6 +153,98 @@ def _finish(
             issues.append(next(generator))
         except StopIteration as exc:
             return issues, exc.value
+
+
+@pytest.mark.parametrize(
+    ("tag", "tag_id"),
+    [
+        (ClassificationEntryTag.NoLocation, 33),
+        (ClassificationEntryTag.NoSpecimen, 34),
+        (ClassificationEntryTag.NoEtymology, 35),
+    ],
+)
+def test_ce_source_absence_serialization(
+    tag: ClassificationEntryTag, tag_id: int
+) -> None:
+    assert tag.serialize() == [tag_id]
+    assert ClassificationEntryTag.unserialize([tag_id]) is tag
+
+
+@pytest.mark.parametrize(("name_type", "ce_tag"), SOURCE_ABSENCE_TAG_TO_CE_TAG.items())
+def test_source_absence_sync_both_directions_and_source_filter(
+    monkeypatch: pytest.MonkeyPatch,
+    name_type: SourceAbsenceTagCons,
+    ce_tag: ClassificationEntryTag,
+) -> None:
+    name, ce = _models(monkeypatch)
+    name.type_tags = ()  # type: ignore[assignment]
+    ce.type_locality = None
+    ce.tags = (ce_tag,)  # type: ignore[assignment]
+    # The original-citation recommendation is not enforced by lint.
+    name.original_citation = None
+    monkeypatch.setattr(Name, "get_mapped_classification_entry", lambda _: None)
+    issues = list(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG))
+    assert len(issues) == 1
+    assert name.type_tags == ()  # Computing the fix must not mutate either object.
+    _apply(issues)
+    assert list(name.type_tags) == [name_type(ce.article)]
+    assert list(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG)) == []
+
+    ce.tags = ()  # type: ignore[assignment]
+    _apply(infer_data_from_mapped.linter(ce, _CFG))
+    assert list(ce.tags) == [ce_tag]
+    assert list(infer_data_from_mapped.linter(ce, _CFG)) == []
+
+    ce.tags = ()  # type: ignore[assignment]
+    name.type_tags = (name_type(Article.virtual(name="different.pdf")),)  # type: ignore[assignment]
+    assert list(infer_data_from_mapped.linter(ce, _CFG)) == []
+    ce.mapped_name = None
+    assert list(infer_data_from_mapped.linter(ce, _CFG)) == []
+
+
+def test_source_absence_transfer_resolves_variants_and_deduplicates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name, ce = _models(monkeypatch)
+    ce.type_locality = None
+    ce.tags = (ClassificationEntryTag.NoEtymology,)  # type: ignore[assignment]
+    base = Name.virtual(type_tags=())
+    monkeypatch.setattr(Name, "resolve_variant", lambda self, **_: base)
+    other_ce = ClassificationEntry.virtual(
+        article=ce.article,
+        mapped_name=name,
+        type_locality=None,
+        tags=ce.tags,
+        citation=None,
+    )
+    monkeypatch.setattr(Name, "get_classification_entries", lambda _: [ce, other_ce])
+    monkeypatch.setattr(Name, "get_mapped_classification_entry", lambda _: None)
+    issues = list(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG))
+    assert len(issues) == 1
+    _apply(issues)
+    assert base.type_tags == (TypeTag.NoEtymology(ce.article),)
+    assert not any(isinstance(t, TypeTag.NoEtymology) for t in name.type_tags)
+    ce.tags = ()  # type: ignore[assignment]
+    _apply(infer_data_from_mapped.linter(ce, _CFG))
+    assert list(ce.tags) == [ClassificationEntryTag.NoEtymology]
+
+
+@pytest.mark.parametrize(("name_type", "ce_tag"), SOURCE_ABSENCE_TAG_TO_CE_TAG.items())
+def test_source_absence_does_not_recreate_tags_contradicted_by_quotations(
+    monkeypatch: pytest.MonkeyPatch,
+    name_type: SourceAbsenceTagCons,
+    ce_tag: ClassificationEntryTag,
+) -> None:
+    name, ce = _models(monkeypatch)
+    detail_type = SOURCE_ABSENCE_TAG_TO_DETAIL_TAG[name_type]
+    name.type_tags = (detail_type("source data", ce.article),)  # type: ignore[assignment]
+    ce.type_locality = None
+    ce.tags = (ce_tag,)  # type: ignore[assignment]
+    monkeypatch.setattr(Name, "get_mapped_classification_entry", lambda _: None)
+    assert list(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG)) == []
+    _apply(infer_data_from_mapped.linter(ce, _CFG))
+    assert list(ce.tags) == []
+    assert list(infer_data_from_mapped.linter(ce, _CFG)) == []
 
 
 @pytest.mark.parametrize(("name_type", "ce_type"), DETAIL_TAG_TO_CE_TAG.items())

@@ -5,8 +5,27 @@ import pytest
 from taxonomy import parsing
 from taxonomy.db.constants import NamingConvention, PersonType
 from taxonomy.db.models.article.citations import format_authors
+from taxonomy.db.models.tags import PersonTag
+from taxonomy.refmatch.matcher import person_author_aliases
 
 from .person import Person
+
+
+def test_given_names_preserve_medial_initial() -> None:
+    assert parsing.matches_grammar("Edward A. Wood", parsing.given_names_pattern)
+    person = Person.virtual(
+        family_name="Tayler",
+        given_names="Edward A. Wood",
+        naming_convention=NamingConvention.english,
+        type=PersonType.unchecked,
+        initials=None,
+        suffix=None,
+        tussenvoegsel=None,
+    )
+    assert person.get_full_name() == "Edward A. Wood Tayler"
+    assert person.get_initials() == "E.A.W."
+    assert not parsing.matches_grammar("Edward . Wood", parsing.given_names_pattern)
+    assert not parsing.matches_grammar("Edward A.  Wood", parsing.given_names_pattern)
 
 
 def _vietnamese_person() -> Person:
@@ -163,6 +182,19 @@ def test_chinese_family_name_with_apostrophe() -> None:
     )
 
 
+def test_russian_romanization_preserves_latin_surname_override() -> None:
+    person = Person.virtual(
+        family_name="Егоров",
+        given_names="Юрий Ефимович",
+        naming_convention=NamingConvention.russian,
+        tags=(PersonTag.TransliteratedFamilyName("Yegorov"),),
+    )
+    article = Mock()
+    article.get_authors.return_value = [person]
+
+    assert format_authors(article, romanize=True) == "Yegorov, Yu.E."
+
+
 def test_ukrainian_uses_ukrainian_romanization() -> None:
     person = Person.virtual(
         family_name="Загороднюк",
@@ -177,6 +209,32 @@ def test_ukrainian_uses_ukrainian_romanization() -> None:
     assert person.get_transliterated_family_name() == "Zahorodniuk"
     assert person.get_transliterated_initials() == "I.V."
     assert format_authors(article, romanize=True) == "Zahorodniuk, I.V."
+
+
+def test_bulgarian_authorities_and_published_spelling() -> None:
+    person = Person.virtual(
+        family_name="Христов",
+        given_names="Цветан Димитров",
+        naming_convention=NamingConvention.bulgarian,
+        type=PersonType.checked,
+        tags=(),
+    )
+    article = Mock()
+    article.get_authors.return_value = [person]
+
+    assert Person.join_authors([person], romanize=False) == "Христов"
+    assert Person.join_authors([person], romanize=True) == "Hristov"
+    assert format_authors(article, romanize=True) == "Hristov, Ts.D."
+    assert "hristov" in person_author_aliases(person)
+
+    person.tags = (PersonTag.TransliteratedFamilyName("Christov"),)
+    assert format_authors(article, romanize=True) == "Christov, Ts.D."
+    assert "christov" in person_author_aliases(person)
+
+
+def test_bulgarian_grammar_rejects_wrong_alphabet() -> None:
+    assert not parsing.matches_grammar("Щерёв", parsing.bulgarian_family_name_pattern)
+    assert not parsing.matches_grammar("Марков9", parsing.bulgarian_family_name_pattern)
 
 
 def test_mononym_retains_stored_value_and_name_formatting() -> None:

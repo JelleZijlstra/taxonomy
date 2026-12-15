@@ -23,7 +23,7 @@ from taxonomy.db.models.article import Article
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.classification_entry.ce import DETAIL_METADATA_FIELDS
 from taxonomy.db.models.collection import MULTIPLE_COLLECTION
-from taxonomy.db.models.lint import field_issue
+from taxonomy.db.models.lint import add_tag_issue, field_issue
 from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.name.name import (
     CONFLICTING_TYPE_DATA_FIELDS,
@@ -970,6 +970,14 @@ def _check_all_type_tags(
                 )
                 return []
 
+        case TypeTag.OriginalCitationSearch():
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", tag.date) or (
+                not helpers.is_valid_date(tag.date)
+            ):
+                yield "OriginalCitationSearch date must be a valid YYYY-MM-DD date"
+            if not tag.comment.strip():
+                yield "OriginalCitationSearch comment must describe the search"
+
     return [*tags, tag]
 
 
@@ -1436,6 +1444,12 @@ def infer_detail_pages(obj: Name, cfg: LintConfig) -> Iterable[LintResult]:
     yield from detail_lint.infer_detail_pages(obj)
 
 
+# Too noisy, can just do one-time checks
+@LINT.add("detail_paraphrase", disabled=True)
+def check_detail_paraphrase(obj: Name, cfg: LintConfig) -> Iterable[str]:
+    yield from detail_lint.check_detail_paraphrase(obj)
+
+
 @LINT.add("duplicate_details")
 def check_duplicate_details(obj: Name, cfg: LintConfig) -> Iterable[LintResult]:
     yield from detail_lint.clean_duplicate_details(obj)
@@ -1448,3 +1462,40 @@ def check_duplicate_details(obj: Name, cfg: LintConfig) -> Iterable[LintResult]:
 )
 def infer_detail_pages_from_text(obj: Name, cfg: LintConfig) -> Iterable[LintResult]:
     yield from detail_lint.infer_detail_pages_from_text(obj, cfg)
+
+
+@LINT.add("infer_named_after")
+def infer_named_after(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
+    if (
+        not nam.has_type_tag(TypeTag.NoEtymology)
+        or nam.has_type_tag(TypeTag.NamedAfter)
+        or nam.group is not Group.species
+        or not nam.is_patronym()
+        or nam.nomenclature_status.is_variant()
+        or nam.get_variant_base_name() is not None
+    ):
+        return
+
+    root_name = helpers.simplify_string(nam.root_name, clean_words=False)
+    matches = set()
+    for tag in nam.get_tags(nam.type_tags, TypeTag.CollectedBy):
+        family_name = helpers.simplify_string(tag.person.family_name, clean_words=False)
+        if family_name and any(
+            root_name == family_name + ending
+            for ending in ("i", "ii", "ae", "orum", "arum")
+        ):
+            matches.add(tag.person)
+
+    # An exact surname match cannot distinguish two collectors with that surname.
+    # Leave their identities for review rather than arbitrarily choosing one.
+    if len(matches) > 1:
+        people = ", ".join(
+            str(person) for person in sorted(matches, key=lambda p: p.id)
+        )
+        yield f"multiple collectors match patronym {nam.root_name}: {people}"
+        return
+    for person in matches:
+        message = f"likely named after {person}"
+        yield add_tag_issue(
+            message, nam, TypeTag.NamedAfter(person=person), field="type_tags"
+        )

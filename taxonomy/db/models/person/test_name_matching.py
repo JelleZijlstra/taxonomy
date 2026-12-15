@@ -26,6 +26,36 @@ def test_external_identity_accepts_reversed_split_fields() -> None:
     )
 
 
+def test_external_identity_uses_bulgarian_transliteration() -> None:
+    person = Person.virtual(
+        family_name="Щерев",
+        given_names="Христо Димитров",
+        naming_convention=NamingConvention.bulgarian,
+        type=PersonType.checked,
+    )
+    assert external_identity_matches_person(
+        given_names="Hristo",
+        family_names="Shterev",
+        credit_name=None,
+        other_names=(),
+        person=person,
+    )
+    assert external_identity_matches_person(
+        given_names=None,
+        family_names=None,
+        credit_name="Hristo Dimitrov Shterev",
+        other_names=(),
+        person=person,
+    )
+    assert not external_identity_matches_person(
+        given_names="Georgi",
+        family_names="Shterev",
+        credit_name=None,
+        other_names=(),
+        person=person,
+    )
+
+
 def test_external_identity_accepts_missing_family_name_apostrophe() -> None:
     assert external_identity_matches_person(
         given_names="Princia Margaret",

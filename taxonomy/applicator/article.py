@@ -1,7 +1,7 @@
 """Planner and executor for adding a cataloged Article and optional staged file.
 
 ``create_article`` is intentionally specialized: it validates bibliographic metadata,
-an optional CitationGroup creation, an optional parent Article, and the filesystem move
+an optional CitationGroup creation, an optional parent Article, and library intake
 as one restartable plan. Ordinary Articles use PDFs; parented supplementary Articles
 may use another catalog-supported electronic format.
 The public CLI is :mod:`scripts.apply_recommendations`.
@@ -11,29 +11,43 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import os
-import shutil
-import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Protocol
+
+from botocore.exceptions import BotoCoreError, ClientError
 
 from taxonomy import config
 from taxonomy.applicator import citation_group as citation_group_recommendations
 from taxonomy.applicator import generic as generic_recommendations
 from taxonomy.applicator.citation_group import CitationGroupSpec as CitationGroupSpec
 from taxonomy.applicator.citation_group import PlannedCitationGroup as PlannedCitationGroup
+from taxonomy.applicator.library_merge import retain_copy
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.constants import ArticleKind, ArticleType, NamingConvention, PersonType
 from taxonomy.db.helpers import trimdoi
-from taxonomy.db.models import Article, BaseModel, CitationGroup, Person, Region
+from taxonomy.db.models import (
+    Article,
+    BaseModel,
+    CitationGroup,
+    ItemFile,
+    Person,
+    Region,
+)
+from taxonomy.db.models.article import folder_validator
 from taxonomy.db.models.article.api_data import expand_doi_json
 from taxonomy.db.models.article.article import ArticleTag
 from taxonomy.db.models.article.lint import is_valid_doi
 from taxonomy.db.models.article.name_parser import get_name_parser
+from taxonomy.db.models.article.pdf import PDFSource
 from taxonomy.db.models.person import AuthorTag, VirtualPerson
+from taxonomy.library.integration import local_path, primary, review_local_path
+from taxonomy.library.references import DownloadPolicy, FileRef, LibraryError
+from taxonomy.library.service import configured_catalog, configured_library
 
 SCHEMA_VERSION = 1
 CREATE_ARTICLE = "create_article"
@@ -76,7 +90,7 @@ class OptionsLike(Protocol):
     def new_path(self) -> Path: ...
 
     @property
-    def library_path(self) -> Path: ...
+    def launcher_path(self) -> Path: ...
 
     @property
     def downloads_path(self) -> Path: ...
@@ -121,7 +135,7 @@ class PersonSpec:
 @dataclass(frozen=True, slots=True)
 class FileSpec:
     source_path: str
-    destination_folder: str
+    destination_folder: str | None
     sha256: str
     size: int
     source_root: str = "new_path"
@@ -136,6 +150,14 @@ class ParentSpec:
     @property
     def is_planned(self) -> bool:
         return self.article_id is None
+
+
+@dataclass(frozen=True, slots=True)
+class ItemFileBacking:
+    item_file: Mapping[str, Any]
+    start_page: int
+    end_page: int
+    auxiliary_ranges: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +178,7 @@ class Recommendation:
     file: FileSpec | None
     ref: str | None = None
     supersedes: tuple[ParentSpec, ...] = ()
+    backing: ItemFileBacking | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +186,7 @@ class PlannedAction:
     recommendation: Recommendation
     source_path: Path | None
     destination_path: Path | None
+    path: str | None
     article: Article | None
     citation_group: PlannedCitationGroup | None
     parent_article: Article | None
@@ -175,7 +199,11 @@ class PlannedAction:
     tags: tuple[ArticleTag, ...]
     crossref_journal: str | None
     already_applied: bool
-    superseded_articles: tuple[Article, ...] = ()
+    replacement_file: FileRef | None = None
+    replacement_path: str | None = None
+    superseded_copies: tuple[tuple[Article, FileRef], ...] = ()
+    backing_item: ItemFile | None = None
+    backing_digest: tuple[int, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,7 +409,14 @@ def _order_by_parent_refs(rows: list[Recommendation]) -> list[Recommendation]:
 def _parse_file(value: Any, line: int) -> FileSpec:
     file_data = _object(value, "file", line)
     source_path = _required_str(file_data, "source_path", line)
-    destination_folder = _required_str(file_data, "destination_folder", line)
+    destination_folder = file_data.get("destination_folder")
+    if destination_folder is not None:
+        if not isinstance(destination_folder, str):
+            raise RecommendationError(
+                f"line {line}: file.destination_folder must be a string or null"
+            )
+        if not destination_folder.strip():
+            destination_folder = None
     sha256 = _required_str(file_data, "sha256", line).lower()
     if len(sha256) != 64 or any(char not in "0123456789abcdef" for char in sha256):
         raise RecommendationError(
@@ -408,6 +443,155 @@ def _parse_file(value: Any, line: int) -> FileSpec:
     return FileSpec(source_path, destination_folder, sha256, size, source_root)
 
 
+def _parse_backing(value: Any, line: int) -> ItemFileBacking:
+    data = _object(value, "article.backing", line)
+    target = _object(_required(data, "item_file", line), "backing.item_file", line)
+    if "ref" in target:
+        if (
+            set(target) - {"model", "ref", "label"}
+            or target.get("model") != "ItemFile"
+            or not isinstance(target.get("ref"), str)
+            or not target["ref"]
+        ):
+            raise RecommendationError(
+                f"line {line}: backing requires a typed ItemFile ref"
+            )
+    elif set(target) != {"id", "filename"}:
+        raise RecommendationError(
+            f"line {line}: backing requires ItemFile id and filename guards"
+        )
+    else:
+        _required_int(target, "id", line)
+        _required_str(target, "filename", line)
+    if set(data) - {"item_file", "start_page", "end_page", "auxiliary_ranges"}:
+        raise RecommendationError(f"line {line}: unsupported article.backing keys")
+
+    def page_range(value: Any) -> tuple[int, int]:
+        value = _object(value, "PDF page range", line)
+        if set(value) != {"start_page", "end_page"}:
+            raise RecommendationError(
+                f"line {line}: PDF range requires start_page and end_page"
+            )
+        start, end = (
+            _required_int(value, key, line) for key in ("start_page", "end_page")
+        )
+        if start < 1 or end < start:
+            raise RecommendationError(
+                f"line {line}: PDF page range must be positive and ordered"
+            )
+        return start, end
+
+    start, end = page_range(
+        {key: _required(data, key, line) for key in ("start_page", "end_page")}
+    )
+    extra = data.get("auxiliary_ranges", [])
+    if not isinstance(extra, list):
+        raise RecommendationError(f"line {line}: auxiliary_ranges must be a list")
+    ranges = tuple(page_range(value) for value in extra)
+    ordered = sorted(((start, end), *ranges))
+    if any(left[1] >= right[0] for left, right in pairwise(ordered)):
+        raise RecommendationError(f"line {line}: PDF ranges must not overlap")
+    return ItemFileBacking(target, start, end, ranges)
+
+
+def _get_item_file_by_id(item_id: int) -> ItemFile:
+    try:
+        return ItemFile.get(ItemFile.id == item_id)
+    except ItemFile.DoesNotExist as exc:
+        raise RecommendationError(f"ItemFile {item_id} does not exist") from exc
+
+
+def _resolve_backing_item(
+    backing: ItemFileBacking,
+    line: int,
+    item_file_references: Mapping[str, BaseModel],
+    get_item_file_by_id: Callable[[int], ItemFile],
+) -> ItemFile:
+    target = backing.item_file
+    if "ref" in target:
+        item = item_file_references.get(target["ref"])
+        if not isinstance(item, ItemFile):
+            raise RecommendationError(
+                f"line {line}: unknown ItemFile ref {target['ref']!r}"
+            )
+        if target.get("label", item.filename) != item.filename:
+            raise RecommendationError(f"line {line}: ItemFile ref label mismatch")
+        return item
+    try:
+        item = get_item_file_by_id(target["id"])
+    except RecommendationError as exc:
+        raise RecommendationError(f"line {line}: {exc}") from exc
+    if (
+        item.id != target["id"]
+        or item.filename != target["filename"]
+        or item.is_invalid()
+    ):
+        raise RecommendationError(f"line {line}: ItemFile identity guard mismatch")
+    return item
+
+
+@contextmanager
+def prepare_item_file_backings(
+    recommendations: Iterable[Recommendation],
+    *,
+    item_file_references: Mapping[str, BaseModel],
+) -> Generator[None]:
+    """Prefetch and lease archive-backed volumes through planning and application."""
+    by_item: dict[ItemFile, list[int]] = {}
+    for row in recommendations:
+        if row.backing is None:
+            continue
+        item = _resolve_backing_item(
+            row.backing, row.line_number, item_file_references, _get_item_file_by_id
+        )
+        if not item.is_virtual:
+            by_item.setdefault(item, []).append(row.line_number)
+
+    by_file: dict[FileRef, list[tuple[ItemFile, list[int]]]] = {}
+    for item, lines in by_item.items():
+        if (reference := primary(item)) is not None:
+            by_file.setdefault(reference, []).append((item, lines))
+    if not by_file:
+        yield
+        return
+
+    with ExitStack() as leases:
+        try:
+            library = leases.enter_context(configured_library())
+            leases.enter_context(library.cache.locked())
+        except (LibraryError, OSError, ValueError) as exc:
+            raise RecommendationError(
+                f"Cannot open the library for ItemFile preflight: {exc}"
+            ) from exc
+        errors: list[str] = []
+        # Lease existing volumes before admitting new ones so admission cannot evict
+        # another backing required by the same manifest.
+        for reference in sorted(
+            by_file, key=lambda ref: library.cache.peek(ref) is None
+        ):
+            try:
+                leases.enter_context(
+                    library.local_file(reference, policy=DownloadPolicy.ALLOW)
+                )
+            except (
+                BotoCoreError,
+                ClientError,
+                LibraryError,
+                OSError,
+                ValueError,
+            ) as exc:
+                for item, lines in by_file[reference]:
+                    errors.extend(
+                        f"line {line}: cannot prepare ItemFile {item.id} ({item.filename}): {exc}"
+                        for line in lines
+                    )
+        if errors:
+            raise RecommendationError(
+                "ItemFile backing preflight failed:\n" + "\n".join(errors)
+            )
+        yield
+
+
 def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendation:
     version = _required_int(data, "schema_version", line_number)
     if version != SCHEMA_VERSION:
@@ -430,6 +614,15 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             f"line {line_number}: article.ref must be a nonempty string"
         )
     file = _parse_file(data["file"], line_number) if "file" in data else None
+    backing = (
+        _parse_backing(article["backing"], line_number)
+        if "backing" in article
+        else None
+    )
+    if backing is not None and file is not None:
+        raise RecommendationError(
+            f"line {line_number}: file and article.backing are mutually exclusive"
+        )
     parser = get_name_parser(name)
     if errors := parser.get_errors():
         raise RecommendationError(
@@ -503,6 +696,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             f"line {line_number}: supersedes requires a DOI and an electronic file"
         )
     unknown_article = set(article) - {
+        "backing",
         "name",
         "doi",
         "type",
@@ -552,6 +746,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         file=file,
         ref=ref,
         supersedes=supersedes,
+        backing=backing,
     )
 
 
@@ -672,11 +867,7 @@ def _person_key(
 def _check_field_snapshot(article: Article, action: PlannedAction) -> None:
     expected = {
         "kind": action.kind,
-        "path": (
-            action.recommendation.file.destination_folder
-            if action.recommendation.file is not None
-            else None
-        ),
+        "path": action.path,
         "doi": action.recommendation.doi,
         "type": action.article_type,
         **action.fields,
@@ -736,6 +927,11 @@ def build_plan(
     ] = _citation_groups_named,
     get_region: Callable[[int], Region] = _get_region,
     expand_doi: Callable[[str], Mapping[str, Any]] = expand_doi_json,
+    item_file_references: Mapping[str, BaseModel] | None = None,
+    item_file_paths: Mapping[str, Path] | None = None,
+    get_item_file_by_id: Callable[[int], ItemFile] = _get_item_file_by_id,
+    item_file_volume_additions: Mapping[int, set[str]] | None = None,
+    initial_citation_groups: Iterable[PlannedCitationGroup] = (),
 ) -> RecommendationPlan:
     resolved_options: OptionsLike = options or config.get_options()
     rows = _order_by_parent_refs(list(recommendations))
@@ -745,7 +941,12 @@ def build_plan(
     seen_dois: set[str] = set()
     seen_sources: set[Path] = set()
     seen_superseded_ids: set[int] = set()
-    planned_new_citation_groups: dict[str, PlannedCitationGroup] = {}
+    backing_digests: dict[Path, tuple[int, str]] = {}
+    planned_new_citation_groups = {
+        planned.spec.name: planned
+        for planned in initial_citation_groups
+        if planned.citation_group is None
+    }
     planned_actions_by_name: dict[str, PlannedAction] = {}
     planned_actions_by_ref: dict[str, PlannedAction] = {}
     for recommendation in rows:
@@ -769,29 +970,22 @@ def build_plan(
             seen_dois.add(recommendation.doi)
         source: Path | None = None
         destination: Path | None = None
-        if recommendation.file is not None:
+        file = recommendation.file
+        if file is not None:
             source_rel = _safe_relative_path(
-                recommendation.file.source_path, label="file.source_path", line=line
-            )
-            folder_rel = _safe_relative_path(
-                recommendation.file.destination_folder,
-                label="file.destination_folder",
-                line=line,
+                file.source_path, label="file.source_path", line=line
             )
             source_root = (
                 resolved_options.new_path
-                if recommendation.file.source_root == "new_path"
+                if file.source_root == "new_path"
                 else resolved_options.downloads_path
             )
             source = source_root / source_rel
-            destination_dir = resolved_options.library_path / folder_rel
-            destination = destination_dir / recommendation.name
             resolved_source_root = source_root.resolve()
-            library_root = resolved_options.library_path.resolve()
             if not source.resolve(strict=False).is_relative_to(resolved_source_root):
                 raise RecommendationError(
                     f"line {line}: staged file resolves outside "
-                    f"{recommendation.file.source_root}: {source}"
+                    f"{file.source_root}: {source}"
                 )
             resolved_source = source.resolve(strict=False)
             if resolved_source in seen_sources:
@@ -799,25 +993,9 @@ def build_plan(
                     f"line {line}: staged file is used by more than one recommendation: {source}"
                 )
             seen_sources.add(resolved_source)
-            if not destination_dir.is_dir():
-                raise RecommendationError(
-                    f"line {line}: destination folder does not exist: {destination_dir}"
-                )
-            if not is_catalog_folder(recommendation.file.destination_folder):
-                raise RecommendationError(
-                    f"line {line}: destination is not an existing catalog folder: {recommendation.file.destination_folder!r}"
-                )
-            if not destination_dir.resolve().is_relative_to(library_root):
-                raise RecommendationError(
-                    f"line {line}: destination folder resolves outside library_path: {destination_dir}"
-                )
             if source.is_symlink():
                 raise RecommendationError(
                     f"line {line}: staged file may not be a symlink"
-                )
-            if destination.is_symlink():
-                raise RecommendationError(
-                    f"line {line}: destination may not be a symlink"
                 )
 
         raw: Mapping[str, Any] = {}
@@ -857,7 +1035,11 @@ def build_plan(
         kind = (
             ArticleKind.electronic
             if recommendation.file is not None
-            else ArticleKind.no_copy
+            else (
+                ArticleKind.reference
+                if recommendation.backing is not None
+                else ArticleKind.no_copy
+            )
         )
         if kind is ArticleKind.no_copy and article_type is not ArticleType.BOOK:
             raise RecommendationError(f"line {line}: only BOOK Articles may omit file")
@@ -1015,8 +1197,72 @@ def build_plan(
                     f"line {line}: {article_type.name} parent must be a BOOK Article"
                 )
 
+        backing_item: ItemFile | None = None
+        backing_digest: tuple[int, str] | None = None
+        if backing := recommendation.backing:
+            item = _resolve_backing_item(
+                backing, line, item_file_references or {}, get_item_file_by_id
+            )
+            path = (item_file_paths or {}).get(backing.item_file.get("ref", ""))
+            if any(
+                isinstance(tag, (ArticleTag.ItemFile, ArticleTag.AuxiliaryPageRange))
+                for tag in tags
+            ):
+                raise RecommendationError(
+                    f"line {line}: specify ItemFile ranges only through article.backing"
+                )
+            try:
+                with (
+                    nullcontext(path) if path is not None else review_local_path(item)
+                ) as backing_path:
+                    PDFSource(
+                        backing_path,
+                        backing.start_page,
+                        backing.end_page,
+                        backing.auxiliary_ranges,
+                    ).validate()
+                    if backing_path not in backing_digests:
+                        backing_digests[backing_path] = _file_digest(backing_path)
+                    backing_digest = backing_digests[backing_path]
+            except (OSError, ValueError, RuntimeError, LibraryError) as exc:
+                raise RecommendationError(
+                    f"line {line}: invalid ItemFile backing: {exc}"
+                ) from exc
+            if (
+                planned_cg is not None
+                and planned_cg.spec.name != item.citation_group.name
+            ):
+                raise RecommendationError(
+                    f"line {line}: CitationGroup mismatch with ItemFile"
+                )
+            added_volumes = (item_file_volume_additions or {}).get(item.id, set())
+            if fields.get("series") != item.series or (
+                (volume := fields.get("volume")) is not None
+                and volume not in item.get_allowed_volumes()
+                and volume not in added_volumes
+            ):
+                raise RecommendationError(
+                    f"line {line}: series or volume mismatch with ItemFile"
+                )
+            if (
+                fields.get("issue") is not None
+                and item.issue is not None
+                and fields["issue"] != item.issue
+            ):
+                raise RecommendationError(f"line {line}: issue mismatch with ItemFile")
+            backing_item = item
+            tags = (
+                *tags,
+                ArticleTag.ItemFile(item, backing.start_page, backing.end_page),
+                *(
+                    ArticleTag.AuxiliaryPageRange(start, end)
+                    for start, end in backing.auxiliary_ranges
+                ),
+            )
+
         existing = get_article(recommendation.name)
-        superseded_articles = []
+        replacement_file = None
+        superseded_copies = []
         for superseded_spec in recommendation.supersedes:
             assert superseded_spec.article_id is not None
             old = get_article_by_id(superseded_spec.article_id)
@@ -1025,32 +1271,84 @@ def build_plan(
                     f"line {line}: Article {old.id} is superseded more than once"
                 )
             seen_superseded_ids.add(old.id)
-            if (
-                old.name != superseded_spec.name
-                or old.doi != recommendation.doi
-                or old.name == recommendation.name
-            ):
+            if old.name != superseded_spec.name or old.doi != recommendation.doi:
                 raise RecommendationError(
                     f"line {line}: superseded Article {old.id} name/DOI guard mismatch"
                 )
-            if not (
-                (old.kind is ArticleKind.electronic and old.parent is None)
+            if old.type is not article_type or not (
+                (old.kind is ArticleKind.electronic and old.parent == parent_article)
                 or (
-                    old.kind is ArticleKind.alternative_version
+                    old.kind in (ArticleKind.alternative_version, ArticleKind.redirect)
                     and existing is not None
                     and old.parent == existing
                 )
             ):
                 raise RecommendationError(
-                    f"line {line}: superseded Article {old.id} has a conflicting kind or parent"
+                    f"line {line}: superseded Article {old.id} has a conflicting kind, type or parent"
                 )
-            superseded_articles.append(old)
+            prior_file = primary(old)
+            if prior_file is None:
+                raise RecommendationError(
+                    f"line {line}: superseded Article {old.id} has no managed file"
+                )
+            if existing is None or old == existing:
+                existing = old
+                replacement_file = prior_file
+            else:
+                superseded_copies.append((old, prior_file))
+        explicit_path = file.destination_folder if file is not None else None
+        article_path = explicit_path
+        if file is not None or backing_item is not None:
+            if explicit_path is None:
+                if existing is not None:
+                    # The inferred path is a creation default. Retries use the
+                    # stored path even if the validator now suggests another one.
+                    article_path = existing.path
+                else:
+                    candidate = Article.virtual(
+                        name=recommendation.name,
+                        title=fields.get("title"),
+                        citation_group=(
+                            planned_cg.citation_group if planned_cg else None
+                        ),
+                    )
+                    findings = folder_validator.get_validator().validate(
+                        candidate, path=()
+                    )
+                    suggestions = folder_validator.suggested_folders(findings)
+                    if len(suggestions) == 1:
+                        article_path = "/".join(suggestions[0])
+            folder_rel = (
+                _safe_relative_path(article_path, label="Article folder", line=line)
+                if article_path
+                else Path()
+            )
+            if explicit_path is not None and not is_catalog_folder(explicit_path):
+                raise RecommendationError(
+                    f"line {line}: destination is not an existing catalog folder: {explicit_path!r}"
+                )
+            library_root = resolved_options.launcher_path
+            destination_dir = library_root / folder_rel
+            if not destination_dir.resolve().is_relative_to(library_root.resolve()):
+                raise RecommendationError(
+                    f"line {line}: destination folder resolves outside launcher_path: {destination_dir}"
+                )
+            launcher_name = (
+                existing.name
+                if replacement_file is not None and existing is not None
+                else recommendation.name
+            )
+            destination = destination_dir / (launcher_name + ".taxonomy")
+            if destination.is_symlink():
+                raise RecommendationError(
+                    f"line {line}: destination may not be a symlink"
+                )
         if recommendation.doi is not None:
             collisions = [
                 article
                 for article in articles_with_doi(recommendation.doi)
                 if existing is None or article.id != existing.id
-                if article.id not in {old.id for old in superseded_articles}
+                if article.id not in {old.id for old, _ in superseded_copies}
             ]
             if collisions:
                 raise RecommendationError(
@@ -1060,6 +1358,7 @@ def build_plan(
             recommendation=recommendation,
             source_path=source,
             destination_path=destination,
+            path=article_path,
             article=existing,
             citation_group=planned_cg,
             parent_article=parent_article,
@@ -1074,15 +1373,34 @@ def build_plan(
                 raw.get("journal") if isinstance(raw.get("journal"), str) else None
             ),
             already_applied=False,
-            superseded_articles=tuple(superseded_articles),
+            replacement_file=replacement_file,
+            replacement_path=(
+                existing.path
+                if replacement_file is not None and existing is not None
+                else None
+            ),
+            superseded_copies=tuple(superseded_copies),
+            backing_item=backing_item,
+            backing_digest=backing_digest,
         )
-        if existing is not None:
+        if existing is not None and replacement_file is None:
             _check_field_snapshot(existing, action)
         if recommendation.file is None:
             if existing is not None:
                 action = replace(action, already_applied=True)
         else:
             assert source is not None and destination is not None
+            managed = primary(existing) if existing is not None else None
+            matching_file = managed is not None and (
+                managed.sha256,
+                managed.size_bytes,
+            ) == (recommendation.file.sha256, recommendation.file.size)
+            if managed is not None and replacement_file is None:
+                if not matching_file:
+                    raise RecommendationError(
+                        f"line {line}: existing preferred file differs"
+                    )
+                action = replace(action, already_applied=True)
             if source.exists():
                 _check_file(
                     source,
@@ -1091,23 +1409,10 @@ def build_plan(
                     line=line,
                     label="staged file",
                 )
-            elif existing is None or not destination.exists():
+            elif not matching_file:
                 raise RecommendationError(
                     f"line {line}: staged file does not exist: {source}"
                 )
-            if destination.exists():
-                _check_file(
-                    destination,
-                    recommendation.file,
-                    expected_extension=extension,
-                    line=line,
-                    label="destination file",
-                )
-                if existing is None:
-                    raise RecommendationError(
-                        f"line {line}: destination exists without the recommended Article: {destination}"
-                    )
-                action = replace(action, already_applied=True)
         actions.append(action)
         planned_actions_by_name[recommendation.name] = action
         if recommendation.ref is not None:
@@ -1121,7 +1426,9 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
     for row in rows:
         cg = row.citation_group.name if row.citation_group else "-"
         parent = row.parent.name if row.parent else "-"
-        destination = row.file.destination_folder if row.file else "-"
+        destination = row.file.destination_folder if row.file else None
+        if destination is None:
+            destination = "infer" if row.file or row.backing else "-"
         print(
             f"line={row.line_number} action={row.action} confidence={row.confidence} ref={row.ref!r} name={row.name!r} doi={row.doi!r} citation_group={cg!r} parent={parent!r} destination={destination!r}"
         )
@@ -1166,6 +1473,34 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
             generic_recommendations._print_review_detail("supersedes", repr(spec))
         if row.file is not None:
             generic_recommendations._print_review_detail("file", repr(row.file))
+        if row.backing is not None:
+            generic_recommendations._print_review_detail(
+                "ItemFile backing", repr(row.backing)
+            )
+
+
+def _replacement_fields(
+    action: PlannedAction, article: Article, tags: tuple[ArticleTag, ...]
+) -> dict[str, Any]:
+    fields: dict[str, Any] = dict(action.fields)
+    retained = set(article.tags or ())
+    final_start = fields.get("start_page")
+    if (final_start and final_start != "in press") or fields.get("article_number"):
+        retained = {tag for tag in retained if not isinstance(tag, ArticleTag.InPress)}
+        if "start_page" not in fields and article.start_page == "in press":
+            fields["start_page"] = None
+    fields["tags"] = tuple(sorted(retained | set(tags)))
+    return fields
+
+
+def _project_superseded_copies(
+    action: PlannedAction, article: Article, builder: ProposalBuilder, *, context: str
+) -> None:
+    for old, _ in action.superseded_copies:
+        alias = builder.copy(old, context=context)
+        alias.kind = ArticleKind.redirect
+        alias.parent = article
+        alias.path = None
 
 
 def add_virtual_models(
@@ -1181,7 +1516,7 @@ def add_virtual_models(
     references: dict[str, BaseModel] = {}
     for action in plan.actions:
         context = f"line {action.recommendation.line_number} create_article"
-        if action.article is not None:
+        if action.article is not None and action.replacement_file is None:
             article = builder.copy(action.article, context=context)
             planned_articles[action.recommendation.name] = article
             if action.recommendation.ref is not None:
@@ -1195,10 +1530,7 @@ def add_virtual_models(
                     if spec.ref is not None:
                         builder.copy(person, context=context)
                         references[spec.ref] = person
-            for old in action.superseded_articles:
-                alternative = builder.copy(old, context=context)
-                alternative.kind = ArticleKind.alternative_version
-                alternative.parent = article
+            _project_superseded_copies(action, article, builder, context=context)
             continue
         cg: CitationGroup | None = None
         if action.citation_group is not None:
@@ -1236,40 +1568,43 @@ def add_virtual_models(
             parent = planned_articles[action.planned_parent_name]
         elif action.parent_article is not None:
             parent = builder.copy(action.parent_article, context=context)
-        path = (
-            action.recommendation.file.destination_folder
-            if action.recommendation.file is not None
-            else None
+        author_tags = tuple(
+            AuthorTag.Author(person=person) for person in virtual_people
         )
-        article = builder.create(
-            Article,
-            context=context,
-            name=action.recommendation.name,
-            kind=action.kind,
-            path=path,
-            doi=action.recommendation.doi,
-            type=action.article_type,
-            citation_group=cg,
-            parent=parent,
-            author_tags=tuple(
-                AuthorTag.Author(person=person) for person in virtual_people
-            ),
-            tags=action.tags,
-            _location="None",
-            misc_data="None",
-            addmonth=str(now.month),
-            addday=str(now.day),
-            addyear=str(now.year),
-        )
-        for field, value in action.fields.items():
+        if action.article is None:
+            article = builder.create(
+                Article,
+                context=context,
+                name=action.recommendation.name,
+                kind=action.kind,
+                path=action.path,
+                doi=action.recommendation.doi,
+                type=action.article_type,
+                citation_group=cg,
+                parent=parent,
+                author_tags=author_tags,
+                tags=action.tags,
+                _location="None",
+                misc_data="None",
+                addmonth=str(now.month),
+                addday=str(now.day),
+                addyear=str(now.year),
+            )
+            fields: Mapping[str, Any] = action.fields
+        else:
+            article = builder.copy(action.article, context=context)
+            article.path = action.path
+            article.citation_group = cg
+            if author_tags:
+                article.author_tags = author_tags  # type: ignore[assignment]
+            fields = _replacement_fields(action, article, action.tags)
+        article._virtual_source_path = action.source_path
+        for field, value in fields.items():
             setattr(article, field, value)
         planned_articles[action.recommendation.name] = article
         if action.recommendation.ref is not None:
-            references[action.recommendation.ref] = article
-        for old in action.superseded_articles:
-            alternative = builder.copy(old, context=context)
-            alternative.kind = ArticleKind.alternative_version
-            alternative.parent = article
+            references[action.recommendation.ref] = action.article or article
+        _project_superseded_copies(action, article, builder, context=context)
     return references
 
 
@@ -1277,35 +1612,8 @@ def _create_article(name: str, values: Mapping[str, Any]) -> Article:
     return Article.make(name, **values)
 
 
-def _install_file(source: Path, destination: Path, expected_sha256: str) -> None:
-    if destination.exists():
-        return
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            dir=destination.parent,
-            prefix=f".{destination.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as output:
-            temporary = Path(output.name)
-            with source.open("rb") as input_file:
-                shutil.copyfileobj(input_file, output)
-            output.flush()
-            os.fsync(output.fileno())
-        if _file_digest(temporary)[1] != expected_sha256:
-            raise RecommendationError(
-                f"copied file checksum mismatch for {destination}"
-            )
-        temporary.replace(destination)
-        temporary = None
-    finally:
-        if temporary is not None and temporary.exists():
-            temporary.unlink()
-
-
 def _run_auxiliary(article: Article, *, add_history: bool) -> None:
-    if get_name_parser(article.name).extension == "pdf":
+    if article.has_pdf():
         article.store_pdf_content()
         article.index_pdf_for_search()
     if add_history:
@@ -1318,6 +1626,53 @@ def _add_article_history(article: Article) -> None:
     article.add_to_history("name")
 
 
+def _retain_superseded_copies(action: PlannedAction, article: Article) -> None:
+    if not action.superseded_copies:
+        return
+    file = action.recommendation.file
+    assert file is not None
+    with configured_catalog(writable=True) as catalog, catalog.transaction():
+        preferred = catalog.primary("article", article.id)
+        if preferred is None or (preferred.sha256, preferred.size_bytes) != (
+            file.sha256,
+            file.size,
+        ):
+            raise RecommendationError(
+                "Preferred final PDF changed before retaining earlier copies"
+            )
+        for old, expected in action.superseded_copies:
+            old.load()
+            if (
+                old.doi != article.doi
+                or old.type is not article.type
+                or not (
+                    (
+                        old.kind is ArticleKind.electronic
+                        and old.parent == article.parent
+                    )
+                    or (
+                        old.kind in (
+                            ArticleKind.alternative_version,
+                            ArticleKind.redirect,
+                        )
+                        and old.parent == article
+                    )
+                )
+            ):
+                raise RecommendationError(
+                    f"Superseded Article {old.id} changed after planning"
+                )
+            current = catalog.primary("article", old.id)
+            if current is None or current.identity() != expected.identity():
+                raise RecommendationError(
+                    f"Superseded Article {old.id} file changed after planning"
+                )
+            if not old.isredirect():
+                retain_copy(catalog, old, article, reason=action.recommendation.reason)
+    for old, _ in action.superseded_copies:
+        old.load()
+
+
 def execute_plan(
     plan: RecommendationPlan,
     *,
@@ -1327,19 +1682,24 @@ def execute_plan(
     ] = citation_group_recommendations.create_citation_group,
     get_or_create_person: Callable[..., Person] = Person.get_or_create_unchecked,
     create_article: Callable[[str, Mapping[str, Any]], Article] = _create_article,
-    install_file: Callable[[Path, Path, str], None] = _install_file,
     run_auxiliary: Callable[..., None] = _run_auxiliary,
     add_article_history: Callable[[Article], None] = _add_article_history,
     created_citation_groups: dict[str, CitationGroup] | None = None,
+    replacements: Mapping[int, BaseModel] | None = None,
 ) -> Mapping[str, BaseModel]:
     if created_citation_groups is None:
         created_citation_groups = {}
     resolved_articles: dict[str, Article] = {}
+    backing_digests: dict[Path, tuple[int, str]] = {}
     for action in plan.actions:
         status = (
             "ALREADY_APPLIED"
             if action.already_applied
-            else ("APPLY" if apply else "WOULD_CREATE")
+            else (
+                "APPLY"
+                if apply
+                else ("WOULD_REPLACE" if action.replacement_file else "WOULD_CREATE")
+            )
         )
         cg_name = action.citation_group.spec.name if action.citation_group else None
         parent_name = (
@@ -1356,12 +1716,32 @@ def execute_plan(
         )
         if action.crossref_journal is not None:
             print(f"  CrossRef journal: {action.crossref_journal}")
-        for old in action.superseded_articles:
+        if action.replacement_file is not None and action.article is not None:
             print(
-                f"  Supersede Article {old.id} {old.name!r}; retain its file as an alternative version"
+                f"  Update Article {action.article.id} {action.article.name!r}; retain its previous PDF as a secondary file"
+            )
+        for old, _ in action.superseded_copies:
+            print(
+                f"  Redirect Article {old.id} {old.name!r}; retain its PDF as a secondary file"
             )
         if not apply:
             continue
+        tags = generic_recommendations._replace_created_models(
+            action.tags, replacements or {}
+        )
+        if action.backing_item is not None:
+            item = generic_recommendations._replace_created_models(
+                action.backing_item, replacements or {}
+            )
+            if item.is_virtual and item._clirm_virtual_origin is None:
+                raise RecommendationError(
+                    "ItemFile backing must be installed before creating its Article"
+                )
+            with local_path(item, use=False) as path:
+                if path not in backing_digests:
+                    backing_digests[path] = _file_digest(path)
+                if backing_digests[path] != action.backing_digest:
+                    raise RecommendationError("ItemFile backing changed after planning")
         cg = action.citation_group.citation_group if action.citation_group else None
         if action.citation_group is not None and cg is None:
             cg = created_citation_groups.get(action.citation_group.spec.name)
@@ -1372,12 +1752,19 @@ def execute_plan(
         if action.planned_parent_name is not None:
             parent = resolved_articles[action.planned_parent_name]
         article = action.article
-        if article is None:
+        people = []
+        if article is None or action.replacement_file is not None:
+            prior_authors = (
+                {_person_key(person): person for person in article.get_authors()}
+                if article is not None
+                else {}
+            )
             people = [
                 (
                     resolved
                     if resolved is not None
-                    else get_or_create_person(**person.as_kwargs())
+                    else prior_authors.get(_person_key(person))
+                    or get_or_create_person(**person.as_kwargs())
                 )
                 for person, resolved in zip(
                     action.authors, action.resolved_people, strict=True
@@ -1385,7 +1772,7 @@ def execute_plan(
             ]
             values: dict[str, Any] = {
                 "kind": action.kind,
-                "path": file.destination_folder if file is not None else None,
+                "path": action.path,
                 "doi": action.recommendation.doi,
                 "type": action.article_type,
                 "citation_group": cg,
@@ -1393,24 +1780,78 @@ def execute_plan(
                 "author_tags": tuple(
                     AuthorTag.Author(person=person) for person in people
                 ),
-                "tags": action.tags,
+                "tags": tags,
                 **action.fields,
             }
-            article = create_article(action.recommendation.name, values)
+            if article is None:
+                article = create_article(action.recommendation.name, values)
         resolved_articles[action.recommendation.name] = article
         if file is None:
-            if action.article is None:
+            from taxonomy.library.integration import bind_article
+
+            bind_article(article)
+            if action.backing_item is not None:
+                run_auxiliary(article, add_history=True)
+            elif action.article is None:
                 add_article_history(article)
             continue
         assert action.source_path is not None and action.destination_path is not None
-        if not action.destination_path.exists():
-            install_file(action.source_path, action.destination_path, file.sha256)
+        current = primary(article)
+        expected_content = (file.sha256, file.size)
+        if action.replacement_file is not None:
+            if not article.is_virtual:
+                article.load()
+            if (
+                article.kind is not ArticleKind.electronic
+                or article.doi != action.recommendation.doi
+                or article.type is not action.article_type
+                or article.parent != parent
+                or article.path not in (action.replacement_path, action.path)
+                or article.name != action.destination_path.name.removesuffix(
+                    ".taxonomy"
+                )
+            ):
+                raise RecommendationError(
+                    "Article changed after PDF replacement was planned"
+                )
+            if (
+                current is None
+                or (current.sha256, current.size_bytes) != expected_content
+            ):
+                if (
+                    current is None
+                    or current.identity() != action.replacement_file.identity()
+                ):
+                    raise RecommendationError(
+                        "Preferred file changed after PDF replacement was planned"
+                    )
+                article.promote_file(
+                    action.source_path,
+                    reason=action.recommendation.reason,
+                    expected=current.file_id,
+                    expected_content=expected_content,
+                )
+            else:
+                article.write_launcher()
+            if article.path != action.path:
+                article.change_folder(
+                    folder=action.path.split("/") if action.path else None
+                )
+            article.citation_group = cg
+            if people:
+                article.author_tags = tuple(  # type: ignore[assignment]
+                    AuthorTag.Author(person=person) for person in people
+                )
+            for field, value in _replacement_fields(action, article, tags).items():
+                setattr(article, field, value)
+        elif current is None:
+            article.promote_file(action.source_path, reason="Reviewed Article intake")
+        elif (current.sha256, current.size_bytes) != expected_content:
+            raise RecommendationError(
+                "Preferred file changed since Article intake planning"
+            )
         run_auxiliary(article, add_history=True)
-        for old in action.superseded_articles:
-            if old.kind is not ArticleKind.alternative_version or old.parent != article:
-                old.make_alternative_version(article)
-        if action.source_path.exists():
-            action.source_path.unlink()
+        _retain_superseded_copies(action, article)
     mode = "Applied" if apply else "Dry run"
     print(f"{mode}: {len(plan.actions)} create_article recommendation(s).")
     if not apply:

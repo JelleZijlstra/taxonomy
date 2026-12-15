@@ -387,10 +387,10 @@ regions.
 
 The [United States](/r/United_States) is divided into the states and the
 [District of Columbia](/r/District_of_Columbia). The overseas territories are listed as
-separate countries in the Caribbean and Oceania. The various minor outlying islands
-(Navassa Island and a number of islands in the Pacific) are not currently listed because
-the database does not include any records from them. If necessary they will be added as
-separate country-level regions within the Caribbean and Oceania.
+separate countries in the Caribbean and Oceania. The United States Minor Outlying
+Islands have individual country-level Regions. [Navassa Island](/r/Navassa_Island) is in
+the Caribbean. Baker, Howland, Jarvis and Wake Islands, Johnston, Midway and Palmyra
+Atolls, and Kingman Reef are in Oceania.
 
 In the database, most U.S. states are further divided into counties, which provides a
 uniquely detailed level of coverage—as of this writing, more than two thirds of all

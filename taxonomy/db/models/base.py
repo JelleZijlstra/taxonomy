@@ -14,6 +14,7 @@ import urllib.parse
 from collections import defaultdict
 from collections.abc import Callable, Collection, Container, Iterable, Mapping, Sequence
 from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 from types import NoneType
@@ -46,6 +47,13 @@ def _format_model_identity(obj: Any) -> str:
     except VirtualReferenceError:
         return f"virtual {type(obj).__name__}"
     return f"{type(obj).__name__} {object_id}"
+
+
+def format_lint_object(obj: "BaseModel") -> str:
+    try:
+        return str(obj)
+    except Exception:
+        return _format_model_identity(obj)
 
 
 def _find_redirect_cycle(start: Any) -> tuple[Any, ...] | None:
@@ -126,6 +134,9 @@ class _FieldEditor:
         return ["all", *sorted(self.instance.clirm_fields.keys())]
 
 
+fast_lint = ContextVar("fast_lint", default=False)
+
+
 class LintResource(enum.StrEnum):
     NETWORK = "network"
     SLOW = "slow"
@@ -147,6 +158,8 @@ class LintConfig:
     # None uses the process/environment defaults from taxonomy.config. An explicit
     # empty set means that no optional lint resources are available.
     available_resources: frozenset[LintResource] | None = None
+    # Include the object in terminal output when linting a batch.
+    include_object: bool = False
 
     def is_resource_available(self, resource: LintResource) -> bool:
         if self.available_resources is not None:
@@ -189,7 +202,7 @@ class BaseModel(Model):
         super().__init_subclass__()
         if "call_sign_field" not in cls.__dict__ and hasattr(cls, "label_field"):
             cls.call_sign_field = cls.label_field
-        if hasattr(cls, "call_sign"):
+        if "call_sign" in cls.__dict__:
             BaseModel.call_sign_to_model[cls.call_sign] = cls
         cls._name_to_derived_field = {field.name: field for field in cls.derived_fields}
         for field in cls.derived_fields:
@@ -249,6 +262,7 @@ class BaseModel(Model):
                 manual_mode=manual_mode,
                 enable_all=enable_all,
                 experimental=experimental,
+                include_object=True,
                 available_resources=(
                     None
                     if available_resources is None
@@ -267,8 +281,12 @@ class BaseModel(Model):
             for obj in getinput.print_every_n(query, label=f"{cls.__name__}s"):
                 messages = list(linter(obj, cfg))
                 if messages:
-                    for message in messages:
-                        print(message)
+                    print(
+                        getinput.format_indented_list(
+                            format_lint_object(obj), messages
+                        ),
+                        end="",
+                    )
                     bad.append((obj, messages))
             cls.clear_lint_caches()
             return bad
@@ -283,8 +301,7 @@ class BaseModel(Model):
             if not quiet:
                 print("Everything clean")
             return True
-        for message in messages:
-            print(message)
+        self._print_lint_messages(messages, cfg)
         return False
 
     def is_lint_clean(
@@ -297,11 +314,18 @@ class BaseModel(Model):
             messages += extra_linter(self, cfg)
         if not messages:
             return True
-        for message in messages:
-            print(message)
+        self._print_lint_messages(messages, cfg)
         return False
 
+    def _print_lint_messages(
+        self, messages: Iterable[LintResult], cfg: LintConfig
+    ) -> None:
+        heading = format_lint_object(self) if cfg.include_object else "lint"
+        print(getinput.format_indented_list(heading, messages), end="")
+
     def general_lint(self, cfg: LintConfig = LintConfig()) -> Iterable[LintResult]:
+        if fast_lint.get() and cfg.available_resources is None:
+            cfg = replace(cfg, available_resources=frozenset())
         unrenderable = list(self.check_renderable())
         if unrenderable:
             yield from unrenderable
@@ -312,11 +336,10 @@ class BaseModel(Model):
         else:
             yield from self._process_lint_results(self.lint(cfg), cfg)
 
-    @staticmethod
     def _process_lint_results(
-        results: Iterable[LintResult], cfg: LintConfig
+        self, results: Iterable[LintResult], cfg: LintConfig
     ) -> Iterable[LintResult]:
-        from .lint import apply_lint_fix
+        from .lint import apply_lint_fix, report_lint_fix
 
         for result in results:
             if not isinstance(result, LintIssue):
@@ -327,24 +350,18 @@ class BaseModel(Model):
                 yield remaining
                 continue
             if changed:
-                if cfg.fix_callback is not None:
-                    cfg.fix_callback(result)
-                if cfg.autofix:
-                    print(result)
+                report_lint_fix(self, result, cfg)
 
     def check_renderable(self) -> Iterable[str]:
         try:
             repr(self)
         except Exception as e:
-            yield f"{self.id} ({type(self).__name__}): cannot repr() due to {e!r}"
+            yield f"cannot repr() due to {e!r}"
         for field in self.fields():
             try:
                 getattr(self, field)
             except Exception as e:
-                yield (
-                    f"{self.id} ({type(self).__name__}): cannot get field {field} due"
-                    f" to {e!r}"
-                )
+                yield f"cannot get field {field} due to {e!r}"
 
     def _edit_by_word(self, text: str) -> str:
         callbacks: dict[str, Callable[[], object]] = {
@@ -370,43 +387,45 @@ class BaseModel(Model):
                 try:
                     target = value.get_redirect_target()
                 except field_obj.type_object.DoesNotExist:
-                    yield f"{self}: references non-existent object {value} in field {field}"
+                    yield f"references non-existent object {value} in field {field}"
                     continue
                 if target is not None:
                     cycle = _find_redirect_cycle(value)
                     if cycle is not None:
                         path = " -> ".join(_format_model_identity(obj) for obj in cycle)
-                        yield (
-                            f"{self}: field {field} points into a redirect cycle: "
-                            f"{path}"
-                        )
+                        yield f"field {field} points into a redirect cycle: {path}"
                         continue
                     message = (
-                        f"{self}: references redirected object {value} -> {target} in"
+                        f"references redirected object {value} -> {target} in"
                         f" field {field}"
                     )
                     yield field_issue(message, self, field, target)
                 # We don't care if invalid objects reference other invalid objects
                 elif not is_invalid and value.is_invalid():
-                    yield f"{self}: references invalid object {value} in field {field}"
+                    yield f"references invalid object {value} in field {field}"
             elif isinstance(field_obj, ADTField):
                 assert isinstance(value, tuple)
                 raw_value = field_obj.get_raw(self)
                 serialized = field_obj.serialize(value)
                 if serialized is None:
                     if value:
-                        yield f"{self}: field {field}: serialized data is None"
+                        yield f"field {field}: serialized data is None"
                 elif raw_value != serialized:
                     getinput.diff_strings(raw_value, serialized)
                     if len(value) == len(json.loads(serialized)):
+                        prefix = (
+                            f"{format_lint_object(self)}: "
+                            if cfg.include_object
+                            else ""
+                        )
                         print(
-                            f"{self}: field {field}: raw data and serialized data differ"
+                            f"{prefix}field {field}: raw data and serialized data differ"
                         )
                         # Force updating the value
                         setattr(self, field, value)
                     else:
                         yield (
-                            f"{self}: field {field}: raw data does not match serialized"
+                            f"field {field}: raw data does not match serialized"
                             f" data"
                         )
                 made_change = False
@@ -421,7 +440,7 @@ class BaseModel(Model):
                             and attr_name in tag_type.__required_attrs__
                         ):
                             yield (
-                                f"{self}: missing required attribute {attr_name} on"
+                                f"missing required attribute {attr_name} on"
                                 f" {field} tag {tag}"
                             )
                         if isinstance(attr_value, BaseModel):
@@ -433,7 +452,7 @@ class BaseModel(Model):
                                 )
                             elif not is_invalid and attr_value.is_invalid():
                                 yield (
-                                    f"{self}: references invalid object"
+                                    f"references invalid object"
                                     f" {attr_value} in {field} tag {tag}"
                                 )
                         elif isinstance(attr_value, str):
@@ -467,10 +486,10 @@ class BaseModel(Model):
                                 changes.append(f"clear empty {attr_name}")
                             if not is_invalid:
                                 if issue := helpers.is_string_clean(cleaned):
-                                    yield f"{self}: in tags: {issue} in {cleaned!r}"
+                                    yield f"in tags: {issue} in {cleaned!r}"
                                 if not cleaned.isprintable():
                                     issue = (
-                                        f"{self}: contains unprintable characters:"
+                                        f"contains unprintable characters:"
                                         f" {cleaned!r}"
                                     )
                                     if cfg.interactive:
@@ -485,7 +504,7 @@ class BaseModel(Model):
                                 match helpers.get_string_kind(annotation):
                                     case StringKind.markdown:
                                         cleaned_value = yield from models.article.lint.lint_referenced_text(
-                                            cleaned, prefix=f"{self}: "
+                                            cleaned, prefix=f"field {field}: "
                                         )
                                         if cleaned_value != cleaned:
                                             overrides[attr_name] = cleaned_value
@@ -498,19 +517,19 @@ class BaseModel(Model):
                                             parsed.scheme not in ("http", "https")
                                             or not parsed.netloc
                                         ):
-                                            yield f"{self}: field {field}: invalid URL: {attr_value!r}"
+                                            yield f"field {field}: invalid URL: {attr_value!r}"
                                     case StringKind.regex:
                                         try:
                                             re.compile(attr_value)
                                         except re.error:
-                                            yield f"{self}: field {field}: invalid regex: {attr_value!r}"
+                                            yield f"field {field}: invalid regex: {attr_value!r}"
                                     case StringKind.managed:
                                         pass
                     if overrides:
                         made_change = True
                         new_tag = adt.replace(tag, **overrides)
                         yield replace_tag_issue(
-                            f"{self}: in {field} tag {tag}: {', '.join(changes)}",
+                            f"in {field} tag {tag}: {', '.join(changes)}",
                             self,
                             tag,
                             new_tag,
@@ -520,7 +539,7 @@ class BaseModel(Model):
                     new_value = tuple(sorted(set(value)))
                     if new_value != value:
                         yield field_issue(
-                            f"{self}: contains duplicate or unsorted tags in {field}",
+                            f"contains duplicate or unsorted tags in {field}",
                             self,
                             field,
                             new_value,
@@ -537,13 +556,13 @@ class BaseModel(Model):
                 )
                 if not is_invalid:
                     if message := helpers.is_string_clean(cleaned):
-                        yield f"{self}: field {field}: {message} in {cleaned!r}"
+                        yield f"field {field}: {message} in {cleaned!r}"
                     if not cleaned.isprintable():
                         if not (
                             allow_newlines and cleaned.replace("\n", "").isprintable()
                         ):
                             message = (
-                                f"{self}: field {field}: contains unprintable"
+                                f"field {field}: contains unprintable"
                                 f" characters: {cleaned!r}"
                             )
                             if cfg.interactive:
@@ -555,14 +574,11 @@ class BaseModel(Model):
                                     cleaned = self._edit_by_word(cleaned)
                             yield message
                     unredirected = yield from models.article.lint.lint_referenced_text(
-                        cleaned, prefix=f"{self}: "
+                        cleaned, prefix=f"field {field}: "
                     )
                     cleaned = unredirected
                 if cleaned != value:
-                    message = (
-                        f"{self} (#{self.id}): field {field}: clean {value!r} ->"
-                        f" {cleaned!r}"
-                    )
+                    message = f"field {field}: clean {value!r} -> {cleaned!r}"
                     yield field_issue(message, self, field, cleaned)
         if is_invalid:
             target = self.get_redirect_target()
@@ -570,12 +586,10 @@ class BaseModel(Model):
                 try:
                     secondary_target = target.get_redirect_target()
                 except target.DoesNotExist:
-                    yield f"{self}: redirect target {target} is invalid"
+                    yield f"redirect target {target} is invalid"
                 else:
                     if secondary_target is not None:
-                        yield (
-                            f"{self}: double redirect to {target} -> {secondary_target}"
-                        )
+                        yield f"double redirect to {target} -> {secondary_target}"
 
     def should_exempt_from_string_cleaning(self, field: str) -> bool:
         """If this returns True, we won't call clean_string() on the field in lint."""
@@ -1180,7 +1194,7 @@ class BaseModel(Model):
         if chosen is None:
             return
         for obj in getattr(self, chosen):
-            obj.format(quiet=True)
+            obj.format(quiet=True, cfg=LintConfig(include_object=True))
 
     def lint_and_fix(self) -> None:
         options = [field.related_name for field in self.clirm_backrefs]
@@ -1200,7 +1214,7 @@ class BaseModel(Model):
         self, objs: Iterable[BaseModel], cfg: LintConfig = LintConfig()
     ) -> None:
         for obj in objs:
-            obj.format(quiet=True)
+            obj.format(quiet=True, cfg=LintConfig(include_object=True))
             if obj.is_lint_clean():
                 continue
             obj.display()

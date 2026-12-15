@@ -1,6 +1,9 @@
+from pathlib import Path
+from unittest.mock import Mock, call
+
 import pytest
 
-from taxonomy import shell
+from taxonomy import getinput, shell
 from taxonomy.db import models
 from taxonomy.db.constants import (
     AgeClass,
@@ -11,9 +14,175 @@ from taxonomy.db.constants import (
     Rank,
     Status,
 )
-from taxonomy.db.models import Name, Taxon, TypeTag
+from taxonomy.db.models import Article, Name, Taxon, TypeTag
+from taxonomy.db.models.article import folder_validator, set_path
+from taxonomy.db.models.article.article import ArticleTag
 from taxonomy.db.models.name.required_fields import Requiredness
 from taxonomy.db.models.tags import TaxonTag
+
+
+@pytest.mark.parametrize("queue", ["root", "lint", "both"])
+def test_fix_folders(monkeypatch: pytest.MonkeyPatch, queue: str) -> None:
+    mammalia = Taxon.virtual(
+        valid_name="Mammalia", rank=Rank.class_, age=AgeClass.extant, parent=None
+    )
+    mus = Taxon.virtual(
+        valid_name="Mus", rank=Rank.genus, age=AgeClass.extant, parent=mammalia
+    )
+    validator = folder_validator.FolderValidator(
+        [mammalia, mus], [], [], [("Mammalia", "Mus"), ("Mus",)]
+    )
+
+    def make_article(
+        path: str | None,
+        *,
+        name: str = "Mus.pdf",
+        tags: tuple[ArticleTag, ...] = (),
+        kind: ArticleKind = ArticleKind.electronic,
+    ) -> Article:
+        return Article.virtual(name=name, title=None, kind=kind, path=path, tags=tags)
+
+    root = make_article(None)
+    ignored = make_article("Mammalia")
+    manual = make_article(None, name="Unknown.pdf")
+    suppressed = make_article("Mammalia", tags=(ArticleTag.IgnoreLint("folder"),))
+    clean = make_article("Mus")
+    nofile = make_article("NOFILE")
+    unbacked = make_article(None, kind=ArticleKind.reference)
+    query = Mock()
+    query.filter.return_value = query
+    query.order_by.return_value = [
+        root,
+        ignored,
+        manual,
+        suppressed,
+        clean,
+        nofile,
+        unbacked,
+    ]
+    monkeypatch.setattr(Article, "select_valid", lambda: query)
+    monkeypatch.setattr(folder_validator, "get_validator", Mock(return_value=validator))
+    reviews: list[tuple[Article, str, tuple[str, ...]]] = []
+    if queue != "lint":
+        reviews.append((root, "y", ("y", "n", "c")))
+    if queue != "root":
+        reviews.append((ignored, "n", ("y", "n", "c", "i")))
+    if queue != "lint":
+        reviews.append((manual, "c", ("n", "c")))
+    answers = Mock(side_effect=[queue, *(answer for _, answer, _ in reviews)])
+    choose_destination = Mock(return_value=("Mammalia", "Mus"))
+    manual_picker = Mock(return_value=False)
+    write_launcher = Mock()
+    display = Mock()
+    monkeypatch.setattr(getinput, "get_with_completion", answers)
+    monkeypatch.setattr(getinput, "choose_one", choose_destination)
+    monkeypatch.setattr(set_path, "folder_suggestions", manual_picker)
+    monkeypatch.setattr(Article, "write_launcher", write_launcher)
+    monkeypatch.setattr(Article, "display", lambda art: display(art))
+
+    shell.fix_folders()
+
+    queue_prompt, *article_prompts = answers.call_args_list
+    assert queue_prompt.args[0] == ("root", "lint", "both")
+    assert queue_prompt.kwargs["default"] == "both"
+    for prompt, (_, _, options) in zip(article_prompts, reviews, strict=True):
+        assert prompt.args[0] == options
+        if "y" in options:
+            assert prompt.args[1].startswith("Choose a suggested folder (y)")
+        assert ("Add IgnoreLint (i)" in prompt.args[1]) == ("i" in options)
+        prompt.kwargs["callbacks"]["d"]()
+    assert display.call_args_list == [call(art) for art, _, _ in reviews]
+    assert ignored.path == suppressed.path == "Mammalia"
+    assert ignored.tags == ()
+    if queue == "lint":
+        assert root.path is None
+        choose_destination.assert_not_called()
+        manual_picker.assert_not_called()
+        write_launcher.assert_not_called()
+    else:
+        assert choose_destination.call_args.args[0] == [("Mammalia", "Mus"), ("Mus",)]
+        assert root.path == "Mammalia/Mus"
+        manual_picker.assert_called_once_with(manual, allow_skip=True)
+        assert write_launcher.call_args_list == [
+            call(previous=Path("Mus.pdf.taxonomy")),
+            call(previous=Path("Unknown.pdf.taxonomy")),
+        ]
+
+
+@pytest.mark.parametrize("comment", ["Historical collection", ""])
+def test_fix_folders_ignore_lint_prompts_for_comment(
+    monkeypatch: pytest.MonkeyPatch, comment: str
+) -> None:
+    art = Article.virtual(
+        name="Mus.pdf",
+        title=None,
+        kind=ArticleKind.electronic,
+        path="Mammalia",
+        tags=(),
+    )
+    validator = Mock()
+    validator.validate.return_value = [
+        folder_validator.Finding("region_mismatch", "Geography needs review")
+    ]
+    query = Mock()
+    query.filter.return_value = query
+    query.order_by.return_value = [art]
+    answers = Mock(side_effect=["lint", "i"])
+    comment_prompt = Mock(return_value=comment)
+    monkeypatch.setattr(Article, "select_valid", lambda: query)
+    monkeypatch.setattr(folder_validator, "get_validator", Mock(return_value=validator))
+    monkeypatch.setattr(getinput, "get_with_completion", answers)
+    monkeypatch.setattr(getinput, "get_line", comment_prompt)
+
+    shell.fix_folders()
+
+    assert answers.call_args.args[0] == ("n", "c", "i")
+    comment_prompt.assert_called_once_with("IgnoreLint comment (blank to cancel)> ")
+    assert art.path == "Mammalia"
+    if comment:
+        assert art.tags == (ArticleTag.IgnoreLint("folder", comment=comment),)
+        answers.reset_mock(side_effect=True)
+        answers.side_effect = ["lint"]
+        shell.fix_folders()
+        assert answers.call_count == 1
+    else:
+        assert art.tags == ()
+
+
+def test_fix_folders_skips_stale_suggestion_after_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    art = Article.virtual(
+        name="Mus.pdf", title=None, kind=ArticleKind.electronic, path=None
+    )
+    validator = Mock()
+    validator.validate.return_value = [
+        folder_validator.Finding("folder_too_broad", "Move to Mus", (("Mus",),))
+    ]
+    query = Mock()
+    query.filter.return_value = query
+    query.order_by.return_value = [art]
+    change_folder = Mock(side_effect=lambda: setattr(art, "path", "Other"))
+    monkeypatch.setattr(Article, "select_valid", lambda: query)
+    monkeypatch.setattr(folder_validator, "get_validator", Mock(return_value=validator))
+    monkeypatch.setattr(Article, "change_folder", change_folder)
+
+    def answer(
+        options: tuple[str, ...],
+        *args: object,
+        callbacks: getinput.CallbackMap = {},
+        **kwargs: object,
+    ) -> str:
+        if "root" in options:
+            return "root"
+        callbacks["change_folder"]()
+        return "y"
+
+    monkeypatch.setattr(getinput, "get_with_completion", answer)
+    shell.fix_folders()
+
+    assert art.path == "Other"
+    change_folder.assert_called_once_with()
 
 
 def _location(
@@ -65,19 +234,18 @@ def test_report_missing_requiredness_scope_counts_and_options(
     result = shell.report_missing_requiredness([high, low], include_fields=False)
     assert result == {
         "type tag EtymologyDetail": [high],
-        "type tag LocationDetail": [high],
         "type tag SpecimenDetail": [high],
     }
     output = capsys.readouterr().out
     assert "1/1 names" in output
-    assert "3 missing obligations" in output
+    assert "2 missing obligations" in output
     result = shell.report_missing_requiredness(
         [high, low], high_coverage_only=False, include_fields=False, show_names=True
     )
-    assert result["type tag LocationDetail"] == [high, low]
+    assert result["type tag EtymologyDetail"] == [high, low]
     output = capsys.readouterr().out
     assert "2/2 names" in output
-    assert "6 missing obligations" in output
+    assert "4 missing obligations" in output
     assert "Incidental" in output
     result = shell.report_missing_requiredness(
         [high], levels=(Requiredness.desired,), include_type_tags=False

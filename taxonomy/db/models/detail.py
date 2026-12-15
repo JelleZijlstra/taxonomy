@@ -1,4 +1,4 @@
-"""Shared cleanup and page inference for source detail tags."""
+"""Shared lint checks for source detail tags."""
 
 import re
 from collections.abc import Iterable, Sequence
@@ -19,6 +19,57 @@ from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.name.name import SOURCE_TAGS, SourceTag
 
 DetailTag: TypeAlias = SourceTag | CEDetailTag
+
+
+# Printed sources can themselves contain brackets and discuss earlier authors.
+# Match wording that specifically suggests an editor describing the source.
+_BRACKETED_GLOSS = re.compile(
+    r"\b(?:the (?:adjectival epithet|epithet|genus name|species entry|section heading)\b"
+    r"|previously (?:discussed|figured) (?:in|on)\b"
+    r"|details (?:in [a-z]+ )?on pp?\.|holotype no\.)|^namesake\b",
+    re.IGNORECASE,
+)
+_SOURCE_NARRATION = re.compile(
+    r"\b(?:the (?:authors?|editors?) (?:reports?|combines?|gives? no|says? that)"
+    r"|the (?:measurement table|species entry|account|text|index|english summary|heading|list)"
+    r"(?: on pp?\.\s*\d+)? (?:lists|records|treats|credits|prints|spells)"
+    r"|(?:figure|plate) \d+ identifies the (?:holotype|lectotype)"
+    r"|running text on the same page (?:uses|spells)"
+    r"|live (?:Name|ClassificationEntry) (?:requires?|needs?)"
+    r"|the \d{4} pp?\.\s*\d+ (?:account|heading) (?:diagnoses|identifies|is followed))\b",
+    re.IGNORECASE,
+)
+
+
+def paraphrase_signal(text: str) -> str | None:
+    """Return the suspected editorial wording to show in a review-only lint."""
+    text = text.strip()
+    if "[" in text:
+        bracket = re.fullmatch(r"\[([^\[\]]+)\]", text)
+        if bracket:
+            text = bracket[1]
+            if match := _BRACKETED_GLOSS.search(text):
+                return f"bracketed explanation {match[0]!r}"
+        else:
+            # Allow inline glosses and brackets marked as source-original with ' @'.
+            # Still check unbracketed sentences for a pasted editorial explanation.
+            text = re.sub(r"\[[^\[\]]*\]", " ", text)
+    if match := _SOURCE_NARRATION.search(text):
+        return f"possible paraphrase {match[0]!r}"
+    return None
+
+
+def check_detail_paraphrase(
+    owner: models.Name | models.ClassificationEntry,
+) -> Iterable[str]:
+    for tag in _details(owner):
+        if signal := paraphrase_signal(tag.text):
+            source = _source(owner, tag).name
+            page = f", p. {tag.page}" if tag.page else ""
+            yield f"{type(tag).__name__}: {signal}; check the wording in {source}{page}"
+    if isinstance(owner, models.ClassificationEntry) and owner.type_locality:
+        if signal := paraphrase_signal(owner.type_locality):
+            yield f"type_locality: {signal}; check the wording in the cited source"
 
 
 def normalized_text(tag: DetailTag) -> str:

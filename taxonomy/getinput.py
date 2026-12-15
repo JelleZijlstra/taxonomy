@@ -923,6 +923,13 @@ def indent(text: str, width: int) -> str:
     return "".join(f"{spacing}{line}\n" for line in text.splitlines())
 
 
+def format_indented_list(
+    heading: str, items: Iterable[object], *, width: int = 0
+) -> str:
+    body = "".join(indent(str(item), width + 4) for item in items)
+    return f"{' ' * width}{heading}:\n{body}" if body else ""
+
+
 def print_diff(a: Sequence[Any], b: Sequence[Any]) -> None:
     matcher = difflib.SequenceMatcher(a=a, b=b)
     for opcode, a_lo, a_hi, b_lo, b_hi in matcher.get_opcodes():

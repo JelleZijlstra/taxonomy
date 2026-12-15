@@ -3,7 +3,7 @@
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Generator, Iterable
 from dataclasses import dataclass
 from functools import cache
 from typing import Any
@@ -2512,6 +2512,69 @@ def check_geonames_coordinate_consistency(
     yield f"coordinates {location.latitude}, {location.longitude} are more than {coordinate_lint.COORDINATE_TOLERANCE_KM} km from all {len(candidates)} exact GeoNames matches in the assigned Region:\n{matches}"
 
 
+@dataclass(frozen=True)
+class _NominatimCoordinateProposal:
+    result: nominatim.SearchResult
+    latitude: str
+    longitude: str
+    extent: coordinate_lint.CoordinateExtent
+    message: str
+
+
+def _check_nominatim_coordinate_proposal(
+    location: Location,
+    select_proposal: Callable[
+        [Location], Generator[str, None, _NominatimCoordinateProposal | None]
+    ],
+    *,
+    use_bounding_box: bool,
+    has_existing_point: bool = False,
+) -> Iterable[LintResult]:
+    refreshed = False
+    while True:
+        proposal = yield from select_proposal(location)
+        if proposal is None:
+            return
+        result = proposal.result
+        if result.osm_type is None or result.osm_id is None:
+            yield f"{proposal.message}; cannot infer automatically because the Nominatim result has no stable OpenStreetMap identifier"
+            return
+        try:
+            lookup_result = nominatim.lookup(result.osm_type, result.osm_id)
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            yield f"could not verify Nominatim {result.osm_type} {result.osm_id} before inferring coordinates: {exc}"
+            return
+        if lookup_result is not None:
+            break
+        if refreshed:
+            yield f"Nominatim cannot find {result.osm_type} {result.osm_id} returned by the refreshed search"
+            return
+        # The name search and the object lookup have independent cache entries.
+        nominatim.clear_search_cache(get_nominatim_query(location))
+        refreshed = True
+
+    region_issues = list(
+        coordinate_lint.check_extent_in_region(
+            proposal.extent, location.region, allow_network=True
+        )
+    )
+    if region_issues:
+        kind = "bounding box for" if use_bounding_box else "result"
+        yield f"Nominatim {kind} {result.display_name!r} failed the region check: {'; '.join(region_issues)}"
+        return
+    if has_existing_point:
+        yield f"{proposal.message}; replace point coordinates {location.latitude}, {location.longitude} manually"
+        return
+    provenance = _nominatim_provenance_tag(result, use_bounding_box=use_bounding_box)
+    assert provenance is not None
+    yield fields_issue(
+        proposal.message,
+        (location, "latitude", proposal.latitude),
+        (location, "longitude", proposal.longitude),
+        (location, "tags", _coordinate_provenance_tags(location, [provenance])),
+    )
+
+
 @LINT.add("nominatim_coordinates", requires_network=True)
 def check_nominatim_coordinates(
     location: Location, cfg: LintConfig
@@ -2529,9 +2592,17 @@ def check_nominatim_coordinates(
     if _get_usable_geonames_coordinate_candidates(location):
         return
 
+    yield from _check_nominatim_coordinate_proposal(
+        location, _select_nominatim_point, use_bounding_box=False
+    )
+
+
+def _select_nominatim_point(
+    location: Location,
+) -> Generator[str, None, _NominatimCoordinateProposal | None]:
     candidates = _get_nominatim_coordinate_candidates(location)
     if not candidates:
-        return
+        return None
 
     result, (latitude, longitude, extent) = candidates[0]
     has_conflict = not _extents_form_single_coordinate_cluster(
@@ -2543,32 +2614,14 @@ def check_nominatim_coordinates(
             for candidate, (candidate_latitude, candidate_longitude, _) in candidates
         )
         yield f"Nominatim returned {len(candidates)} conflicting exact matches:\n{matches}"
-        return
-
-    region_issues = list(
-        coordinate_lint.check_extent_in_region(
-            extent, location.region, allow_network=True
-        )
-    )
-    if region_issues:
-        yield f"Nominatim result {result.display_name!r} failed the region check: {'; '.join(region_issues)}"
-        return
+        return None
 
     search_plan = get_nominatim_search_plan(location)
     if search_plan.offset_description is None:
         message = f"coordinates should be {latitude}, {longitude}, inferred from OpenStreetMap Nominatim {result.category}/{result.feature_type} result {result.display_name!r}"
     else:
         message = f"coordinates should be {latitude}, {longitude}, inferred by applying {search_plan.offset_description} to OpenStreetMap Nominatim {result.category}/{result.feature_type} result {result.display_name!r}"
-    provenance = _nominatim_provenance_tag(result, use_bounding_box=False)
-    if provenance is None:
-        yield f"{message}; cannot infer automatically because the Nominatim result has no stable OpenStreetMap identifier"
-        return
-    yield fields_issue(
-        message,
-        (location, "latitude", latitude),
-        (location, "longitude", longitude),
-        (location, "tags", _coordinate_provenance_tags(location, [provenance])),
-    )
+    return _NominatimCoordinateProposal(result, latitude, longitude, extent, message)
 
 
 @LINT.add("nominatim_general_coordinates", requires_network=True)
@@ -2592,6 +2645,17 @@ def check_nominatim_general_coordinates(
             return
         has_existing_point = True
 
+    yield from _check_nominatim_coordinate_proposal(
+        location,
+        _select_nominatim_bounding_box,
+        use_bounding_box=True,
+        has_existing_point=has_existing_point,
+    )
+
+
+def _select_nominatim_bounding_box(
+    location: Location,
+) -> Generator[str, None, _NominatimCoordinateProposal | None]:
     all_candidates = _get_nominatim_bounding_box_candidates(location)
     possible_general_candidates = _get_possible_general_nominatim_candidates(
         location, bounding_box_candidates=all_candidates
@@ -2601,7 +2665,7 @@ def check_nominatim_general_coordinates(
         for result, latitude, longitude, extent, _ in possible_general_candidates
     ]
     if not candidates:
-        return
+        return None
 
     result, (latitude, longitude, extent) = candidates[0]
     has_conflict = any(
@@ -2639,38 +2703,17 @@ def check_nominatim_general_coordinates(
                     ) in all_candidates
                 )
                 yield f"Nominatim returned {len(all_candidates)} conflicting exact-match bounding boxes:\n{matches}"
-                return
+                return None
         else:
             result, (latitude, longitude, extent) = preferred
             preferred_over_boundaries = True
-
-    region_issues = list(
-        coordinate_lint.check_extent_in_region(
-            extent, location.region, allow_network=True
-        )
-    )
-    if region_issues:
-        yield f"Nominatim bounding box for {result.display_name!r} failed the region check: {'; '.join(region_issues)}"
-        return
 
     message = f"coordinate range should be {latitude}, {longitude}, inferred from OpenStreetMap Nominatim bounding box for {result.osm_type} {result.category}/{result.feature_type} result {result.display_name!r}"
     if preferred_over_boundaries:
         message += " (preferred over boundary/administrative matches)"
     elif preferred_over_contained_matches:
         message += " (preferred because it contains all other exact-match bounds)"
-    provenance = _nominatim_provenance_tag(result, use_bounding_box=True)
-    if provenance is None:
-        yield f"{message}; cannot infer automatically because the Nominatim result has no stable OpenStreetMap identifier"
-        return
-    if has_existing_point:
-        yield f"{message}; replace point coordinates {location.latitude}, {location.longitude} manually"
-        return
-    yield fields_issue(
-        message,
-        (location, "latitude", latitude),
-        (location, "longitude", longitude),
-        (location, "tags", _coordinate_provenance_tags(location, [provenance])),
-    )
+    return _NominatimCoordinateProposal(result, latitude, longitude, extent, message)
 
 
 def _get_nominatim_bounding_box_radius_km(
@@ -2682,7 +2725,9 @@ def _get_nominatim_bounding_box_radius_km(
         south, north, west, east = map(float, result.bounding_box)
     except ValueError:
         return None
-    center = coordinates.Point((west + east) / 2, (south + north) / 2)
+    center = coordinates.Point(
+        west + coordinates.longitude_span(west, east) / 2, (south + north) / 2
+    )
     return max(
         coordinate_lint.distance_km(center, coordinates.Point(longitude, latitude))
         for longitude in (west, east)
@@ -2693,12 +2738,7 @@ def _get_nominatim_bounding_box_radius_km(
 def _coordinate_extent_contains(
     outer: coordinate_lint.CoordinateExtent, inner: coordinate_lint.CoordinateExtent
 ) -> bool:
-    return (
-        outer.latitude.minimum <= inner.latitude.minimum
-        and outer.latitude.maximum >= inner.latitude.maximum
-        and outer.longitude.minimum <= inner.longitude.minimum
-        and outer.longitude.maximum >= inner.longitude.maximum
-    )
+    return outer.contains(inner)
 
 
 def _get_encompassing_general_candidate(
@@ -3181,11 +3221,14 @@ def get_nominatim_result_bounding_box(
         south, north, west, east = map(float, result.bounding_box)
     except ValueError:
         return None
-    if not (-90 <= south <= north <= 90 and -180 <= west <= east <= 180):
+    if not (
+        -90 <= south <= north <= 90 and -180 <= west <= 180 and -180 <= east <= 180
+    ):
         return None
-    if (south, west) == (north, east):
+    longitude_span = coordinates.longitude_span(west, east)
+    if south == north and longitude_span == 0:
         return None
-    if north - south >= 180 or east - west >= 180:
+    if north - south >= 180 or longitude_span >= 180:
         return None
     return coordinate_lint.standardize_coordinate_pair(
         f"{result.bounding_box[0]} to {result.bounding_box[1]}",

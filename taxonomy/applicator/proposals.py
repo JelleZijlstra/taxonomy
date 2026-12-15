@@ -98,6 +98,7 @@ class ProposalBuilder:
     ) -> ModelT:
         """Add a newly proposed model that has no persisted origin."""
         proposal = model_cls.virtual(**values)
+        self._by_origin_identity[id(proposal)] = proposal
         if proposal_source is not None:
             self._by_origin_identity[id(proposal_source)] = proposal
         self._proposals.append(proposal)

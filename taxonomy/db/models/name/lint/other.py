@@ -703,6 +703,11 @@ def infer_reranking(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
     )
     if best_candidate.get_date_object() >= nam.get_date_object():
         return
+    historical_predecessors = set(nam.get_tag_targets(NameTag.ReplacedFamilyGroupName))
+    historical_predecessors.update(nam.get_tag_targets(NameTag.TakesPriorityOf))
+    if historical_predecessors.intersection(candidates):
+        yield "Article 40.2 predecessor has the same resolved type genus and needs review under Article 35.4 before inferring a reranking"
+        return
     tag = NameTag.RerankingOf(best_candidate)
     message = f"add RerankingOf tag: {tag}"
     yield add_tag_issue(message, nam, tag)
@@ -715,20 +720,17 @@ def enforce_must_have(nam: Name, cfg: LintConfig) -> Iterable[str]:
     if nam.original_citation is not None:
         return
     if nam.citation_group.must_have(nam.numeric_year()):
-        yield f"{nam} is in {nam.citation_group}, but has no original_citation"
+        yield f"no original_citation for {nam.citation_group}"
 
 
 def _lint_requiredness_status(
     nam: Name, label: str, status: required_fields.FieldStatus
 ) -> Iterable[str]:
-    if status.message is None:
-        extra = ""
-    else:
-        extra = f": {status.message}"
+    extra = f" ({status.message})" if status.message else ""
     match status.requiredness:
         case required_fields.Requiredness.disallowed:
             if status.is_nonempty:
-                yield f"{nam} has disallowed {label} (value {status.value}){extra}"
+                yield f"disallowed {label} (value {status.value}){extra}"
         case (
             required_fields.Requiredness.optional
             | required_fields.Requiredness.desired
@@ -737,10 +739,10 @@ def _lint_requiredness_status(
             pass
         case required_fields.Requiredness.required:
             if not status.is_nonempty:
-                yield f"{nam} is missing required {label}{extra}"
+                yield f"missing required {label}{extra}"
         case required_fields.Requiredness.required_high_coverage:
             if nam.taxon.is_high_coverage() and not status.is_nonempty:
-                yield f"{nam} is missing required {label}{extra}"
+                yield f"missing required {label}{extra}"
         case _:
             assert_never(status.requiredness)
 

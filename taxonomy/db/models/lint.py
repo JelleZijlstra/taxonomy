@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import traceback
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Generator, Hashable, Iterable
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from functools import cache
 from typing import Any, ClassVar, Generic, Protocol, TypeVar, cast
 
-from clirm import UnsetVirtualFieldError
-
 from taxonomy import getinput
 from taxonomy.config import is_network_available
+from taxonomy.library.references import DownloadPolicy, document_download_policy
 
-from .base import BaseModel, LintConfig, LintResource
+from .base import BaseModel, LintConfig, LintResource, format_lint_object
 from .lint_types import LintIssue, LintResult
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -23,6 +22,10 @@ ModelT = TypeVar("ModelT", bound=BaseModel)
 
 class LintFixError(RuntimeError):
     """Raised when a structured lint fix is no longer safe to apply."""
+
+
+class LintIncomplete(Exception):
+    """Retain existing ignores when a check could only evaluate some of its inputs."""
 
 
 class FixOperation(Protocol):
@@ -208,16 +211,26 @@ def combine_fixes(*fixes: LintFix) -> LintFix:
     return LintFix(tuple(operation for fix in fixes for operation in fix.operations))
 
 
-def fixes_issue(message: str, *fixes: LintFix, code: str | None = None) -> LintIssue:
+def fixes_issue(
+    message: str, *fixes: LintFix, code: str | None = None, subcode: str | None = None
+) -> LintIssue:
     """Create one issue from independently guarded primitive fixes."""
-    return LintIssue(message, code=code, fix=combine_fixes(*fixes))
+    return LintIssue(message, code=code, fix=combine_fixes(*fixes), subcode=subcode)
 
 
 def field_issue(
-    message: str, target: BaseModel, field: str, new: Any, *, code: str | None = None
+    message: str,
+    target: BaseModel,
+    field: str,
+    new: Any,
+    *,
+    code: str | None = None,
+    subcode: str | None = None,
 ) -> LintIssue:
     """Create the common one-field autofixable lint issue."""
-    return fixes_issue(message, field_fix(target, field, new), code=code)
+    return fixes_issue(
+        message, field_fix(target, field, new), code=code, subcode=subcode
+    )
 
 
 def fields_issue(
@@ -264,9 +277,12 @@ def add_tag_issue(
     *,
     field: str = "tags",
     code: str | None = None,
+    subcode: str | None = None,
 ) -> LintIssue:
     """Create an issue that adds one tag without snapshotting all tags."""
-    return fixes_issue(message, add_tag_fix(target, tag, field=field), code=code)
+    return fixes_issue(
+        message, add_tag_fix(target, tag, field=field), code=code, subcode=subcode
+    )
 
 
 def replace_tag_issue(
@@ -340,11 +356,22 @@ def apply_lint_fix(issue: LintIssue, cfg: LintConfig) -> tuple[bool, LintIssue |
                     except Exception:
                         pass
                 reloaded.add(id(target))
-        return False, LintIssue(
-            f"{issue.message}; autofix failed with {type(exc).__name__}: {exc}",
-            code=issue.code,
+        return False, replace(
+            issue,
+            message=f"{issue.message}; autofix failed with {type(exc).__name__}: {exc}",
+            fix=None,
         )
     return changed, None
+
+
+def report_lint_fix(obj: BaseModel, issue: LintIssue, cfg: LintConfig) -> None:
+    if cfg.fix_callback is not None:
+        cfg.fix_callback(issue)
+    if cfg.autofix:
+        if cfg.include_object:
+            print(f"{format_lint_object(obj)}: {issue}")
+        else:
+            print(issue)
 
 
 Linter = Callable[[ModelT, LintConfig], Iterable[LintResult]]
@@ -356,6 +383,9 @@ InteractiveDuplicateFixer = Callable[[Hashable, list[ModelT], LintConfig], None]
 
 class IgnoreLint(Protocol):
     label: str
+    comment: str | None
+
+    def __init__(self, label: str, *, comment: str | None = None) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -381,6 +411,7 @@ class LintWrapper(Generic[ModelT]):
     required_resources: frozenset[LintResource] = frozenset()
     optional_resources: frozenset[LintResource] = frozenset()
     skip_virtual: bool = False
+    requires_subcode: bool = False
 
     @property
     def requires_network(self) -> bool:
@@ -410,62 +441,127 @@ class LintWrapper(Generic[ModelT]):
     def missing_optional_resources(self, cfg: LintConfig) -> frozenset[LintResource]:
         return self._missing_resources(self.optional_resources, cfg)
 
-    @staticmethod
-    def _format_object(obj: ModelT) -> str:
-        try:
-            return str(obj)
-        except UnsetVirtualFieldError:
-            if not obj.is_virtual:
-                raise
-            return f"<virtual {type(obj).__name__} {obj.id!r}>"
-
     def __call__(
-        self, obj: ModelT, cfg: LintConfig
+        self, obj: ModelT, cfg: LintConfig, *, ignored: Collection[str] | None = None
     ) -> Generator[LintIssue, None, set[str]]:
-        if self.missing_resources(cfg):
-            return {self.label}
-        if self.skip_virtual and obj.is_virtual:
-            return {self.label}
+        retained = {self.label} if ignored is None else set(ignored)
+        if self.missing_resources(cfg) or (self.skip_virtual and obj.is_virtual):
+            return retained
+        lint_cfg = cfg
+        if ignored:
+            # Direct mutations and interactive edits cannot be filtered by subcode.
+            # The wrapper can still apply structured fixes for unsuppressed fields.
+            lint_cfg = replace(
+                cfg, autofix=False, structured_autofix=False, interactive=False
+            )
+        issues: list[LintIssue] = []
+        incomplete = bool(self.missing_optional_resources(cfg))
         try:
-            issues = list(self.linter(obj, cfg))
+            policy = (
+                DownloadPolicy.LOCAL_ONLY
+                if self._missing_resources({LintResource.NETWORK}, cfg)
+                else DownloadPolicy.ALLOW
+            )
+            token = document_download_policy.set(policy)
+            try:
+                issues.extend(
+                    (
+                        raw.with_code(self.label)
+                        if isinstance(raw, LintIssue)
+                        else LintIssue(raw, code=self.label)
+                    )
+                    for raw in self.linter(obj, lint_cfg)
+                )
+            finally:
+                document_download_policy.reset(token)
+        except LintIncomplete:
+            incomplete = True
         except Exception as e:
             traceback.print_exc()
-            yield LintIssue(
-                f"{self._format_object(obj)}: error running {self.label} linter: {e}",
-                code=self.label,
-            )
+            yield LintIssue(f"error running {self.label} linter: {e}", code=self.label)
             # The linter could not establish whether an IgnoreLint is still needed.
             # Preserve it rather than allowing Lint.run() to remove it as unused.
-            return {self.label}
+            return retained
         if not issues:
-            # A partially evaluated lint cannot establish that an IgnoreLint is
-            # obsolete.
-            if self.missing_optional_resources(cfg):
-                return {self.label}
-            return set()
-        ignored_lints = self.lint.get_ignored_lints(obj)
-        if self.label in ignored_lints:
-            return {self.label}
-        for raw_issue in issues:
-            issue = (
-                raw_issue.with_code(self.label)
-                if isinstance(raw_issue, LintIssue)
-                else LintIssue(str(raw_issue), code=self.label)
-            )
-            code = issue.code or self.label
-            formatted = issue.with_message(
-                f"{self._format_object(obj)}: {issue} [{code}]"
-            )
+            return retained if incomplete else set()
+
+        # An interactive linter may have just recorded an ignore itself.
+        ignored = self._get_ignores(obj)
+        used = set(ignored) if incomplete else set()
+        blanket = self.label in ignored
+        visible: list[LintIssue] = []
+        if blanket:
+            used.add(self.label)
+            if not incomplete:
+                # A blanket ignore may be intended to suppress a fix as well as a warning.
+                subcodes = {issue.subcode for issue in issues}
+                if len(subcodes) == 1 and None not in subcodes:
+                    subcode = next(iter(subcodes))
+                    narrowed = f"{self.label}:{subcode}"
+                    visible.append(self._narrow_ignores(obj, narrowed))
+                    used.add(narrowed)
+                    ignored.add(narrowed)
+                    blanket = False
+                elif self.requires_subcode:
+                    choices = ", ".join(
+                        f"{self.label}:{subcode}"
+                        for subcode in sorted(
+                            code for code in subcodes if code is not None
+                        )
+                    )
+                    hint = f" (observed {choices})" if choices else ""
+                    visible.append(
+                        LintIssue(
+                            f"IgnoreLint {self.label!r} requires a subcode{hint}",
+                            code="ignore_requires_subcode",
+                        )
+                    )
+        for issue in issues:
+            if issue.subcode is not None:
+                qualified = f"{self.label}:{issue.subcode}"
+                if qualified in ignored:
+                    used.add(qualified)
+                    continue
+            if not blanket:
+                visible.append(issue)
+        for issue in visible:
+            formatted = issue.with_message(f"{issue} [{issue.qualified_code}]")
             changed, remaining = apply_lint_fix(formatted, cfg)
             if remaining is not None:
                 yield remaining
+                if issue.code == "narrow_ignore" and remaining.fix is None:
+                    # A failed migration still leaves the blanket ignore in place.
+                    return used
                 continue
             if changed:
-                if cfg.fix_callback is not None:
-                    cfg.fix_callback(formatted)
-                if cfg.autofix:
-                    print(formatted)
-        return set()
+                report_lint_fix(obj, formatted, cfg)
+        return used
+
+    def _get_ignores(self, obj: ModelT) -> set[str]:
+        return {
+            tag.label
+            for tag in self.lint.get_ignores(obj)
+            if tag.label.partition(":")[0] == self.label
+        }
+
+    def _narrow_ignores(self, obj: ModelT, label: str) -> LintIssue:
+        ignores = tuple(self.lint.get_ignores(obj))
+        fixes = []
+        for tag in ignores:
+            if tag.label != self.label:
+                continue
+            narrowed = type(tag)(label, comment=tag.comment)
+            if narrowed in ignores:
+                fixes.append(remove_tag_fix(obj, tag, field=self.lint.ignore_field))
+            else:
+                fixes.append(
+                    replace_tag_fix(obj, tag, narrowed, field=self.lint.ignore_field)
+                )
+        return fixes_issue(
+            f"narrow IgnoreLint {self.label!r} to {label!r}",
+            *fixes,
+            code="narrow_ignore",
+        )
 
 
 @dataclass
@@ -511,10 +607,13 @@ class Lint(Generic[ModelT]):
             )
         if not comment.strip():
             raise ValueError("an IgnoreLint comment is required")
+        main_code, separator, subcode = label.partition(":")
+        if separator and (not subcode or ":" in subcode):
+            raise ValueError(f"invalid lint subcode in {label!r}")
         matching_linters = [
             linter
             for linter in (*self.linters, *self.disabled_linters)
-            if linter.label == label
+            if linter.label == main_code
         ]
         if not matching_linters:
             available = ", ".join(
@@ -531,6 +630,8 @@ class Lint(Generic[ModelT]):
                 f"{self.model_cls.__name__} has multiple lints labeled {label!r}"
             )
         linter = matching_linters[0]
+        if linter.requires_subcode and not subcode:
+            raise ValueError(f"lint {label!r} requires a subcode")
         cfg = LintConfig(autofix=False, interactive=False, enable_all=linter.disabled)
         missing_resources = linter.missing_resources(cfg)
         if missing_resources:
@@ -545,20 +646,29 @@ class Lint(Generic[ModelT]):
             query = self.model_cls.select_valid()
         targets: list[IgnoreLintTarget[ModelT]] = []
         already_ignored: list[IgnoreLintTarget[ModelT]] = []
+        incomplete = 0
         self.clear_caches()
         try:
             for obj in getinput.print_every_n(
                 query, label=f"{self.model_cls.__name__}s"
             ):
+                issues: list[LintResult] = []
                 try:
-                    issues = tuple(linter.linter(obj, cfg))
+                    issues.extend(
+                        issue
+                        for issue in linter.linter(obj, cfg)
+                        if not subcode
+                        or (isinstance(issue, LintIssue) and issue.subcode == subcode)
+                    )
+                except LintIncomplete:
+                    incomplete += 1
                 except Exception as exc:
                     raise RuntimeError(
                         f"error running {label!r} for {obj}: {exc}"
                     ) from exc
                 if not issues:
                     continue
-                target = IgnoreLintTarget(obj, issues)
+                target = IgnoreLintTarget(obj, tuple(issues))
                 if self.is_ignoring_lint(obj, label):
                     already_ignored.append(target)
                 else:
@@ -582,6 +692,8 @@ class Lint(Generic[ModelT]):
             f"{mode}: {len(plan.targets)} IgnoreLint tag(s) to add, "
             f"{len(plan.already_ignored)} already present."
         )
+        if incomplete:
+            print(f"Incomplete checks: {incomplete} object(s).")
         if dry_run:
             print("No database changes made. Pass dry_run=False to add these tags.")
         return plan
@@ -596,10 +708,14 @@ class Lint(Generic[ModelT]):
         required_resources: Collection[LintResource] = (),
         optional_resources: Collection[LintResource] = (),
         skip_virtual: bool = False,
+        requires_subcode: bool = False,
         clear_caches: Callable[[], None] | None = None,
     ) -> Callable[[Linter[ModelT]], LintWrapper[ModelT]]:
+        """Register a lint, optionally requiring specific subcodes in its ignores."""
 
         def decorator(linter: Linter[ModelT]) -> LintWrapper[ModelT]:
+            if not label or ":" in label:
+                raise ValueError(f"invalid lint label {label!r}")
             if any(
                 wrapper.label == label
                 for wrapper in (*self.linters, *self.disabled_linters)
@@ -621,6 +737,7 @@ class Lint(Generic[ModelT]):
                 required_resources=frozenset(required),
                 optional_resources=frozenset(optional),
                 skip_virtual=skip_virtual,
+                requires_subcode=requires_subcode,
             )
             if disabled:
                 self.disabled_linters.append(lint_wrapper)
@@ -640,6 +757,7 @@ class Lint(Generic[ModelT]):
         query: Iterable[ModelT] | None = None,
         fixer: DuplicateFixer[ModelT] | None = None,
         interactive_fixer: InteractiveDuplicateFixer[ModelT] | None = None,
+        matches: Callable[[ModelT, ModelT], bool] | None = None,
     ) -> Callable[[DuplicateKey[ModelT]], LintWrapper[ModelT]]:
         def decorator(dupe_key: DuplicateKey[ModelT]) -> LintWrapper[ModelT]:
             def get_keys(obj: ModelT) -> Iterable[Hashable]:
@@ -654,6 +772,7 @@ class Lint(Generic[ModelT]):
                 query=query,
                 fixer=fixer,
                 interactive_fixer=interactive_fixer,
+                matches=matches,
             )
 
         return decorator
@@ -666,6 +785,7 @@ class Lint(Generic[ModelT]):
         query: Iterable[ModelT] | None = None,
         fixer: DuplicateFixer[ModelT] | None = None,
         interactive_fixer: InteractiveDuplicateFixer[ModelT] | None = None,
+        matches: Callable[[ModelT, ModelT], bool] | None = None,
     ) -> Callable[[DuplicateKeys[ModelT]], LintWrapper[ModelT]]:
         """Register a duplicate finder where each object may have multiple keys."""
 
@@ -677,6 +797,7 @@ class Lint(Generic[ModelT]):
                 query=query,
                 fixer=fixer,
                 interactive_fixer=interactive_fixer,
+                matches=matches,
             )
 
         return decorator
@@ -690,6 +811,7 @@ class Lint(Generic[ModelT]):
         query: Iterable[ModelT] | None,
         fixer: DuplicateFixer[ModelT] | None,
         interactive_fixer: InteractiveDuplicateFixer[ModelT] | None,
+        matches: Callable[[ModelT, ModelT], bool] | None,
     ) -> LintWrapper[ModelT]:
         @cache
         def get_object_to_issues() -> (
@@ -705,7 +827,13 @@ class Lint(Generic[ModelT]):
                     objs = sorted(objs, key=lambda o: o.id)
                     # Skip the first object, as it's likely the one we'd want to keep
                     for obj in objs[1:]:
-                        others = [o for o in objs if o != obj]
+                        others = [
+                            o
+                            for o in objs
+                            if o != obj and (matches is None or matches(obj, o))
+                        ]
+                        if not any(o.id < obj.id for o in others):
+                            continue
                         message = f"Duplicate of {others} (key {key!r})"
                         output.setdefault(obj.id, []).append((key, message, others))
             return output
@@ -717,16 +845,19 @@ class Lint(Generic[ModelT]):
             if obj.id not in mapping:
                 return
             my_keys = set(dupe_keys(obj))
-            for key, message, others in mapping[obj.id]:
+            for key, _, others in mapping[obj.id]:
                 if key not in my_keys:
                     continue
                 # Recheck in case information has changed
                 matching_others = [
                     other
                     for other in others
-                    if key in set(dupe_keys(other)) and not other.is_invalid()
+                    if key in set(dupe_keys(other))
+                    and not other.is_invalid()
+                    and (matches is None or matches(obj, other))
                 ]
                 if matching_others:
+                    message = f"Duplicate of {matching_others} (key {key!r})"
                     is_ignored = self.is_ignoring_lint(obj, label)
                     if fixer is None or is_ignored:
                         yield message
@@ -747,28 +878,27 @@ class Lint(Generic[ModelT]):
             linters = self.linters
 
         used_ignores: set[str] = set()
-        actual_ignores = self.get_ignored_lints(obj)
+        ignores_by_code: dict[str, set[str]] = defaultdict(set)
+        for label in self.get_ignored_lints(obj):
+            ignores_by_code[label.partition(":")[0]].add(label)
         for linter in linters:
-            if linter.label in actual_ignores:
-                # IgnoreLint must also prevent automated mutations. Individual
-                # linters should not need to remember to check their own label.
-                lint_cfg = replace(
-                    cfg, autofix=False, structured_autofix=False, interactive=False
-                )
-            else:
-                lint_cfg = cfg
-            used_ignores |= yield from linter(obj, lint_cfg)
+            used_ignores |= yield from linter(
+                obj, cfg, ignored=ignores_by_code.get(linter.label, ())
+            )
         actual_ignores = self.get_ignored_lints(obj)
         unused = actual_ignores - used_ignores
         if unused:
             # Don't remove IgnoreLints for disabled linters
-            unused -= {linter.label for linter in self.disabled_linters}
+            disabled = {linter.label for linter in self.disabled_linters}
+            unused = {
+                label for label in unused if label.partition(":")[0] not in disabled
+            }
         if unused:
             for tag in tuple(self.get_ignores(obj)):
                 if tag.label not in unused:
                     continue
                 issue = remove_tag_issue(
-                    f"{obj}: remove unused IgnoreLint tag {tag}",
+                    f"remove unused IgnoreLint tag {tag}",
                     obj,
                     tag,
                     field=self.ignore_field,
@@ -778,14 +908,11 @@ class Lint(Generic[ModelT]):
                 if remaining is not None:
                     yield remaining
                 elif changed:
-                    if cfg.fix_callback is not None:
-                        cfg.fix_callback(issue)
-                    if cfg.autofix:
-                        print(issue)
+                    report_lint_fix(obj, issue, cfg)
 
     def is_ignoring_lint(self, obj: ModelT, label: str) -> bool:
         ignored_lints = self.get_ignored_lints(obj)
-        return label in ignored_lints
+        return label in ignored_lints or label.partition(":")[0] in ignored_lints
 
     def get_ignored_lints(self, obj: ModelT) -> set[str]:
         tags = self.get_ignores(obj)

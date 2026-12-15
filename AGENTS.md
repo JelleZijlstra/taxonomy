@@ -56,8 +56,13 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
 - `hsweb/`: Minimal web UI (run with `python -m hsweb`).
 - `data_import/`: Durable import infrastructure and maintained importers.
 - `recs/`: Local Codex-generated recommendation artifacts. One-off extractors and
-  generators go in `recs/scripts/`; JSONL manifests go in `recs/manifests/`. Both
-  subdirectories are intentionally untracked.
+  generators go in `recs/scripts/`; active JSONL manifests go in `recs/manifests/`. Keep
+  completed, superseded, and finished temporary manifests in `recs/manifests/archive/`.
+  Every thread generating an MDD changefile must write it directly to
+  `recs/changefiles/` with a unique descriptive JSONL filename. Keep supporting reports
+  in `recs/reports/`. Leave pending changefiles in place for the user. The applicator
+  moves completed files to `recs/changefiles/archive/`. These directories are
+  intentionally untracked.
 - `scripts/`: Durable reports, maintenance tools, and recommendation applicators
   (`python scripts/<name>.py`).
 - `docs/`: User/developer docs.
@@ -84,23 +89,16 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
 
 - Python 3.14+, 4-space indent, UTF-8.
 - Formatting: Black; Linting: Ruff (target py314).
-- Prefer type hints.
 - Isolate I/O and network; keep core logic in `taxonomy/`.
 
 ## Testing Guidelines
 
-- Framework: pytest. Name tests `test_*.py`; keep near code.
 - Tests must be deterministic and offline; mock external APIs in `taxonomy/apis/*`.
 - Keep fast unit tests; larger integration tests live beside modules.
 - Use clirm virtual models for testing.
 
-## Commit & Pull Request Guidelines
-
-- Commits: imperative subject ("Add X"), body explains why and scope.
-
 ## Security & Configuration Tips
 
-- Do not commit secrets. Use env vars for credentials (Google Sheets, AWS, Zotero).
 - Avoid committing large datasets; reference them in `docs/`.
 - Keep local paths/tokens out of VCS.
 - Agents must run commands that may open the taxonomy database with `CLIRM_READONLY=1`
@@ -112,23 +110,25 @@ ArticleComment, NameComment, CitationGroupPattern, SpecimenComment, IgnoredDoi).
 
 ## Writing data import scripts
 
-- Put one-off Codex-generated extraction scripts in `recs/scripts/` and their CE,
-  Location, or recommendation JSONL output in `recs/manifests/`. Reserve `data_import/`
-  for durable infrastructure and intentionally maintained importers.
+- All one-off agent-generated outputs and scripts must be placed in the `recs/` folder.
+  Put one-off scripts in `recs/scripts/` and their CE, Location, or recommendation JSONL
+  output in `recs/manifests/`. Reserve `data_import/` for durable infrastructure and
+  intentionally maintained importers.
 - Accuracy is key. Make sure the output of your script matches the classification in the
   source exactly. Make sure page numbers are correct.
-- Use the newer `CEDict` abstraction, as in `data_import/corbet_hill_1980.py`.
-- Use assertions and helper functions to validate invariants, like making sure every
-  species name matches the genus it's in.
-- If the source book has text with multiple columns per page, use the split_lines()
-  function to fix this.
 
 ## General guidelines
 
 - Do not edit the database unless expressly intructed to do so. By default, leave
   database changes to humans.
 - When evaluating a taxonomic question, prefer to use articles that are already in the
-  database and library. If you encounter relevant references that are not yet in the
-  database, download a PDF if possible and put it in new_path (as configured in
-  taxonomy.ini); if you are unable to download a PDF, instead include a link to the
-  article when you respond to the user.
+  database and library. Agents may open library PDFs that are not cached locally. Adding
+  those PDFs to the local cache and allowing the library to evict other cached copies as
+  part of its normal cache management are authorized without asking first. For relevant
+  references missing from the database, place any downloaded source files in
+  `~/Desktop/PDFs/rec-staging/` by default, following the
+  [add-article intake guidance](skills/add-article/SKILL.md#2-establish-source-identity).
+  If you are unable to download a copy, include a link to the article in your response.
+- `*Detail` tags must be only direct quotations from sources.
+- In database comments, refer to sources using the `{<article name>}` syntax, like
+  `{Agathaeromys nov.pdf} says X`.

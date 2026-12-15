@@ -1,0 +1,6 @@
+interface:
+  display_name: "ItemFile Campaign"
+  short_description: "Find volumes, catalog Articles, and extract Name data"
+  default_prompt:
+    "Use $itemfile-campaign to find volumes for target Names, catalog their relevant
+    Articles, and prepare reviewed original-citation and source-data recommendations."

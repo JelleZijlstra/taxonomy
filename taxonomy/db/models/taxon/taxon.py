@@ -1039,8 +1039,10 @@ class Taxon(BaseModel):
         rank: Rank | None = None,
         name: str | None = None,
         paper: Article | None = None,
+        *,
         page_described: int | str | None = None,
         status: Status = Status.valid,
+        before_edit: Callable[[], None] | None = None,
         **override_kwargs: Any,
     ) -> Taxon | None:
         if rank is None:
@@ -1078,6 +1080,8 @@ class Taxon(BaseModel):
             age=age,
         )
         result.base_name.s(**override_kwargs)
+        if before_edit is not None:
+            before_edit()
         if not result.base_name.fill_required_fields():
             result.base_name.edit()
         return result
@@ -1506,28 +1510,31 @@ class Taxon(BaseModel):
         focus_field: str | None = None,
         exclude: Container[Taxon] = frozenset(),
         min_year: int | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, int | tuple[float, int, int]]:
+        """Report desired fields as (percentage, filled, required), plus total names."""
         names = self.all_names(age=age, min_year=min_year, exclude=exclude)
         counts: dict[str, int] = defaultdict(int)
         required_counts: dict[str, int] = defaultdict(int)
         counts_by_group: dict[Group, int] = defaultdict(int)
         for name in names:
             counts_by_group[name.group] += 1
-            required = set(name.get_required_fields())
-            for field in required:
+            for field, field_obj in models.Name.clirm_fields.items():
+                status = models.name.required_fields.get_status(name, field_obj)
+                if not status.requiredness.is_desired():
+                    continue
                 required_counts[field] += 1
-                if getattr(name, field) is not None:
+                if status.is_nonempty:
                     counts[field] += 1
 
         total = len(names)
-        output: dict[str, Any] = {"total": total}
+        output: dict[str, int | tuple[float, int, int]] = {"total": total}
         if focus_field is None:
             by_group = ", ".join(
                 f"{v.name}: {counts_by_group[v]}" for v in reversed(Group)
             )
             print(f"Total names: {total} ({by_group})")
 
-        def print_percentage(num: int, total: int, label: str) -> float:
+        def get_percentage(num: int, total: int) -> float:
             if total in (0, num):
                 return 100.0
             return num * 100.0 / total
@@ -1535,18 +1542,14 @@ class Taxon(BaseModel):
         def sort_key(pair: tuple[str, int]) -> tuple[float, int]:
             attribute, total = pair
             count = counts[attribute]
-            if total in (0, count):
-                return (100.0, total)
-            else:
-                percentage = count * 100.0 / total
-                return (percentage, total)
+            return (get_percentage(count, total), total)
 
         overall_count = 0
         overall_required = 0
         graphical_data = []
         for attribute, required_count in sorted(required_counts.items(), key=sort_key):
             count = counts[attribute]
-            percentage = print_percentage(count, required_count, attribute)
+            percentage = get_percentage(count, required_count)
             if focus_field is None or focus_field == attribute:
                 if graphical:
                     graphical_data.append((attribute, percentage / 100))
@@ -1557,17 +1560,14 @@ class Taxon(BaseModel):
             output[attribute] = (percentage, count, required_count)
             overall_required += required_count
             overall_count += count
-        if overall_required:
-            score = overall_count / overall_required * 100
-            if graphical and focus_field == "score":
-                graphical_data.append(("score", score))
-            output["score"] = (score, overall_required, overall_count)
-        else:
-            output["score"] = (0.0, overall_required, overall_count)
+        score = overall_count / overall_required * 100 if overall_required else 0.0
+        output["score"] = (score, overall_count, overall_required)
+        if graphical and focus_field == "score":
+            graphical_data.append(("score", score / 100))
         if graphical:
             getinput.print_scores(graphical_data)
-        if focus_field is None:
-            print(f'Overall score: {output["score"][0]:.2f}')
+        if focus_field is None or (focus_field == "score" and not graphical):
+            print(f"Overall score: {score:.2f}")
         return output
 
     def fill_data_for_names(

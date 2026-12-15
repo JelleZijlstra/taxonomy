@@ -56,6 +56,7 @@ ENFORCED_NAMING_CONVENTIONS = (
     NamingConvention.hungarian,
     NamingConvention.russian,
     NamingConvention.ukrainian,
+    NamingConvention.bulgarian,
     NamingConvention.turkish,
     # TODO: Maybe add Spanish and Portuguese, but they add hundreds more names to clean up
 )
@@ -109,7 +110,17 @@ def multiple_orcids(person: Person, cfg: LintConfig) -> Iterable[str]:
 def duplicate_orcid(person: Person) -> Iterable[str]:
     # Use every ORCID so a reviewed, legitimate multi-profile Person still
     # participates in duplicate detection for each identifier.
-    return {normalize_orcid(tag.text) for tag in get_orcid_tags(person)}
+    orcids = {normalize_orcid(tag.text) for tag in get_orcid_tags(person)}
+    if person.type is PersonType.alias:
+        identity = _identity_person(person)
+        if identity != person:
+            # An alias and its canonical Person describe the same human. Keep
+            # unmatched identifiers in duplicate detection so an erroneous ORCID
+            # on an alias can still be reported against another Person.
+            orcids.difference_update(
+                normalize_orcid(tag.text) for tag in get_orcid_tags(identity)
+            )
+    return orcids
 
 
 @LINT.add_multi_duplicate_finder("duplicate_openlibrary")

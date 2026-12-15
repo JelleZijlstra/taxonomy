@@ -1,0 +1,6 @@
+interface:
+  display_name: "Review Potential Citations"
+  short_description: "Verify suggested original citations in their sources"
+  default_prompt:
+    "Use $review-potential-citations to verify suggested original citations and prepare
+    recommendations."

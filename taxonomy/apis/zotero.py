@@ -10,6 +10,7 @@ from taxonomy.db.models import Taxon
 from taxonomy.db.models.article.article import Article, ArticleTag
 from taxonomy.db.models.citation_group.cg import CitationGroupTag
 from taxonomy.db.models.person import Person
+from taxonomy.library.integration import local_path
 
 api_key = get_options().zotero_key
 library_type = "group"
@@ -243,7 +244,8 @@ def upload_items(arts: Sequence[Article], *, fast_dupe_check: bool = False) -> N
         except KeyError:
             print(f"Failed to upload {art}")
             continue
-        attachment_result = zot.attachment_simple([str(art.get_path())], item_id)
+        with local_path(art) as path:
+            attachment_result = zot.attachment_simple([str(path)], item_id)
         print(attachment_result)
 
 
@@ -317,16 +319,13 @@ def upload_missing_attachments_in_collection(*, experiment: bool = False) -> Non
             continue
         art = Article(art_id)
         # Only upload if we have a local PDF path
-        try:
-            path = art.get_path()
-        except Article.DoesNotExist:
-            continue
         if not art.ispdf():
             continue
         try:
-            result = zot.attachment_simple([str(path)], key)
-            print(f"Attached {path} to Zotero item {key}: {result}")
+            with local_path(art) as path:
+                result = zot.attachment_simple([str(path)], key)
+            print(f"Attached {art.name} to Zotero item {key}: {result}")
             uploaded += 1
         except Exception as e:
-            print(f"Failed to attach {path} to {key}: {e}")
+            print(f"Failed to attach {art.name} to {key}: {e}")
     print(f"Uploaded: {uploaded}; skipped (had attachment): {skipped}")

@@ -29,7 +29,6 @@ from graphene.utils.str_converters import to_snake_case
 
 from taxonomy.adt import ADT, unwrap_type
 from taxonomy.apis.plss import BLM_BASE_URL
-from taxonomy.config import get_options
 from taxonomy.db import coordinate_lint, models
 from taxonomy.db.constants import CommentKind, RegionKind
 from taxonomy.db.derived_data import DerivedField
@@ -1027,6 +1026,7 @@ class SearchResult(ObjectType):
     model = Field(Model)
     context = String(required=False)
     highlight = String(required=False)
+    source_token = String(required=False)
 
     @classmethod
     def from_hit(cls, hit: dict[str, Any]) -> SearchResult:
@@ -1034,7 +1034,11 @@ class SearchResult(ObjectType):
         pieces = document_id.split("/")
         if len(pieces) == 3:
             call_sign, oid, page = pieces
-            context = f"Page {page}"
+            context = (
+                Article(int(oid)).get_pdf_page_label(int(page))
+                if call_sign == "a"
+                else f"Page {page}"
+            )
         else:
             call_sign, oid = pieces
             context = None
@@ -1050,13 +1054,16 @@ class SearchResult(ObjectType):
 
     @classmethod
     def from_page_hit(
-        cls, article_id: int, page_num: int, snippet: str
+        cls, article_id: int, page_num: int, snippet: str, source: Any = None
     ) -> SearchResult:
         object_type = build_object_type_from_model(Article)
         model = object_type(oid=article_id, id=article_id)
         return SearchResult(
             model=model,
-            context=f"Page {page_num}",
+            context=Article(article_id).get_indexed_page_label(
+                page_num, reference=source
+            ),
+            source_token=source.cache_key() if source else None,
             highlight=_snippet_to_highlight(snippet) if snippet else None,
         )
 
@@ -1085,7 +1092,8 @@ def resolve_search(
     limit = first + offset + 1  # +1 so Relay can know if more results exist
     hits = fts.search(query, limit=limit, offset=offset)
     results = [
-        SearchResult.from_page_hit(h.article_id, h.page_num, h.snippet) for h in hits
+        SearchResult.from_page_hit(h.article_id, h.page_num, h.snippet, h.source)
+        for h in hits
     ]
     return [None] * offset + results
 
@@ -1170,26 +1178,32 @@ class QueryRoot(ObjectType):
     locals().update(get_model_resolvers())
 
 
-@cache
-def has_library() -> bool:
-    options = get_options()
-    return options.library_path.exists()
-
-
 class OpenArticle(Mutation):
     class Arguments:
         article_id = Int(required=True)
+        indexed_source = Boolean(required=False, default_value=False)
+        source_token = String(required=False)
 
     ok = Boolean()
 
-    def mutate(self, info: ResolveInfo, article_id: int) -> OpenArticle:
-        if not has_library():
-            return OpenArticle(ok=False)
+    def mutate(
+        self,
+        info: ResolveInfo,
+        article_id: int,
+        *,
+        indexed_source: bool = False,
+        source_token: str | None = None,
+    ) -> OpenArticle:
         try:
             art = Article.get(id=article_id)
         except Article.DoesNotExist:
             return OpenArticle(ok=False)
-        art.openf()
+        if indexed_source or source_token is not None:
+            if source_token is None:
+                raise ValueError("Opening a search result requires its sourceToken")
+            art.open_indexed_source(expected_source=source_token)
+        else:
+            art.openf()
         return OpenArticle(ok=True)
 
 

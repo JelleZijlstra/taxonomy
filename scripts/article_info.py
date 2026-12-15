@@ -8,6 +8,9 @@ from typing import Any
 
 from taxonomy import config
 from taxonomy.db import models
+from taxonomy.library.integration import primary
+from taxonomy.library.references import NotAvailableOffline
+from taxonomy.library.service import configured_library
 
 MAX_REPORTED_NAMES = 50
 MAX_CANDIDATES = 25
@@ -65,7 +68,7 @@ def resolve_file_article(
             raise ValueError(f"cycle in Article parent chain at {current.id}")
         seen.add(current.id)
         chain.append(current)
-        if current.kind.is_electronic():
+        if current.kind.is_electronic() or current.has_pdf():
             return current, chain
         current = current.parent
     return None, chain
@@ -110,24 +113,47 @@ def build_report(article: models.Article, *, extract: bool) -> dict[str, Any]:
     warnings: list[str] = []
     file_path: Path | None = None
     text_path: Path | None = None
+    remote_source = None
+    archived = False
 
     if file_article is None:
         warnings.append("No file-backed Article occurs in the parent chain.")
     else:
-        file_path = file_article.get_path()
+        source = file_article.get_pdf_source()
+        if source is not None and source.reference is not None:
+            files = source.reference.files()
+            archived = all(file.version_id for file in files)
+            if len(files) == 1:
+                remote_source = files[0]
+            else:
+                warnings.append(
+                    "This PDF is assembled from multiple files and has no single path or checksum."
+                )
+        else:
+            remote_source = primary(file_article)
+            archived = bool(remote_source and remote_source.version_id)
+        if remote_source:
+            with configured_library() as library:
+                file_path = library.cache.peek(remote_source)
+        elif source is None or source.reference is None:
+            file_path = source.path if source is not None else file_article.get_path()
         text_path = config.get_options().pdf_text_path / f"{file_article.id}.txt"
-        if not file_path.exists():
+        if remote_source is None and file_path is not None and not file_path.exists():
             warnings.append("The resolved file path does not exist on disk.")
-        if extract and not text_path.exists():
-            if file_article.ispdf() and file_path.exists():
+        if extract:
+            if file_article.has_pdf():
                 with contextlib.redirect_stdout(sys.stderr):
-                    extracted = file_article.store_pdf_content()
+                    try:
+                        extracted = file_article.store_pdf_content()
+                    except NotAvailableOffline:
+                        extracted = None
+                        warnings.append(
+                            "PDF and matching text are not available locally; prefetch explicitly."
+                        )
                 if extracted is not None:
                     text_path = extracted
             else:
-                warnings.append(
-                    "Text extraction requires a present, direct electronic PDF Article."
-                )
+                warnings.append("Text extraction requires a present PDF source.")
         if not text_path.exists():
             warnings.append(
                 "No cached PDF text exists; rerun with --extract or process the PDF "
@@ -152,10 +178,22 @@ def build_report(article: models.Article, *, extract: bool) -> dict[str, Any]:
         "citation": citation,
         "parent_chain": [article_summary(item) for item in chain],
         "file": {
+            "sha256": remote_source.sha256 if remote_source else None,
+            "archived": archived,
             "article_id": file_article.id if file_article is not None else None,
             "article_name": file_article.name if file_article is not None else None,
             "path": str(file_path) if file_path is not None else None,
             "exists": file_path.exists() if file_path is not None else False,
+            "start_pdf_page": (
+                source.start_page
+                if file_article is not None and source is not None
+                else None
+            ),
+            "end_pdf_page": (
+                source.end_page
+                if file_article is not None and source is not None
+                else None
+            ),
         },
         "extracted_text": {
             "article_id": file_article.id if file_article is not None else None,

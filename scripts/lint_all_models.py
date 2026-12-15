@@ -20,13 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
+from taxonomy.db.lint_report import DEFAULT_OUTPUT as DEFAULT_OUTPUT
 from taxonomy.db.models import BaseModel
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.lint_types import LintIssue, LintResult
-
-DEFAULT_OUTPUT = (
-    Path(__file__).parents[1] / "recs" / "manifests" / "model_lint_issues.jsonl"
-)
 
 
 @dataclass(frozen=True)
@@ -66,10 +63,13 @@ def object_ref(obj: BaseModel, model: type[BaseModel] | None = None) -> dict[str
 
 
 def issue_data(issue: LintResult) -> dict[str, str | None]:
-    return {
+    data = {
         "code": issue.code if isinstance(issue, LintIssue) else None,
         "message": str(issue),
     }
+    if isinstance(issue, LintIssue) and issue.subcode is not None:
+        data["subcode"] = issue.subcode
+    return data
 
 
 def lint_error(obj: BaseModel, model: type[BaseModel], exc: Exception) -> LintIssue:
@@ -100,7 +100,9 @@ def lint_models(
         nonlocal structured_autofixes
         structured_autofixes += 1
 
-    cfg = LintConfig(autofix=True, interactive=False, fix_callback=record_fix)
+    cfg = LintConfig(
+        autofix=True, interactive=False, fix_callback=record_fix, include_object=True
+    )
 
     for model in model_classes:
         query = model.select()

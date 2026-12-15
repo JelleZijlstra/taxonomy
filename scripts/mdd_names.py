@@ -28,10 +28,11 @@ import datetime
 import enum
 import functools
 import itertools
+import math
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,19 +43,20 @@ import gspread
 import httpx
 import Levenshtein
 
-from scripts import mdd_diff
-from taxonomy import getinput
-from taxonomy.config import get_options
+from scripts import mdd_diff, mdd_taxa
+from taxonomy import coordinates, getinput
+from taxonomy.config import get_options, is_network_available
 from taxonomy.db import coordinate_lint, export, helpers, models
 from taxonomy.db.constants import (
     AgeClass,
+    ArticleKind,
+    ArticleType,
     Group,
     NomenclatureStatus,
     Rank,
-    RegionKind,
     Status,
 )
-from taxonomy.db.models import Article, Name, Taxon
+from taxonomy.db.models import Article, Name, Region, Taxon
 from taxonomy.db.models.classification_entry.ce import (
     ClassificationEntry,
     ClassificationEntryTag,
@@ -66,6 +68,9 @@ LIMIT_AUTH_LINKS = False
 
 MDD_ARTICLE_ID = 67057
 MAX_NAME_USAGES_LENGTH = 30_000
+MAX_REGION_EXTENT_KM = 1_500
+MDD_COORDINATE_TOLERANCE = 0.000001  # Degrees, about 11 cm of latitude.
+COORDINATE_COLUMNS = ("MDD_type_latitude", "MDD_type_longitude")
 
 
 @functools.cache
@@ -92,7 +97,10 @@ def get_mdd_like_species_name(name: Name) -> str:
         return ""
 
 
-def get_mdd_status(name: Name, maybe_taxon: Taxon | None) -> str:
+SYNONYM_VALIDITIES = {"synonym", "name_combination", "variant_spelling", "reranking"}
+
+
+def get_mdd_status(name: Name, maybe_taxon: Taxon | None = None) -> str:
     match name.status:
         case Status.valid:
             if maybe_taxon is not None:
@@ -105,11 +113,25 @@ def get_mdd_status(name: Name, maybe_taxon: Taxon | None) -> str:
                 case rank:
                     return rank.name.strip("_")
         case Status.synonym:
-            match name.taxon.base_name.status:
-                case Status.valid:
-                    return "synonym"
+            if name.taxon.base_name.status is not Status.valid:
+                return name.taxon.base_name.status.name
+            match name.nomenclature_status:
+                case NomenclatureStatus.name_combination:
+                    return "name_combination"
+                case NomenclatureStatus.reranking:
+                    return "reranking"
+                case (
+                    NomenclatureStatus.variant
+                    | NomenclatureStatus.incorrect_original_spelling
+                    | NomenclatureStatus.incorrect_subsequent_spelling
+                    | NomenclatureStatus.justified_emendation
+                    | NomenclatureStatus.unjustified_emendation
+                    | NomenclatureStatus.as_emended
+                    | NomenclatureStatus.mandatory_change
+                ):
+                    return "variant_spelling"
                 case _:
-                    return name.taxon.base_name.status.name
+                    return "synonym"
         case _:
             return name.status.name
 
@@ -117,17 +139,7 @@ def get_mdd_status(name: Name, maybe_taxon: Taxon | None) -> str:
 def get_type_locality_country_and_subregion(nam: Name) -> tuple[str, str, str]:
     if nam.type_locality is None:
         return "", "", ""
-    region = nam.type_locality.region
-    regions = [region.name]
-    while region is not None and region.kind not in (
-        RegionKind.planet,
-        RegionKind.continent,
-        RegionKind.country,
-        RegionKind.sea,
-    ):
-        region = region.parent
-        regions.append(region.name)
-    regions.reverse()
+    regions = mdd_taxa.get_type_locality_region_path(nam.type_locality.region)
     match len(regions):
         case 1:
             return regions[0], "", ""
@@ -180,6 +192,13 @@ def get_name_for_type_locality(names: Sequence[Name]) -> Name:
     )
 
 
+def get_name_for_type_specimen(names: Sequence[Name]) -> Name:
+    immediate = names[1] if len(names) > 1 else names[0]
+    if immediate.type_specimen:
+        return immediate
+    return next((nam for nam in reversed(names[2:]) if nam.type_specimen), immediate)
+
+
 def get_authority_link(nam: Name) -> str:
     tags = nam.get_tags(nam.type_tags, TypeTag.AuthorityPageLink)
     return " | ".join(sorted({tag.url for tag in tags}))
@@ -224,6 +243,11 @@ def get_tag_targets(nam: Name, tags: tuple[type[NameTag], ...]) -> Iterable[Name
             yield tag.name
 
 
+@functools.cache
+def _get_mammalia() -> Taxon:
+    return Taxon.get(rank=Rank.class_, valid_name="Mammalia")
+
+
 def stringify_name_for_mdd(
     nam: Name, need_initials: set[str], hesp_id_to_mdd_id: dict[int, str]
 ) -> str:
@@ -238,12 +262,15 @@ def stringify_name_for_mdd(
     if nam.year:
         parts.append(", ")
         parts.append(nam.year[:4])
-    combined_id = combine_rank_and_id(nam.taxon.rank, nam.id)
+    taxon = nam.taxon
+    combined_id = combine_rank_and_id(taxon.rank, nam.id)
     if nam.id in hesp_id_to_mdd_id:
         parts.append(f" [{hesp_id_to_mdd_id[nam.id]}]")
     elif combined_id in hesp_id_to_mdd_id:
         parts.append(f" [{hesp_id_to_mdd_id[combined_id]}]")
-    else:
+    elif not taxon.is_child_of(_get_mammalia()):
+        parts.append(" [nonmammal]")
+    elif taxon.age in (AgeClass.holocene, AgeClass.fossil) or taxon.age.is_ichno():
         parts.append(" [fossil]")
     return "".join(parts)
 
@@ -274,10 +301,41 @@ def get_authority_parens(nam: Name) -> str:
     assert False, "unreachable"
 
 
+def _has_electronic_volumes(work: Article) -> bool:
+    # Separately issued parts may be bound in a different order across
+    # volumes. Count only books, since individual chapters can also have PDFs.
+    if work.type is not ArticleType.BOOK or work.has_tag(
+        models.article.ArticleTag.Incomplete
+    ):
+        return False
+    volumes = [child for child in work.get_children() if child.type is ArticleType.BOOK]
+    return len(volumes) > 1 and all(
+        volume.has_pdf() and not volume.has_tag(models.article.ArticleTag.Incomplete)
+        for volume in volumes
+    )
+
+
+def _citation_availability(article: Article) -> ArticleKind:
+    """Report holdings even when the cited part has no mapped PDF pages."""
+    seen: set[int] = set()
+    while True:
+        if article.id in seen:
+            raise ValueError("Cycle in Article parent chain")
+        seen.add(article.id)
+        kind = article.get_effective_kind()
+        if kind is not ArticleKind.part:
+            return kind
+        if article.parent is None:
+            return ArticleKind.no_copy
+        if article.type is ArticleType.PART and _has_electronic_volumes(article.parent):
+            return ArticleKind.electronic
+        article = article.parent
+
+
 def get_citation_kind(name: Name) -> str:
     if name.original_citation is None:
         return ""
-    kind = name.original_citation.get_effective_kind().name
+    kind = _citation_availability(name.original_citation).name
     if name.original_citation.has_tag(models.article.ArticleTag.NonOriginal):
         kind += " (non-original)"
     if name.original_citation.has_tag(models.article.ArticleTag.Incomplete):
@@ -305,17 +363,18 @@ def _parse_type_locality_coordinates(
         )
     except helpers.InvalidCoordinates:
         return None
-    return _format_mdd_coordinate(parsed_latitude), _format_mdd_coordinate(
-        parsed_longitude
+    return (
+        _format_mdd_coordinate(parsed_latitude.minimum, parsed_latitude.maximum),
+        _format_mdd_coordinate(parsed_longitude.minimum, parsed_longitude.maximum),
     )
 
 
-def _format_mdd_coordinate(interval: coordinate_lint.CoordinateInterval) -> str:
-    if interval.is_point:
-        return _format_mdd_coordinate_number(interval.minimum)
+def _format_mdd_coordinate(start: float, end: float) -> str:
+    if start == end:
+        return _format_mdd_coordinate_number(start)
     return (
-        f"({_format_mdd_coordinate_number(interval.minimum)} to "
-        f"{_format_mdd_coordinate_number(interval.maximum)})"
+        f"({_format_mdd_coordinate_number(start)} to "
+        f"{_format_mdd_coordinate_number(end)})"
     )
 
 
@@ -326,7 +385,7 @@ def _format_mdd_coordinate_number(value: float) -> str:
 def _parse_mdd_coordinate(
     text: str, *, is_latitude: bool
 ) -> tuple[str, coordinate_lint.CoordinateInterval] | None:
-    text = text.strip()
+    text = text.strip().replace("−", "-")
     if text.startswith("(") and text.endswith(")"):
         text = text[1:-1]
     try:
@@ -344,16 +403,56 @@ def _mdd_coordinates_match(first: str, second: str, *, is_latitude: bool) -> boo
         return False
     first_interval = first_parsed[1]
     second_interval = second_parsed[1]
+    start_difference = first_interval.minimum - second_interval.minimum
+    end_difference = first_interval.maximum - second_interval.maximum
+    if not is_latitude:
+        first_span = coordinates.longitude_span(
+            first_interval.minimum, first_interval.maximum
+        )
+        second_span = coordinates.longitude_span(
+            second_interval.minimum, second_interval.maximum
+        )
+        # Similar endpoints alone can describe complementary arcs.
+        if abs(first_span - second_span) >= 2 * MDD_COORDINATE_TOLERANCE:
+            return False
+        start_difference = math.remainder(start_difference, 360)
+        end_difference = math.remainder(end_difference, 360)
     return (
-        abs(first_interval.minimum - second_interval.minimum) < 0.1
-        and abs(first_interval.maximum - second_interval.maximum) < 0.1
+        abs(start_difference) < MDD_COORDINATE_TOLERANCE
+        and abs(end_difference) < MDD_COORDINATE_TOLERANCE
     )
+
+
+@functools.lru_cache(maxsize=256)
+def _get_region_polygon_coordinates(
+    region: Region, *, allow_network: bool
+) -> tuple[str, str]:
+    try:
+        boundary = coordinate_lint.get_direct_region_boundary(
+            region, allow_network=allow_network
+        )
+    except (httpx.HTTPError, TypeError, ValueError) as exc:
+        print(f"Could not load the boundary of {region.name}: {exc}", file=sys.stderr)
+        return "", ""
+    if boundary is None or not (geometry := boundary.result.geometry):
+        return "", ""
+    west, south, east, north = coordinates.geometry_bounds(geometry)
+    latitude_nearest_equator = max(south, min(0, north))
+    height_km = coordinate_lint.EARTH_RADIUS_KM * math.radians(north - south)
+    width_km = (
+        coordinate_lint.EARTH_RADIUS_KM
+        * math.radians(coordinates.longitude_span(west, east))
+        * math.cos(math.radians(latitude_nearest_equator))
+    )
+    if max(height_km, width_km) > MAX_REGION_EXTENT_KM:
+        return "", ""
+    return (_format_mdd_coordinate(south, north), _format_mdd_coordinate(west, east))
 
 
 def get_type_locality_coordinates(
     names_for_tags: Sequence[Name], name_for_types: Name
 ) -> tuple[str, str]:
-    """Return name-level coordinates, then partial or ordinary Location coordinates."""
+    """Return type-locality coordinates, falling back to a whole Region's bounds."""
     coordinates: tuple[str, str] | None = None
     for name in names_for_tags:
         for tag in name.type_tags:
@@ -383,17 +482,30 @@ def get_type_locality_coordinates(
             )
         assert partial_extent is not None
         return (
-            _format_mdd_coordinate(partial_extent.latitude),
-            _format_mdd_coordinate(partial_extent.longitude),
+            _format_mdd_coordinate(
+                partial_extent.latitude.minimum, partial_extent.latitude.maximum
+            ),
+            _format_mdd_coordinate(
+                partial_extent.longitude.minimum, partial_extent.longitude.maximum
+            ),
         )
 
     location = name_for_types.type_locality
-    if location is None or location.latitude is None or location.longitude is None:
+    if location is None:
         return "", ""
-    return _parse_type_locality_coordinates(location.latitude, location.longitude) or (
-        "",
-        "",
-    )
+    if location.latitude is not None and location.longitude is not None:
+        return _parse_type_locality_coordinates(
+            location.latitude, location.longitude
+        ) or ("", "")
+    if (
+        location.latitude is None
+        and location.longitude is None
+        and location.is_region_wide()
+    ):
+        return _get_region_polygon_coordinates(
+            location.region, allow_network=is_network_available()
+        )
+    return "", ""
 
 
 OMITTED_COLUMNS = {
@@ -462,10 +574,12 @@ def get_hesp_row(
             romanize_authors=True,
             full_date=True,
         )
-        row["Hesp_authority_link"] = url or ""
     else:
+        url = None
         row["Hesp_authority_citation"] = ""
-        row["Hesp_authority_link"] = ""
+    if not url and (citation := name.get_type_tag(TypeTag.StructuredVerbatimCitation)):
+        url = citation.url
+    row["Hesp_authority_link"] = url or ""
     row["Hesp_citation_kind"] = get_citation_kind(name)
     if authority_link:
         row["Hesp_unchecked_authority_page_link"] = ""
@@ -481,9 +595,8 @@ def get_hesp_row(
             unchecked_links = ""
         row["Hesp_unchecked_authority_page_link"] = unchecked_links
 
-    # Preserve the existing specimen source, but search the full chain for a locality.
     names_for_tags = get_names_for_type_data(name)
-    name_for_types = names_for_tags[1] if len(names_for_tags) > 1 else name
+    name_for_types = get_name_for_type_specimen(names_for_tags)
     name_for_locality = get_name_for_type_locality(names_for_tags)
 
     # Type locality
@@ -588,8 +701,8 @@ def get_hesp_row(
 
 
 def _format_name_usages(usages: Iterable[str]) -> str:
-    """Keep a complete prefix of usages, leaving room for the omitted count."""
-    parts = list(usages)
+    """Keep a prefix of distinct usages, leaving room for the omitted count."""
+    parts = list(dict.fromkeys(usages))
     separator = " | "
     length = sum(map(len, parts)) + len(separator) * max(0, len(parts) - 1)
     if length <= MAX_NAME_USAGES_LENGTH:
@@ -635,6 +748,12 @@ class FixableDifference:
     hesp_row: dict[str, str] = field(repr=False)
     mdd_row: dict[str, str] = field(repr=False)
     hesp_name: Name
+    paired_coordinate: FixableDifference | None = field(default=None, repr=False)
+
+    def cells(self) -> Iterable[FixableDifference]:
+        yield self
+        if self.paired_coordinate is not None:
+            yield self.paired_coordinate
 
     def is_disposable_name(self) -> bool:
         return self.hesp_name.nomenclature_status in (
@@ -649,6 +768,16 @@ class FixableDifference:
         return f"{self.explanation}: {self.hesp_value} (H) / {self.mdd_value} (M) [{self.hesp_name}]"
 
     def print(self) -> None:
+        if self.mdd_column in COORDINATE_COLUMNS:
+            print(f"- Type locality coordinates ({self.hesp_name})")
+            for label, row, prefix in (
+                ("H", self.hesp_row, "Hesp"),
+                ("M", self.mdd_row, "MDD"),
+            ):
+                lat = row.get(f"{prefix}_type_latitude", "")
+                lon = row.get(f"{prefix}_type_longitude", "")
+                print(f"    - {label}: {lat} / {lon}")
+            return
         expl = f": {self.explanation}" if self.explanation else ""
         print(f"- {self.mdd_column}{expl} ({self.hesp_name})")
         if self.hesp_value:
@@ -703,21 +832,22 @@ class FixableDifference:
                 print(
                     f"{self}: page_described {self.hesp_name.page_described!r} -> {self.mdd_value!r}"
                 )
-                self.hesp_name.page_described = self.mdd_value
+                if not dry_run:
+                    self.hesp_name.page_described = self.mdd_value
 
             case "MDD_unchecked_authority_citation":
                 print(
                     f"{self}: verbatim_citation {self.hesp_name.verbatim_citation!r} -> {self.mdd_value!r}"
                 )
-                self.hesp_name.verbatim_citation = self.mdd_value
+                if not dry_run:
+                    self.hesp_name.verbatim_citation = self.mdd_value
 
-            case "MDD_type_latitude":
-                art = Article(MDD_ARTICLE_ID)
+            case "MDD_type_latitude" | "MDD_type_longitude":
                 parsed_latitude = _parse_mdd_coordinate(
-                    self.mdd_row["MDD_type_latitude"], is_latitude=True
+                    self.mdd_row.get("MDD_type_latitude", ""), is_latitude=True
                 )
                 parsed_longitude = _parse_mdd_coordinate(
-                    self.mdd_row["MDD_type_longitude"], is_latitude=False
+                    self.mdd_row.get("MDD_type_longitude", ""), is_latitude=False
                 )
                 if parsed_latitude is not None and parsed_longitude is not None:
                     latitude = parsed_latitude[0]
@@ -726,7 +856,7 @@ class FixableDifference:
                     tags = [
                         TypeTag.LocationDetail(
                             f"[Coordinates as given in MDD: {latitude}, {longitude}]",
-                            art,
+                            Article(MDD_ARTICLE_ID),
                         ),
                         TypeTag.Coordinates(latitude, longitude),
                     ]
@@ -780,13 +910,6 @@ def compare_column(
             explanation = "M only"
         case (True, True):
             if hesp_value != mdd_value:
-                if mdd_column in ("MDD_type_latitude", "MDD_type_longitude"):
-                    if _mdd_coordinates_match(
-                        hesp_value,
-                        mdd_value,
-                        is_latitude=mdd_column == "MDD_type_latitude",
-                    ):
-                        return None
                 if (
                     LIMIT_AUTH_LINKS
                     and mdd_column == "MDD_authority_link"
@@ -794,18 +917,11 @@ def compare_column(
                     and "//doi.org" not in hesp_value
                 ):
                     return None
-                if mdd_column in ("MDD_type_latitude", "MDD_type_longitude"):
-                    hesp_full = f"{hesp_row['Hesp_type_latitude']} / {hesp_row['Hesp_type_longitude']}"
-                    mdd_full = f"{mdd_row['MDD_type_latitude']} / {mdd_row['MDD_type_longitude']}"
-                    explanation = f"{hesp_full} (H) / {mdd_full} (M)"
+                if compare_func is not None:
+                    extra = compare_func(hesp_value, mdd_value)
+                    explanation = f"{extra}: {hesp_value} (H) / {mdd_value} (M)"
                 else:
-                    comparison = f"{hesp_value} (H) / {mdd_value} (M)"
-                    if compare_func is not None:
-                        extra = compare_func(hesp_value, mdd_value)
-                        comparison = f"{extra}: {comparison}"
-                        explanation = comparison
-                    else:
-                        explanation = None
+                    explanation = None
                 counts[f"{mdd_column} differences"] += 1
             else:
                 return None
@@ -822,6 +938,45 @@ def compare_column(
         mdd_row=mdd_row,
         hesp_name=hesp_name,
     )
+
+
+def compare_coordinates(
+    hesp_row: dict[str, str],
+    mdd_row: dict[str, str],
+    *,
+    hesp_name: Name,
+    counts: dict[str, int],
+    row_idx: int,
+    column_to_idx: dict[str, int],
+) -> FixableDifference | None:
+    if not all(column in column_to_idx for column in COORDINATE_COLUMNS):
+        return None
+    pairs = [
+        (hesp_row.get(column.replace("MDD", "Hesp"), ""), mdd_row.get(column, ""))
+        for column in COORDINATE_COLUMNS
+    ]
+    if all(
+        hesp == mdd or _mdd_coordinates_match(hesp, mdd, is_latitude=index == 0)
+        for index, (hesp, mdd) in enumerate(pairs)
+    ):
+        return None
+    diffs = []
+    for column in COORDINATE_COLUMNS:
+        if diff := compare_column(
+            hesp_row,
+            mdd_row,
+            hesp_name=hesp_name,
+            mdd_column=column,
+            compare_func=None,
+            counts=counts,
+            row_idx=row_idx,
+            col_idx=column_to_idx[column],
+        ):
+            diffs.append(diff)
+    first, *others = diffs
+    if others:
+        first.paired_coordinate = others[0]
+    return first
 
 
 def compare_year(hesp_year: str, mdd_year: str) -> int:
@@ -849,17 +1004,39 @@ def run_gspread_test() -> None:
     worksheet.update_cell(1, 1, "MDD_syn_ID_test")
 
 
+def _higher_name_rank(hesp_id: int, validity: str) -> Rank | None:
+    validity = validity.lower()
+    # Accept the earlier spelling while sheets are being migrated.
+    if validity in SYNONYM_VALIDITIES or validity == "misspelling":
+        try:
+            return Name(hesp_id).taxon.rank
+        except Name.DoesNotExist:
+            return None
+    return Rank.__members__.get(validity)
+
+
 def combine_rank_and_id(rank: Rank, id: int) -> int:
     value = f"{rank.value + 100}{id}"
     return int(value)
 
 
+def _warn_duplicate_synonym_ids(rows: Sequence[dict[str, str]]) -> None:
+    rows_by_id: defaultdict[int, list[int]] = defaultdict(list)
+    for row_number, row in enumerate(rows, start=2):
+        cell_value = row.get("MDD_syn_ID", "").strip()
+        if cell_value.isdecimal():
+            rows_by_id[int(cell_value)].append(row_number)
+    for synonym_id, row_numbers in sorted(rows_by_id.items()):
+        if len(row_numbers) > 1:
+            locations = ", ".join(map(str, row_numbers))
+            print(
+                f"Warning: duplicate MDD_syn_ID {synonym_id} in sheet rows {locations}",
+                file=sys.stderr,
+            )
+
+
 def run(
-    *,
-    dry_run: bool = True,
-    taxon: Taxon,
-    max_names: int | None = None,
-    higher: bool = False,
+    *, dry_run: bool = True, max_names: int | None = None, higher: bool = False
 ) -> None:
     options = get_options()
     backup_path = (
@@ -887,6 +1064,7 @@ def run(
     headings = raw_rows[0]
     column_to_idx = {heading: i for i, heading in enumerate(headings, start=1)}
     rows = [dict(zip(headings, row, strict=False)) for row in raw_rows[1:]]
+    _warn_duplicate_synonym_ids(rows)
     hesp_id_to_mdd_id = {
         int(row["Hesp_id"]): row["MDD_syn_ID"] for row in rows if row.get("Hesp_id")
     }
@@ -899,6 +1077,7 @@ def run(
             writer.writerow(row)
     print(f"done, backup at {backup_path}")
 
+    taxon = _get_mammalia()
     if higher:
         ages = {AgeClass.extant, AgeClass.recently_extinct}
         hesp_names = [
@@ -951,18 +1130,7 @@ def run(
             missing_in_hesp.append(("missing in H", row_idx, mdd_row))
             continue
         if hesp_id not in unused_hesp_ids and higher:
-            validity = mdd_row.get("MDD_validity", "").lower()
-            if validity == "synonym":
-                name = Name(hesp_id)
-                try:
-                    rank = name.taxon.rank
-                except Name.DoesNotExist:
-                    rank = None
-            else:
-                try:
-                    rank = Rank[mdd_row.get("MDD_validity", "").lower()]
-                except KeyError:
-                    rank = None
+            rank = _higher_name_rank(hesp_id, mdd_row.get("MDD_validity", ""))
             if rank is not None:
                 combined_id = combine_rank_and_id(rank, hesp_id)
                 if combined_id in unused_hesp_ids:
@@ -978,8 +1146,17 @@ def run(
         name, maybe_taxon = hesp_id_to_name[hesp_id]
         hesp_row = get_hesp_row(name, need_initials, hesp_id_to_mdd_id, maybe_taxon)
 
+        if diff := compare_coordinates(
+            hesp_row,
+            mdd_row,
+            hesp_name=name,
+            counts=counts,
+            row_idx=row_idx,
+            column_to_idx=column_to_idx,
+        ):
+            fixable_differences.append(diff)
         for column in headings:
-            if column in OMITTED_COLUMNS:
+            if column in OMITTED_COLUMNS or column in COORDINATE_COLUMNS:
                 continue
             compare_func: Callable[[str, str], object] | None
             match column:
@@ -1135,7 +1312,7 @@ def run(
                     allow_empty=False,
                     history_key="overall_choice",
                 )
-                updates_to_make = []
+                updates_to_make: list[list[gspread.cell.Cell]] = []
                 for diff in group:
                     should_add_to_mdd = False
                     should_add_to_hesp = False
@@ -1155,7 +1332,7 @@ def run(
                                 ["mdd_edit", "hesp_edit", "skip"],
                                 allow_empty=False,
                                 history_key="individual_choice",
-                                callbacks=diff.get_adt_callbacks(),
+                                callbacks={} if dry_run else diff.get_adt_callbacks(),
                             )
                             match individual_choice:
                                 case "mdd_edit":
@@ -1163,43 +1340,51 @@ def run(
                                 case "hesp_edit":
                                     should_add_to_hesp = True
                     if should_add_to_mdd:
-                        updates_to_make.append(
+                        updates_to_make.append([
                             gspread.cell.Cell(
-                                row=diff.row_idx,
-                                col=diff.col_idx,
-                                value=process_value_for_sheets(diff.hesp_value),
+                                row=cell.row_idx,
+                                col=cell.col_idx,
+                                value=process_value_for_sheets(cell.hesp_value),
                             )
-                        )
+                            for cell in diff.cells()
+                        ])
                     elif should_add_to_hesp:
                         diff.apply_to_hesp(dry_run=dry_run)
-                    dict_writer.writerow({
-                        "row_idx": diff.row_idx,
-                        "col_idx": diff.col_idx,
-                        "explanation": diff.explanation,
-                        "mdd_column": diff.mdd_column,
-                        "hesp_value": diff.hesp_value,
-                        "mdd_value": diff.mdd_value,
-                        "hesp_id": diff.hesp_name.id,
-                        "mdd_id": diff.mdd_row["MDD_syn_ID"],
-                        "MDD_species": diff.mdd_row.get(
-                            "MDD_species", diff.mdd_row.get("MDD_taxon", "")
-                        ),
-                        "MDD_original_combination": diff.mdd_row[
-                            "MDD_original_combination"
-                        ],
-                        "applied": str(int(should_add_to_hesp)),
-                    })
+                    for cell in diff.cells():
+                        dict_writer.writerow({
+                            "row_idx": cell.row_idx,
+                            "col_idx": cell.col_idx,
+                            "explanation": cell.explanation,
+                            "mdd_column": cell.mdd_column,
+                            "hesp_value": cell.hesp_value,
+                            "mdd_value": cell.mdd_value,
+                            "hesp_id": cell.hesp_name.id,
+                            "mdd_id": cell.mdd_row["MDD_syn_ID"],
+                            "MDD_species": cell.mdd_row.get(
+                                "MDD_species", cell.mdd_row.get("MDD_taxon", "")
+                            ),
+                            "MDD_original_combination": cell.mdd_row[
+                                "MDD_original_combination"
+                            ],
+                            "applied": str(int(should_add_to_hesp and not dry_run)),
+                        })
 
                 if dry_run:
-                    print("Make change:", updates_to_make)
+                    print(
+                        "Make change:",
+                        list(itertools.chain.from_iterable(updates_to_make)),
+                    )
                 else:
                     done = 0
+                    total = sum(map(len, updates_to_make))
+                    batch_size = 250 if mdd_column in COORDINATE_COLUMNS else 500
                     print("Applying changes for column", mdd_column)
-                    for batch in batched(updates_to_make, 500):
-                        worksheet.update_cells(batch)
-                        done += len(batch)
-                        print(f"Done {done}/{len(updates_to_make)}")
-                        if len(batch) == 500:
+                    for group_batch in batched(updates_to_make, batch_size):
+                        cell_batch = list(itertools.chain.from_iterable(group_batch))
+                        worksheet.update_cells(cell_batch)
+                        done += len(cell_batch)
+                        print(f"Done {done}/{total}")
+                        if done < total:
                             time.sleep(5)
 
     if max_names is None and missing_in_hesp:
@@ -1234,16 +1419,16 @@ def run(
         for match_status, row_idx, row in sorted(
             missing_in_hesp, key=lambda triple: triple[1], reverse=True
         ):
-            if allow_autoremove and _is_autoremovable((match_status, row_idx, row)):
-                worksheet.delete_rows(row_idx)
-                continue
-            getinput.print_header(
-                f'{row["MDD_original_combination"]} = {row.get("MDD_species", row.get("MDD_taxon", ""))}'
-            )
-            print(match_status)
-            pprint_nonempty(row)
-            if not getinput.yes_no("Remove?"):
-                continue
+            if not (
+                allow_autoremove and _is_autoremovable((match_status, row_idx, row))
+            ):
+                getinput.print_header(
+                    f'{row["MDD_original_combination"]} = {row.get("MDD_species", row.get("MDD_taxon", ""))}'
+                )
+                print(match_status)
+                pprint_nonempty(row)
+                if not getinput.yes_no("Remove?"):
+                    continue
             if not dry_run:
                 worksheet.delete_rows(row_idx)
 
@@ -1276,7 +1461,6 @@ def split_missing(missing_in_hesp: MissingNames) -> tuple[MissingNames, MissingN
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--taxon", nargs="?", default="Mammalia")
     parser.add_argument("--dry-run", action="store_true", default=False)
     parser.add_argument("--gspread-test", action="store_true", default=False)
     parser.add_argument("--max-names", type=int, default=None)
@@ -1290,11 +1474,7 @@ def main() -> None:
     if args.gspread_test:
         run_gspread_test()
         return
-    root = Taxon.getter("valid_name")(args.taxon)
-    if root is None:
-        print("Invalid taxon", args.taxon)
-        sys.exit(1)
-    run(taxon=root, dry_run=args.dry_run, max_names=args.max_names, higher=args.higher)
+    run(dry_run=args.dry_run, max_names=args.max_names, higher=args.higher)
 
 
 if __name__ == "__main__":

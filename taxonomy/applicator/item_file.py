@@ -1,16 +1,13 @@
 """Planner and executor for cataloging a staged PDF as an ItemFile.
 
-``create_item_file`` validates the complete database record and a checksum-guarded
-move from ``new_path`` into ``item_file_path`` as one restartable action. The public
+``create_item_file`` validates the complete database record and registers a
+checksum-guarded staged PDF in the library as one restartable action. The public
 CLI is :mod:`scripts.apply_recommendations`.
 """
 
 from __future__ import annotations
 
 import hashlib
-import os
-import shutil
-import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -24,6 +21,7 @@ from taxonomy.applicator.citation_group import CitationGroupSpec, PlannedCitatio
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.db.models import CitationGroup, ItemFile, Region
 from taxonomy.db.models.item_file import ItemFileTag
+from taxonomy.library.integration import primary
 
 SCHEMA_VERSION = 1
 CREATE_ITEM_FILE = "create_item_file"
@@ -39,9 +37,6 @@ class RecommendationError(Exception):
 class OptionsLike(Protocol):
     @property
     def new_path(self) -> Path: ...
-
-    @property
-    def item_file_path(self) -> Path: ...
 
     @property
     def downloads_path(self) -> Path: ...
@@ -73,13 +68,13 @@ class Recommendation:
     serialized_tags: tuple[Any, ...]
     citation_group: CitationGroupSpec
     file: FileSpec
+    ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class PlannedAction:
     recommendation: Recommendation
     source_path: Path
-    destination_path: Path
     citation_group: PlannedCitationGroup
     fields: Mapping[str, str | None]
     tags: tuple[ItemFileTag, ...]
@@ -190,6 +185,11 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         raise RecommendationError(
             f"line {line_number}: item_file.filename must be a plain filename"
         )
+    ref = item_file.get("ref")
+    if ref is not None and (not isinstance(ref, str) or not ref):
+        raise RecommendationError(
+            f"line {line_number}: item_file.ref must be a nonempty string"
+        )
     fields_data = item_file.get("fields", {})
     if not isinstance(fields_data, dict):
         raise RecommendationError(
@@ -211,6 +211,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     if not isinstance(tags, list):
         raise RecommendationError(f"line {line_number}: item_file.tags must be a list")
     if unknown_item_keys := set(item_file) - {
+        "ref",
         "filename",
         "fields",
         "tags",
@@ -241,6 +242,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         reason=_required_str(data, "reason", line_number),
         evidence=_parse_evidence(data.get("evidence"), line_number),
         filename=filename,
+        ref=ref,
         fields=fields,
         serialized_tags=tuple(tags),
         citation_group=_parse_citation_group(
@@ -362,14 +364,9 @@ def build_plan(
     rows = list(recommendations)
     if not rows:
         return RecommendationPlan((), Counter())
-    item_file_root = resolved_options.item_file_path
-    if not item_file_root.is_dir():
-        raise RecommendationError(
-            f"ItemFile destination directory does not exist: {item_file_root}"
-        )
-    destination_root = item_file_root.resolve()
     actions: list[PlannedAction] = []
     seen_filenames: set[str] = set()
+    seen_refs: set[str] = set()
     seen_sources: set[Path] = set()
     planned_new_citation_groups = {
         planned.spec.name: planned
@@ -378,6 +375,12 @@ def build_plan(
     }
     for recommendation in rows:
         line = recommendation.line_number
+        if recommendation.ref is not None:
+            if recommendation.ref in seen_refs:
+                raise RecommendationError(
+                    f"line {line}: duplicate ItemFile ref {recommendation.ref!r}"
+                )
+            seen_refs.add(recommendation.ref)
         if recommendation.filename in seen_filenames:
             raise RecommendationError(
                 f"line {line}: duplicate create_item_file filename "
@@ -403,20 +406,8 @@ def build_plan(
                 f"{source}"
             )
         seen_sources.add(resolved_source)
-        destination = item_file_root / recommendation.filename
-        if not destination.resolve(strict=False).is_relative_to(destination_root):
-            raise RecommendationError(
-                f"line {line}: destination resolves outside item_file_path: "
-                f"{destination}"
-            )
-        if resolved_source == destination.resolve(strict=False):
-            raise RecommendationError(
-                f"line {line}: source and destination must be different paths"
-            )
         if source.is_symlink():
             raise RecommendationError(f"line {line}: staged file may not be a symlink")
-        if destination.is_symlink():
-            raise RecommendationError(f"line {line}: destination may not be a symlink")
 
         try:
             citation_group = citation_group_recommendations.plan_citation_group(
@@ -434,7 +425,6 @@ def build_plan(
         action = PlannedAction(
             recommendation=recommendation,
             source_path=source,
-            destination_path=destination,
             citation_group=citation_group,
             fields=dict(recommendation.fields),
             tags=tags,
@@ -443,18 +433,22 @@ def build_plan(
         )
         if item_file is not None:
             _check_field_snapshot(item_file, action)
+        managed = primary(item_file) if item_file is not None else None
+        if managed is not None:
+            if (
+                (managed.sha256, managed.size_bytes)
+                != (recommendation.file.sha256, recommendation.file.size)
+            ):
+                raise RecommendationError(
+                    f"line {line}: existing preferred ItemFile differs"
+                )
+            action = replace(action, already_applied=True)
         if source.exists():
             _check_pdf(source, recommendation.file, line=line, label="staged file")
-        if destination.exists():
-            _check_pdf(
-                destination, recommendation.file, line=line, label="destination file"
-            )
-        if not source.exists() and not destination.exists():
+        if not source.exists() and managed is None:
             raise RecommendationError(
                 f"line {line}: neither staged nor destination file exists"
             )
-        if item_file is not None and destination.exists():
-            action = replace(action, already_applied=True)
         actions.append(action)
     return RecommendationPlan(
         tuple(actions), Counter(action.recommendation.action for action in actions)
@@ -465,7 +459,7 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
     for row in rows:
         print(
             f"line={row.line_number} action={row.action} "
-            f"confidence={row.confidence} filename={row.filename!r} "
+            f"confidence={row.confidence} ref={row.ref!r} filename={row.filename!r} "
             f"citation_group={row.citation_group.name!r} "
             f"source={row.file.source_path!r}"
         )
@@ -489,15 +483,18 @@ def add_virtual_models(
     builder: ProposalBuilder,
     *,
     new_citation_groups: dict[str, CitationGroup] | None = None,
-) -> None:
+) -> Mapping[str, ItemFile]:
     if new_citation_groups is None:
         new_citation_groups = {}
+    references: dict[str, ItemFile] = {}
     for action in plan.actions:
         context = f"line {action.recommendation.line_number} {CREATE_ITEM_FILE}"
         if action.item_file is not None:
             builder.copy(action.item_file, context=context)
+            if action.recommendation.ref is not None:
+                references[action.recommendation.ref] = action.item_file
             continue
-        builder.create(
+        item = builder.create(
             ItemFile,
             context=context,
             filename=action.recommendation.filename,
@@ -516,35 +513,16 @@ def add_virtual_models(
             end_page=action.fields.get("end_page"),
             url=action.fields.get("url"),
         )
+        item._virtual_source_path = (
+            action.source_path if action.source_path.exists() else None
+        )
+        if action.recommendation.ref is not None:
+            references[action.recommendation.ref] = item
+    return references
 
 
 def _create_item_file(values: Mapping[str, Any]) -> ItemFile:
     return ItemFile.create(**values)
-
-
-def _install_pdf(source: Path, destination: Path, expected_sha256: str) -> None:
-    if destination.exists():
-        return
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            dir=destination.parent,
-            prefix=f".{destination.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as output:
-            temporary = Path(output.name)
-            with source.open("rb") as input_file:
-                shutil.copyfileobj(input_file, output)
-            output.flush()
-            os.fsync(output.fileno())
-        if _file_digest(temporary)[1] != expected_sha256:
-            raise RecommendationError(f"copied PDF checksum mismatch for {destination}")
-        temporary.replace(destination)
-        temporary = None
-    finally:
-        if temporary is not None and temporary.exists():
-            temporary.unlink()
 
 
 def execute_plan(
@@ -552,7 +530,6 @@ def execute_plan(
     *,
     apply: bool,
     create_item_file: Callable[[Mapping[str, Any]], ItemFile] = _create_item_file,
-    install_pdf: Callable[[Path, Path, str], None] = _install_pdf,
     create_citation_group: Callable[[PlannedCitationGroup], CitationGroup] = (
         citation_group_recommendations.create_citation_group
     ),
@@ -572,17 +549,10 @@ def execute_plan(
             f"filename={action.recommendation.filename!r} "
             f"citation_group={action.citation_group.spec.name!r} "
             f"source={str(action.source_path)!r} "
-            f"destination={str(action.destination_path)!r} "
             f"sha256={action.recommendation.file.sha256}"
         )
         if not apply:
             continue
-        if not action.destination_path.exists():
-            install_pdf(
-                action.source_path,
-                action.destination_path,
-                action.recommendation.file.sha256,
-            )
         item_file = action.item_file
         if item_file is None:
             cg = action.citation_group.citation_group
@@ -597,9 +567,19 @@ def execute_plan(
                 "tags": action.tags,
                 **_expected_fields(action.fields),
             })
+        current = primary(item_file)
+        if current is None:
+            item_file.promote_file(
+                action.source_path, reason="Reviewed ItemFile intake"
+            )
+        elif (
+            (current.sha256, current.size_bytes)
+            != (action.recommendation.file.sha256, action.recommendation.file.size)
+        ):
+            raise RecommendationError(
+                "Preferred file changed since ItemFile intake planning"
+            )
         resolved.append(item_file)
-        if action.source_path.exists():
-            action.source_path.unlink()
     mode = "Applied" if apply else "Dry run"
     print(f"{mode}: {len(plan.actions)} {CREATE_ITEM_FILE} recommendation(s).")
     if not apply:

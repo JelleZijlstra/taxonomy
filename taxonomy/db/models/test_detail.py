@@ -6,7 +6,12 @@ from taxonomy.db import detail_pages
 from taxonomy.db.models import Article, ClassificationEntry, Name
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.classification_entry.ce import ClassificationEntryTag
-from taxonomy.db.models.detail import infer_detail_pages, infer_detail_pages_from_text
+from taxonomy.db.models.detail import (
+    check_detail_paraphrase,
+    infer_detail_pages,
+    infer_detail_pages_from_text,
+    paraphrase_signal,
+)
 from taxonomy.db.models.lint_types import LintResult
 from taxonomy.db.models.name import TypeTag
 from taxonomy.db.test_detail_pages import QUOTE
@@ -286,3 +291,78 @@ def test_out_of_range_donor_does_not_propagate_to_location() -> None:
     nam = Name.virtual(type_tags=(donor, target))
     assert list(infer_detail_pages(nam)) == []
     assert nam.type_tags == (donor, target)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[The epithet refers to the ship Chevert.]",
+        "[Holotype is MVZ 43025; details on p. 45]",
+        "[The author reports a single individual.]",
+        "Тип. Хранится в ГИН. Figure 25 identifies the holotype as M₁.",
+        "The list on p. 18 prints Ellobius paleotalpinus.",
+    ],
+)
+def test_paraphrase_signals(text: str) -> None:
+    assert paraphrase_signal(text) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[Probably a distinct family. Characters very imperfectly known.]",
+        "[The author reports a single individual.] @",
+        "Collected at Akyab [the epithet refers to Arakan].",
+        "[M]ontagne d'Ambre […] [catalogNumber] 123.",
+        "I hereby designate the male as lectotype.",
+        "Type species: Rhinoceros (Monocerorhinus) sondaicus.",
+    ],
+)
+def test_paraphrase_allows_source_conventions(text: str) -> None:
+    assert paraphrase_signal(text) is None
+
+
+def test_paraphrase_checks_only_quoted_fields(article: Article) -> None:
+    gloss = "The author reports a single individual."
+    tag = TypeTag.SpecimenDetail(gloss, article, page="12")
+    nam = Name.virtual(
+        type_tags=(
+            tag,
+            TypeTag.EtymologyDetail(
+                "Honoring Dr. Allen.", article, comment=gloss, translation=gloss
+            ),
+        )
+    )
+    messages = list(check_detail_paraphrase(nam))
+    assert len(messages) == 1
+    assert "SpecimenDetail" in messages[0] and "source.pdf, p. 12" in messages[0]
+    assert nam.type_tags[0] == tag
+
+    ce = ClassificationEntry.virtual(
+        article=article,
+        type_locality=gloss,
+        tags=(ClassificationEntryTag.TypeSpecimenData(gloss),),
+    )
+    messages = list(check_detail_paraphrase(ce))
+    assert len(messages) == 2
+    assert messages[0].startswith("TypeSpecimenData")
+    assert messages[1].startswith("type_locality")
+
+
+def test_occurrence_specimen_paraphrase() -> None:
+    from taxonomy.db.models.occurrence_record import (
+        OccurrenceRecord,
+        OccurrenceRecordTag,
+    )
+    from taxonomy.db.models.occurrence_record.lint import check_detail_paraphrase as check_record
+
+    gloss = "The measurement table lists nos. 103 and 104."
+    record = OccurrenceRecord.virtual(
+        tags=(
+            OccurrenceRecordTag.CommentFromDatabase(gloss),
+            OccurrenceRecordTag.SpecimenDetail(gloss),
+        )
+    )
+    (message,) = check_record(record, LintConfig())
+    assert "SpecimenDetail" in message.message
+    assert message.fix is None

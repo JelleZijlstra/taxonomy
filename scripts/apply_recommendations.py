@@ -11,9 +11,12 @@ prints the affected ClassificationEntry hierarchy, including existing ancestor e
 and proposed creations and updates, grouped by Article. ``--apply`` performs both
 post-apply cleanup and manual-review editing by default. Cleanup first runs
 noninteractive lint with autofixes across affected objects and mapped Names until
-no fixes are applied (up to 10 passes), retrying only objects with issues, applied
-fixes, or new save events. It then interactively
-resolves the objects with remaining issues;
+no fixes are applied (up to 10 passes), retrying only objects with applied
+fixes or new save events. Lint caches are retained between passes. It then interactively
+resolves the objects with remaining issues, displaying any pending manual-review notes
+before editing and omitting successfully reviewed objects from later manual review.
+In both phases, CEs are grouped by Article
+and ordered by page, preserving input order on the same page;
 use ``--no-edit-applied`` or ``--no-edit-manual`` to skip either phase. Use
 ``--edit-each`` to call ``edit()`` on every affected object during post-apply
 cleanup, after its automatic formatting and lint cleanup. Use
@@ -26,15 +29,24 @@ Rows already applied according to their guards are skipped without prompting. Ad
 ``--virtual-lint`` to construct the final proposed model states in memory and run
 advisory lint before the dry run or apply step. Use ``--virtual-lint-issues-only`` to
 run the same lint while printing only unresolved ``VIRTUAL_LINT_ISSUES``. Virtual
-lint reports progress to stderr every 1,000 objects and at each pass boundary,
+lint cannot project new rows into SQL queries. Use
+``--simulate-apply`` to apply recommendations and run noninteractive cleanup in a
+disposable SQLite snapshot, including Article/ItemFile intake on private file copies,
+then report final residual issues. This offline mode keeps the live database and
+source files unchanged and cannot be combined with application/editing.
+Virtual lint reports progress to stderr every 1,000 objects and at each pass boundary,
 including elapsed time. Flags
 compose: static review views run first, followed by the validated classification view,
 requested lint and dry-run output, application or per-row review,
 affected-object cleanup, and finally manual editing. The only incompatible pair is ``--apply`` with
 ``--review-each``, because one applies every row while the other selects a subset.
+Before ``--apply``, missing archive-backed ItemFile PDFs are fetched into the
+normal library cache when network access is available.
 Use ``--skip-invalid`` to omit whole manifest rows whose validation errors identify
 their line numbers, then rebuild and validate the remaining rows together before any
 write. Validation failures that cannot be attributed to specific lines still abort.
+A complete --apply run moves a manifest from recs/manifests/ into its archive/
+subdirectory after cleanup and manual editing. Use --keep-manifest to retain it.
 """
 
 import argparse
@@ -44,9 +56,10 @@ import sys
 import time
 import traceback
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import nullcontext
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Self, cast
 
@@ -54,9 +67,11 @@ from clirm import readonly
 
 from taxonomy import getinput
 from taxonomy.applicator import article as article_recommendations
+from taxonomy.applicator import article_pdf_backing
 from taxonomy.applicator import coverage as coverage_recommendations
 from taxonomy.applicator import generic as generic_recommendations
 from taxonomy.applicator import item_file as item_file_recommendations
+from taxonomy.applicator import library_folder as library_folder_recommendations
 from taxonomy.applicator import location as location_recommendations
 from taxonomy.applicator import proposals as virtual_proposals
 from taxonomy.applicator import staged_file as staged_file_recommendations
@@ -70,9 +85,13 @@ from taxonomy.db.models import (
     Name,
 )
 from taxonomy.db.models.base import BaseModel, LintConfig
+from taxonomy.db.models.item_file import ItemFileTag
 from taxonomy.db.models.lint_types import LintIssue, LintResult
+from taxonomy.db.models.name.page import Page, parse_page_text
+from taxonomy.recommendation_archive import ArchivePlan
 
 MAX_POST_APPLY_LINT_PASSES = 10
+MANIFEST_DIRECTORY = Path(__file__).resolve().parents[1] / "recs" / "manifests"
 
 
 class RecommendationError(Exception):
@@ -114,6 +133,11 @@ ACTION_HANDLERS = (
         "staged_file",
         frozenset(staged_file_recommendations.ALLOWED_ACTIONS),
         staged_file_recommendations.parse_recommendation,
+    ),
+    RegisteredActionHandler(
+        "library_folder",
+        frozenset(library_folder_recommendations.ALLOWED_ACTIONS),
+        library_folder_recommendations.parse_recommendation,
     ),
     RegisteredActionHandler(
         "generic",
@@ -253,6 +277,13 @@ def _declared_affected_objects(
         generic_plan = plans.generic
         location_plan = plans.location
         type_plan = plans.type_locality
+        for staged in plans.staged_file.actions:
+            if (
+                staged.recommendation.action
+                == staged_file_recommendations.ATTACH_ARTICLE_FILE
+                and staged.article is not None
+            ):
+                yield staged.article
     else:
         article_plan, generic_plan, location_plan, type_plan = plans
         item_file_plan = item_file_recommendations.RecommendationPlan((), Counter())
@@ -281,6 +312,9 @@ def _declared_affected_objects(
             )
             if generic_action.recommendation.action in {
                 generic_recommendations.MERGE_PERSON,
+                generic_recommendations.MERGE_ARTICLE,
+                generic_recommendations.CONSOLIDATE_ARTICLE_COPY,
+                generic_recommendations.MERGE_ITEM_FILE,
                 generic_recommendations.REASSIGN_PERSON_REFERENCES,
                 generic_recommendations.SYNONYMIZE_TAXON,
             }:
@@ -323,15 +357,68 @@ def _declared_affected_objects(
             yield origin_update.taxon
 
 
+@dataclass(frozen=True)
+class CleanupResult:
+    objects: tuple[BaseModel, ...]
+    remaining: tuple[tuple[BaseModel, tuple[LintResult, ...]], ...]
+    failures: tuple[str, ...]
+    fixes_applied: int
+    limit_reached: bool
+    reviewed_manual_lines: frozenset[int] = frozenset()
+
+
 def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) -> bool:
-    """Batch automatic lint before prompting for unresolved issues."""
+    return not cleanup_applied_objects(result, edit_each=edit_each).failures
+
+
+def _cleanup_order(objects: Sequence[BaseModel], indices: Iterable[int]) -> list[int]:
+    """Order CE slots by source and page, leaving other models in place."""
+    order = list(indices)
+    articles: dict[tuple[type[BaseModel], object], int] = {}
+    keys: dict[int, tuple[int, tuple[object, ...]]] = {}
+    # Use the full discovery order so article order is stable across retry passes.
+    for obj in objects:
+        if isinstance(obj, ClassificationEntry):
+            articles.setdefault(_persistent_identity(obj.article), len(articles))
+    for i in order:
+        obj = objects[i]
+        if isinstance(obj, ClassificationEntry):
+            pages = [
+                Page(page.text.split("-", 1)[0]) if page.is_range() else page
+                for page in parse_page_text(obj.page)
+                if page.text
+            ]
+            keys[i] = (
+                articles[_persistent_identity(obj.article)],
+                min((page.sort_key() for page in pages), default=(4,)),
+            )
+    entries = iter(sorted(keys, key=keys.__getitem__))
+    return [next(entries) if i in keys else i for i in order]
+
+
+def cleanup_applied_objects(
+    result: ExecutionResult,
+    *,
+    edit_each: bool = False,
+    interactive: bool = True,
+    lint_config: LintConfig = LintConfig(),
+    manual_items: tuple[ManualReviewObject, ...] = (),
+) -> CleanupResult:
+    """Share normal cleanup with isolated simulation, without simulation prompts."""
     failures: list[str] = []
+    fixes_applied = 0
+    limit_reached = False
+    manual_by_object: dict[tuple[type[BaseModel], object], list[ManualReviewObject]] = (
+        {}
+    )
+    for item in manual_items:
+        manual_by_object.setdefault(_persistent_identity(item.object), []).append(item)
+    reviewed_manual_lines: set[int] = set()
     objects = list(result.affected_objects)
     seen = {_persistent_identity(obj) for obj in objects}
     # Structured lint may create related models (notably CE materialization). Keep
     # recording during cleanup and append those models in deterministic event order.
     with AppliedObjectRecorder() as recorder:
-        cleared_models: set[type[BaseModel]] = set()
 
         def collect_discovered(extra: Iterable[BaseModel] = ()) -> None:
             for discovered in _deduplicate_objects((*recorder.objects, *extra)):
@@ -339,16 +426,6 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                 if key not in seen:
                     seen.add(key)
                     objects.append(discovered)
-                    model = type(discovered)
-                    if model not in cleared_models:
-                        model.clear_lint_caches()
-                        cleared_models.add(model)
-
-        def clear_caches() -> None:
-            cleared_models.clear()
-            for model in dict.fromkeys(type(obj) for obj in objects):
-                model.clear_lint_caches()
-                cleared_models.add(model)
 
         index = 0
         while index < len(objects):
@@ -356,13 +433,12 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
             failed: set[int] = set()
             retry = set(range(batch_start, len(objects)))
             latest_messages: dict[int, list[LintResult]] = {}
-            # A later object's fixes can resolve an earlier object's findings.
-            # Retry objects with issues or fixes, and objects saved by another
-            # object's lint. Leave clean, unchanged objects out of later passes.
+            # Retry only objects with fixes or saves during the previous pass.
+            # Keep unchanged objects' findings for the interactive phase.
             for pass_index in range(MAX_POST_APPLY_LINT_PASSES + 1):
-                clear_caches()
                 final_check = pass_index == MAX_POST_APPLY_LINT_PASSES
                 if final_check:
+                    limit_reached = True
                     print(
                         f"POST_APPLY_CLEANUP reached {MAX_POST_APPLY_LINT_PASSES} automatic lint passes; checking remaining issues"
                     )
@@ -370,18 +446,19 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                 fixes: list[LintIssue] = []
                 new_start = len(objects)
                 next_retry: set[int] = set()
-                index = batch_start
-                while index < len(objects):
-                    obj = objects[index]
-                    current_index = index
-                    index += 1
+                order = _cleanup_order(objects, range(batch_start, len(objects)))
+                position = 0
+                while position < len(order):
+                    current_index = order[position]
+                    obj = objects[current_index]
+                    position += 1
                     if current_index in failed or (
                         current_index not in retry and current_index < new_start
                     ):
                         continue
                     label = getattr(obj, type(obj).label_field, None)
                     print(
-                        f"POST_APPLY_CLEANUP {index}/{len(objects)} pass={pass_index + 1} object={type(obj).__name__}:{obj.id} label={label!r}"
+                        f"POST_APPLY_CLEANUP {batch_start + position}/{len(objects)} pass={pass_index + 1} object={type(obj).__name__}:{obj.id} label={label!r}"
                     )
                     try:
                         obj.reload()
@@ -394,7 +471,8 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                             collect_discovered((obj.mapped_name,))
                         messages = list(
                             obj.general_lint(
-                                LintConfig(
+                                replace(
+                                    lint_config,
                                     interactive=False,
                                     autofix=not final_check,
                                     fix_callback=fixes.append,
@@ -403,8 +481,7 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                         )
                         latest_messages[current_index] = messages
                         if (
-                            messages
-                            or len(fixes) != object_fix_count
+                            len(fixes) != object_fix_count
                             or recorder.event_count != object_event_count
                         ):
                             next_retry.add(current_index)
@@ -413,7 +490,17 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                         failures.append(f"{type(obj).__name__}:{obj.id}: {exc}")
                         failed.add(current_index)
                     collect_discovered()
+                    known_count = batch_start + len(order)
+                    if len(objects) > known_count:
+                        order.extend(range(known_count, len(objects)))
+                        if any(
+                            isinstance(obj, ClassificationEntry)
+                            for obj in objects[known_count:]
+                        ):
+                            order[position:] = _cleanup_order(objects, order[position:])
+                index = len(objects)
                 # Events include legacy fixes that don't use fix_callback.
+                fixes_applied += len(fixes)
                 if final_check or (not fixes and recorder.event_count == event_count):
                     break
                 retry = next_retry | {
@@ -423,32 +510,43 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
                 }
 
             pending = [
-                (objects[i], messages)
-                for i, messages in sorted(latest_messages.items())
-                if i not in failed and (messages or edit_each)
+                (objects[i], latest_messages[i])
+                for i in _cleanup_order(objects, latest_messages)
+                if i not in failed and (latest_messages[i] or edit_each)
             ]
             print(
                 f"POST_APPLY_CLEANUP objects_with_issues={sum(bool(messages) for _, messages in pending)}"
             )
+            if not interactive:
+                continue
             for obj, messages in pending:
                 try:
                     obj.reload()
+                    reviews = manual_by_object.get(_persistent_identity(obj), ())
                     if messages:
                         getinput.print_header(obj)
                         obj.display()
                         for message in messages:
                             print(message)
+                    for item in reviews:
+                        getinput.print_header(f"Manual review context: {obj}")
+                        _print_manual_review_for_edit(item)
+                    if messages:
                         obj.edit_until_clean(
-                            cfg=LintConfig(interactive=True, autofix=True)
+                            cfg=replace(lint_config, interactive=True, autofix=True)
                         )
                     if edit_each:
                         obj.edit()
                     obj.reload()
                     if not obj.is_lint_clean(
-                        cfg=LintConfig(interactive=False, autofix=False)
+                        cfg=replace(lint_config, interactive=False, autofix=False)
                     ):
                         failures.append(
                             f"{type(obj).__name__}:{obj.id} has residual lint"
+                        )
+                    else:
+                        reviewed_manual_lines.update(
+                            item.line_number for item in reviews
                         )
                 except Exception as exc:
                     traceback.print_exc()
@@ -456,12 +554,47 @@ def edit_applied_objects(result: ExecutionResult, *, edit_each: bool = False) ->
             # Objects created during editing get their own batch of automatic
             # lint after the current prompts have finished.
             collect_discovered()
-    print(
-        f"POST_APPLY_CLEANUP total={len(objects)} clean={len(objects) - len(failures)} incomplete={len(failures)}"
-    )
+    remaining: list[tuple[BaseModel, tuple[LintResult, ...]]] = []
+    if not interactive:
+        # An unchanged CE's earlier findings may have been fixed by Name lint.
+        # Recheck once, without fixes, to report the final graph, not stale messages.
+        final_cfg = replace(
+            lint_config,
+            interactive=False,
+            autofix=False,
+            structured_autofix=False,
+            fix_callback=None,
+        )
+        with BaseModel.clirm.readonly():
+            for i in _cleanup_order(objects, range(len(objects))):
+                obj = objects[i]
+                try:
+                    obj.reload()
+                    final_messages = tuple(obj.general_lint(final_cfg))
+                    if final_messages:
+                        remaining.append((obj, final_messages))
+                except Exception as exc:
+                    failures.append(
+                        f"{type(obj).__name__}:{obj.id}: final check: {exc}"
+                    )
+    if interactive:
+        print(
+            f"POST_APPLY_CLEANUP total={len(objects)} clean={len(objects) - len(failures)} incomplete={len(failures)}"
+        )
+    else:
+        print(
+            f"POST_APPLY_CLEANUP total={len(objects)} residual_objects={len(remaining)} errors={len(failures)}"
+        )
     for failure in failures:
         print(f"  INCOMPLETE {failure}")
-    return not failures
+    return CleanupResult(
+        tuple(objects),
+        tuple(remaining),
+        tuple(failures),
+        fixes_applied,
+        limit_reached,
+        frozenset(reviewed_manual_lines),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,6 +607,7 @@ class Recommendations:
     coverage_rows: tuple[coverage_recommendations.Recommendation, ...] = ()
     item_file_rows: tuple[item_file_recommendations.Recommendation, ...] = ()
     staged_file_rows: tuple[staged_file_recommendations.Recommendation, ...] = ()
+    library_folder_rows: tuple[library_folder_recommendations.Recommendation, ...] = ()
 
     @property
     def count(self) -> int:
@@ -486,6 +620,7 @@ class Recommendations:
             + len(self.coverage_rows)
             + len(self.item_file_rows)
             + len(self.staged_file_rows)
+            + len(self.library_folder_rows)
         )
 
 
@@ -501,6 +636,7 @@ Recommendation = (
     article_recommendations.Recommendation
     | item_file_recommendations.Recommendation
     | staged_file_recommendations.Recommendation
+    | library_folder_recommendations.Recommendation
     | generic_recommendations.Recommendation
     | location_recommendations.Recommendation
     | type_recommendations.Recommendation
@@ -527,6 +663,7 @@ class UnifiedRecommendationPlan:
     coverage: coverage_recommendations.RecommendationPlan
     proposals: tuple[virtual_proposals.ProposedModel, ...]
     references: Mapping[str, BaseModel]
+    library_folders: tuple[library_folder_recommendations.PlannedFolder, ...] = ()
 
 
 AnyRecommendationPlans = RecommendationPlans | UnifiedRecommendationPlan
@@ -540,6 +677,7 @@ class IndividualReviewItem:
         "article",
         "item_file",
         "staged_file",
+        "library_folder",
         "generic",
         "location",
         "type_locality",
@@ -668,6 +806,7 @@ def read_recommendations(path: Path) -> Recommendations:
     article_rows: list[article_recommendations.Recommendation] = []
     item_file_rows: list[item_file_recommendations.Recommendation] = []
     staged_file_rows: list[staged_file_recommendations.Recommendation] = []
+    library_folder_rows: list[library_folder_recommendations.Recommendation] = []
     generic_rows: list[generic_recommendations.Recommendation] = []
     location_rows: list[location_recommendations.Recommendation] = []
     type_rows: list[type_recommendations.Recommendation] = []
@@ -707,6 +846,7 @@ def read_recommendations(path: Path) -> Recommendations:
                 "article": article_rows,
                 "item_file": item_file_rows,
                 "staged_file": staged_file_rows,
+                "library_folder": library_folder_rows,
                 "generic": generic_rows,
                 "location": location_rows,
                 "type_locality": type_rows,
@@ -734,6 +874,7 @@ def read_recommendations(path: Path) -> Recommendations:
         coverage_rows,
         item_file_rows,
         staged_file_rows,
+        library_folder_rows,
     )):
         raise RecommendationError("recommendation file contains no rows")
     _validate_location_rows(location_rows)
@@ -747,6 +888,7 @@ def read_recommendations(path: Path) -> Recommendations:
         tuple(coverage_rows),
         tuple(item_file_rows),
         tuple(staged_file_rows),
+        tuple(library_folder_rows),
     )
 
 
@@ -791,6 +933,11 @@ def print_review(
     coverage_rows = tuple(
         row
         for row in recommendations.coverage_rows
+        if actions is None or row.action in actions
+    )
+    library_folder_rows = tuple(
+        row
+        for row in recommendations.library_folder_rows
         if actions is None or row.action in actions
     )
     if article_rows:
@@ -845,6 +992,20 @@ def print_review(
             print()
         print("COVERAGE ASSERTIONS")
         coverage_recommendations.print_review_table(coverage_rows)
+    if library_folder_rows:
+        if any((
+            article_rows,
+            item_file_rows,
+            staged_file_rows,
+            generic_rows,
+            location_rows,
+            type_rows,
+            taxon_rows,
+            coverage_rows,
+        )):
+            print()
+        print("LIBRARY FOLDER RECOMMENDATIONS")
+        library_folder_recommendations.print_review_table(library_folder_rows)
     if not any((
         article_rows,
         item_file_rows,
@@ -854,6 +1015,7 @@ def print_review(
         type_rows,
         taxon_rows,
         coverage_rows,
+        library_folder_rows,
     )):
         print("No recommendations match the requested actions.")
 
@@ -1301,13 +1463,17 @@ def _edit_manual_review_objects(items: tuple[ManualReviewObject, ...]) -> None:
         if index > 1:
             print()
         getinput.print_header(f"Manual review {index}/{len(items)}: {item.object}")
-        if item.family == "generic":
-            _print_generic_manual_review_for_edit(item.recommendation)
-        else:
-            _print_type_locality_manual_review_for_edit(item.recommendation)
+        _print_manual_review_for_edit(item)
         print()
         print(getinput.green(f"Opening editor for {item.object}..."))
         item.object.edit()
+
+
+def _print_manual_review_for_edit(item: ManualReviewObject) -> None:
+    if item.family == "generic":
+        _print_generic_manual_review_for_edit(item.recommendation)
+    else:
+        _print_type_locality_manual_review_for_edit(item.recommendation)
 
 
 def _all_recommendation_rows(
@@ -1318,6 +1484,7 @@ def _all_recommendation_rows(
             "article",
             "item_file",
             "staged_file",
+            "library_folder",
             "generic",
             "location",
             "type_locality",
@@ -1334,6 +1501,7 @@ def _all_recommendation_rows(
                 "article",
                 "item_file",
                 "staged_file",
+                "library_folder",
                 "generic",
                 "location",
                 "type_locality",
@@ -1346,6 +1514,7 @@ def _all_recommendation_rows(
         *(("article", row) for row in recommendations.article_rows),
         *(("item_file", row) for row in recommendations.item_file_rows),
         *(("staged_file", row) for row in recommendations.staged_file_rows),
+        *(("library_folder", row) for row in recommendations.library_folder_rows),
         *(("generic", row) for row in recommendations.generic_rows),
         *(("location", row) for row in recommendations.location_rows),
         *(("type_locality", row) for row in recommendations.type_locality_rows),
@@ -1388,6 +1557,9 @@ def _already_applied_lines(plans: AnyRecommendationPlans) -> set[int]:
     else:
         families = plans
     states: dict[int, list[bool]] = {}
+    if isinstance(plans, UnifiedRecommendationPlan):
+        for action in plans.library_folders:
+            states[action.recommendation.line_number] = [action.already_applied]
     for plan in families:
         if isinstance(plan, type_recommendations.RecommendationPlan) and (
             plan.location_tag_updates or plan.serialized_location_tag_updates
@@ -1493,6 +1665,9 @@ def _print_individual_recommendation(
     elif item.family == "staged_file":
         assert isinstance(row, staged_file_recommendations.Recommendation)
         staged_file_recommendations.print_review_table((row,))
+    elif item.family == "library_folder":
+        assert isinstance(row, library_folder_recommendations.Recommendation)
+        library_folder_recommendations.print_review_table((row,))
     elif item.family == "generic":
         assert isinstance(row, generic_recommendations.Recommendation)
         generic_recommendations.print_review_table((row,))
@@ -1701,6 +1876,11 @@ def _filter_recommendations(
             for row in recommendations.staged_file_rows
             if row.line_number in selected_lines
         ),
+        tuple(
+            row
+            for row in recommendations.library_folder_rows
+            if row.line_number in selected_lines
+        ),
     )
 
 
@@ -1766,9 +1946,13 @@ def _uses_unified_plan(recommendations: Recommendations) -> bool:
     return bool(
         recommendations.item_file_rows
         or recommendations.staged_file_rows
+        or recommendations.library_folder_rows
         or recommendations.taxon_rows
         or recommendations.coverage_rows
-        or any(row.ref is not None for row in recommendations.article_rows)
+        or any(
+            row.ref is not None or row.backing is not None
+            for row in recommendations.article_rows
+        )
         or any(row.schema_version == 2 for row in recommendations.generic_rows)
     )
 
@@ -1781,24 +1965,24 @@ def _validate_unique_intake_sources(
     seen: dict[Path, tuple[int, str]] = {}
     destinations: dict[Path, int] = {}
     actions: tuple[Any, ...] = (
-        *(action for action in article_plan.actions if action.source_path is not None),
+        *article_plan.actions,
         *item_file_plan.actions,
         *staged_file_plan.actions,
     )
     for action in actions:
         source = action.source_path
-        assert source is not None
-        resolved = source.resolve(strict=False)
         line = action.recommendation.line_number
-        previous = seen.get(resolved)
-        if previous is not None:
-            previous_line, previous_action = previous
-            raise RecommendationError(
-                f"line {line}: intake file {source} is also used by line "
-                f"{previous_line} action {previous_action}"
-            )
-        seen[resolved] = (line, action.recommendation.action)
-        for path in (action.destination_path, getattr(action, "backup_path", None)):
+        if source is not None:
+            resolved = source.resolve(strict=False)
+            previous = seen.get(resolved)
+            if previous is not None:
+                previous_line, previous_action = previous
+                raise RecommendationError(
+                    f"line {line}: intake file {source} is also used by line "
+                    f"{previous_line} action {previous_action}"
+                )
+            seen[resolved] = (line, action.recommendation.action)
+        for path in (getattr(action, "destination_path", None),):
             if path is None:
                 continue
             destination = path.resolve(strict=False)
@@ -1815,38 +1999,210 @@ def _validate_unique_intake_sources(
         )
 
 
+def _planned_item_file_volume_additions(
+    rows: Iterable[generic_recommendations.Recommendation],
+) -> dict[int, set[str]]:
+    item_rows = [
+        row
+        for row in rows
+        if row.object.model == "ItemFile"
+        and row.object.object_id is not None
+        and row.action != generic_recommendations.MANUAL_REVIEW
+    ]
+    additions: dict[int, set[str]] = {}
+    for row in item_rows:
+        if row.action != generic_recommendations.ADD_TAG or row.field != "tags":
+            continue
+        (action,) = generic_recommendations.build_plan([row]).actions
+        volumes = {
+            tag.text
+            for tag in action.new_value
+            if isinstance(tag, ItemFileTag.IFAdditionalVolume)
+            and tag not in action.old_value
+        }
+        if not volumes:
+            continue
+        item_id = action.object.id
+        if any(
+            (
+                other.object.object_id == item_id
+                and (
+                    other.action != generic_recommendations.ADD_TAG
+                    or other.field != "tags"
+                )
+            )
+            or (
+                other.target is not None
+                and other.target.model == "ItemFile"
+                and other.target.object_id == item_id
+            )
+            for other in item_rows
+        ):
+            raise RecommendationError(
+                f"line {row.line_number}: additional ItemFile volume overlaps another metadata edit"
+            )
+        additions.setdefault(item_id, set()).update(volumes)
+    return additions
+
+
 def build_plans(
     recommendations: Recommendations,
     *,
     initial_references: Mapping[str, BaseModel] | None = None,
+    backing_leases: ExitStack | None = None,
 ) -> AnyRecommendationPlans:
     # Validate every family before any executor is allowed to write.
     try:
-        article_plan = article_recommendations.build_plan(recommendations.article_rows)
+        library_folder_plan = library_folder_recommendations.build_plan(
+            recommendations.library_folder_rows
+        )
+        relocations = [
+            row
+            for row in recommendations.generic_rows
+            if row.action == generic_recommendations.RELOCATE_ARTICLE
+        ]
+        relocated_ids = {row.object.object_id for row in relocations}
+        relocated_names = {
+            name
+            for row in relocations
+            for name in (row.object.label, (row.values or {})["name"])
+        }
+        range_edit_ids = {
+            row.object.object_id
+            for row in recommendations.generic_rows
+            if row.action == generic_recommendations.SET_ARTICLE_AUXILIARY_RANGES
+        }
+        media_repair_ids = {
+            row.object.object_id
+            for row in recommendations.generic_rows
+            if row.action == "correct_article_pdf_media_type"
+        }
+        if any(
+            old.article_id in media_repair_ids
+            for row in recommendations.article_rows
+            for old in row.supersedes
+        ) or any(
+            row.article is not None and row.article.article_id in media_repair_ids
+            for row in recommendations.staged_file_rows
+        ):
+            raise RecommendationError(
+                "PDF media-type repair conflicts with Article supersession or file replacement"
+            )
+        pdf_backing_ids = {
+            identity
+            for row in recommendations.generic_rows
+            if row.action == generic_recommendations.ATTACH_ARTICLE_PDF_BACKING
+            for model, identity in article_pdf_backing.source_objects(row) | {
+                ("Article", row.object.object_id)
+            }
+            if model == "Article"
+        }
+        for part_row in recommendations.generic_rows:
+            if part_row.action == generic_recommendations.FILE_ARTICLE_PART:
+                assert part_row.match is not None
+                pdf_backing_ids.update(
+                    (part_row.object.object_id, part_row.match["parent_id"])
+                )
+        if any(
+            old.article_id in pdf_backing_ids
+            for row in recommendations.article_rows
+            for old in row.supersedes
+        ) or any(
+            row.article is not None and row.article.article_id in pdf_backing_ids
+            for row in recommendations.staged_file_rows
+        ):
+            raise RecommendationError(
+                "Article PDF backing conflicts with Article supersession or file replacement"
+            )
+        if any(
+            old.article_id in range_edit_ids
+            for row in recommendations.article_rows
+            for old in row.supersedes
+        ):
+            raise RecommendationError(
+                "Article supersession conflicts with an auxiliary PDF range edit"
+            )
+        if any(
+            row.name in relocated_names
+            or any(old.article_id in relocated_ids for old in row.supersedes)
+            for row in recommendations.article_rows
+        ) or any(
+            row.article is not None and row.article.article_id in relocated_ids
+            for row in recommendations.staged_file_rows
+        ):
+            raise RecommendationError(
+                "Article relocation conflicts with Article creation, supersession or file replacement"
+            )
+        builder = virtual_proposals.ProposalBuilder()
+        new_citation_groups: dict[str, CitationGroup] = {}
+        references: dict[str, BaseModel] = dict(initial_references or {})
         item_file_plan = item_file_recommendations.build_plan(
-            recommendations.item_file_rows,
+            recommendations.item_file_rows
+        )
+        item_references = item_file_recommendations.add_virtual_models(
+            item_file_plan, builder, new_citation_groups=new_citation_groups
+        )
+        if references.keys() & item_references.keys():
+            raise RecommendationError("duplicate ItemFile reference")
+        references.update(item_references)
+        if backing_leases is not None:
+            backing_leases.enter_context(
+                article_recommendations.prepare_item_file_backings(
+                    recommendations.article_rows, item_file_references=references
+                )
+            )
+        item_paths = {
+            action.recommendation.ref: action.source_path
+            for action in item_file_plan.actions
+            if action.recommendation.ref is not None and action.source_path.exists()
+        }
+        article_plan = article_recommendations.build_plan(
+            recommendations.article_rows,
+            item_file_references=references,
+            item_file_paths=item_paths,
+            item_file_volume_additions=(
+                _planned_item_file_volume_additions(recommendations.generic_rows)
+                if recommendations.article_rows
+                else None
+            ),
             initial_citation_groups=(
-                action.citation_group
-                for action in article_plan.actions
-                if action.citation_group is not None
+                action.citation_group for action in item_file_plan.actions
             ),
         )
         staged_file_plan = staged_file_recommendations.build_plan(
             recommendations.staged_file_rows
         )
-        replacement_ids = {
+        file_article_ids = {
             row.article.article_id
             for row in recommendations.staged_file_rows
             if row.article is not None
         }
+        attachment_names = {
+            name
+            for row in recommendations.staged_file_rows
+            if row.action == staged_file_recommendations.ATTACH_ARTICLE_FILE
+            and row.article is not None
+            for name in (row.article.name, row.article.pdf_name)
+        }
+        if any(
+            row.name in attachment_names
+            or any(old.article_id in file_article_ids for old in row.supersedes)
+            for row in recommendations.article_rows
+        ):
+            raise RecommendationError(
+                "Article intake or supersession overlaps a staged PDF attachment or replacement"
+            )
         for generic_row in recommendations.generic_rows:
-            if (
-                generic_row.object.model == "Article"
-                and generic_row.object.object_id in replacement_ids
-                and generic_row.action != "manual_review"
+            if generic_row.action != generic_recommendations.MANUAL_REVIEW and any(
+                spec is not None
+                and spec.model == "Article"
+                and (
+                    spec.object_id in file_article_ids or spec.label in attachment_names
+                )
+                for spec in (generic_row.object, generic_row.target)
             ):
                 raise RecommendationError(
-                    f"line {generic_row.line_number}: Article mutation overlaps PDF replacement"
+                    f"line {generic_row.line_number}: Article mutation overlaps staged PDF attachment or replacement"
                 )
         if (
             recommendations.article_rows
@@ -1856,10 +2212,10 @@ def build_plans(
             _validate_unique_intake_sources(
                 article_plan, item_file_plan, staged_file_plan
             )
-        if initial_references or _uses_unified_plan(recommendations):
-            builder = virtual_proposals.ProposalBuilder()
-            new_citation_groups: dict[str, CitationGroup] = {}
-            references: dict[str, BaseModel] = dict(initial_references or {})
+        use_unified_plan = bool(initial_references) or _uses_unified_plan(
+            recommendations
+        )
+        if use_unified_plan:
             article_references = article_recommendations.add_virtual_models(
                 article_plan, builder, new_citation_groups=new_citation_groups
             )
@@ -1888,7 +2244,6 @@ def build_plans(
             )
             references.update(generic_plan.references or {})
         else:
-            builder = None
             references = {}
             taxon_plan = taxon_recommendations.RecommendationPlan((), Counter(), {})
             generic_plan = generic_recommendations.build_plan(
@@ -1917,13 +2272,10 @@ def build_plans(
             recommendations.type_locality_rows,
             allowed_target_names=allowed_target_names,
         )
-        if builder is not None:
+        if use_unified_plan:
             type_recommendations.add_virtual_models(type_plan, builder)
             location_recommendations.add_virtual_models(location_plan, builder)
             generic_recommendations.add_virtual_models(generic_plan, builder)
-            item_file_recommendations.add_virtual_models(
-                item_file_plan, builder, new_citation_groups=new_citation_groups
-            )
             coverage_plan = coverage_recommendations.build_plan(
                 recommendations.coverage_rows, references=references
             )
@@ -1940,6 +2292,7 @@ def build_plans(
                 coverage_plan,
                 proposals,
                 references,
+                library_folder_plan,
             )
     except (
         generic_recommendations.RecommendationError,
@@ -1976,7 +2329,7 @@ def _line_validation_errors(exc: RecommendationError) -> dict[int, str]:
 
 
 def build_plans_skipping_invalid(
-    recommendations: Recommendations,
+    recommendations: Recommendations, *, backing_leases: ExitStack | None = None
 ) -> tuple[
     Recommendations, AnyRecommendationPlans, tuple[SkippedInvalidRecommendation, ...]
 ]:
@@ -1996,8 +2349,15 @@ def build_plans_skipping_invalid(
     while True:
         filtered = _filter_recommendations(recommendations, remaining_lines)
         try:
-            return filtered, build_plans(filtered), tuple(skipped)
+            plans = (
+                build_plans(filtered)
+                if backing_leases is None
+                else build_plans(filtered, backing_leases=backing_leases)
+            )
+            return filtered, plans, tuple(skipped)
         except RecommendationError as exc:
+            if backing_leases is not None:
+                backing_leases.close()
             reasons = _line_validation_errors(exc)
             failed_lines = sorted(remaining_lines & reasons.keys())
             if not failed_lines:
@@ -2106,26 +2466,39 @@ def execute_plans(plans: AnyRecommendationPlans, *, apply: bool) -> ExecutionRes
         if isinstance(plans, UnifiedRecommendationPlan):
             replacements: dict[int, BaseModel] = {}
             created_citation_groups: dict[str, CitationGroup] = {}
+            if plans.library_folders:
+                print("LIBRARY FOLDER PLAN")
+                library_folder_recommendations.execute_plan(
+                    plans.library_folders, apply=apply
+                )
+            if plans.item_file.action_counts:
+                print("ITEM FILE PLAN")
+                item_outputs = item_file_recommendations.execute_plan(
+                    plans.item_file,
+                    apply=apply,
+                    created_citation_groups=created_citation_groups,
+                )
+                for action, item_actual in zip(
+                    plans.item_file.actions, item_outputs, strict=apply
+                ):
+                    ref = action.recommendation.ref
+                    proposed = plans.references.get(ref) if ref is not None else None
+                    if proposed is not None:
+                        replacements[id(proposed)] = item_actual
             if plans.article.action_counts:
+                if plans.item_file.action_counts:
+                    print()
                 print("ARTICLE PLAN")
                 article_outputs = article_recommendations.execute_plan(
                     plans.article,
                     apply=apply,
                     created_citation_groups=created_citation_groups,
+                    replacements=replacements,
                 )
                 for ref, actual in article_outputs.items():
                     proposed = plans.references.get(ref)
                     if proposed is not None:
                         replacements[id(proposed)] = actual
-            if plans.item_file.action_counts:
-                if plans.article.action_counts:
-                    print()
-                print("ITEM FILE PLAN")
-                item_file_recommendations.execute_plan(
-                    plans.item_file,
-                    apply=apply,
-                    created_citation_groups=created_citation_groups,
-                )
             if plans.staged_file.action_counts:
                 if plans.article.action_counts or plans.item_file.action_counts:
                     print()
@@ -2221,7 +2594,9 @@ def execute_plans(plans: AnyRecommendationPlans, *, apply: bool) -> ExecutionRes
     )
 
 
-def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+def _run(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, backing_leases: ExitStack
+) -> None:
     manual_items: tuple[ManualReviewObject, ...] | None = None
     individual_items: tuple[IndividualReviewItem, ...] | None = None
     plans: AnyRecommendationPlans | None = None
@@ -2229,6 +2604,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     run_virtual_lint_requested = args.virtual_lint or args.virtual_lint_issues_only
     execution_result: ExecutionResult | None = None
     individual_review_aborted = False
+    archive_blocked = False
 
     def begin_output() -> None:
         nonlocal printed_output
@@ -2237,8 +2613,13 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         printed_output = True
 
     try:
+        archive = (
+            ArchivePlan.prepare(args.recommendations, MANIFEST_DIRECTORY)
+            if args.apply and not args.keep_manifest
+            else None
+        )
         recommendations = read_recommendations(args.recommendations)
-    except RecommendationError as exc:
+    except (OSError, RecommendationError) as exc:
         parser.error(str(exc))
 
     if args.review:
@@ -2258,6 +2639,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         args.review_each,
         args.edit_manual,
         args.virtual_lint_issues_only,
+        args.simulate_apply,
     ))
     needs_complete_plan = bool(
         run_dry_run
@@ -2266,6 +2648,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         or args.review_classification
         or args.review_reconciliation
         or run_virtual_lint_requested
+        or args.simulate_apply
         or args.skip_invalid
     )
     if not needs_complete_plan and not args.edit_manual:
@@ -2273,17 +2656,28 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
     try:
         if needs_complete_plan:
+            prefetch = args.apply and any(
+                row.backing for row in recommendations.article_rows
+            )
             if args.skip_invalid:
-                recommendations, plans, skipped = build_plans_skipping_invalid(
-                    recommendations
+                build = (
+                    partial(build_plans_skipping_invalid, backing_leases=backing_leases)
+                    if prefetch
+                    else build_plans_skipping_invalid
                 )
+                recommendations, plans, skipped = build(recommendations)
                 if skipped:
+                    archive_blocked = True
                     begin_output()
                     print_skipped_invalid(
                         skipped, remaining_count=recommendations.count
                     )
             else:
-                plans = build_plans(recommendations)
+                plans = (
+                    build_plans(recommendations, backing_leases=backing_leases)
+                    if prefetch
+                    else build_plans(recommendations)
+                )
         else:
             assert args.edit_manual
             try:
@@ -2350,10 +2744,20 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         begin_output()
         execute_plans(plans, apply=False)
 
+    if args.simulate_apply:
+        from taxonomy.applicator.simulation import run_simulation
+
+        begin_output()
+        try:
+            run_simulation(args.recommendations)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     if args.apply:
         assert plans is not None
         begin_output()
         execution_result = execute_plans(plans, apply=True)
+        backing_leases.close()
 
     if individual_items is not None:
         begin_output()
@@ -2417,7 +2821,17 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
     if args.edit_applied and execution_result is not None:
         begin_output()
-        if not edit_applied_objects(execution_result, edit_each=args.edit_each):
+        cleanup_result = cleanup_applied_objects(
+            execution_result, edit_each=args.edit_each, manual_items=manual_items or ()
+        )
+        if cleanup_result.reviewed_manual_lines and manual_items is not None:
+            manual_items = tuple(
+                item
+                for item in manual_items
+                if item.line_number not in cleanup_result.reviewed_manual_lines
+            )
+        if cleanup_result.failures:
+            archive_blocked = True
             print(
                 getinput.yellow(
                     "Warning: post-apply cleanup was incomplete; recommendations were already applied. Continuing."
@@ -2430,6 +2844,9 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if manual_items is not None:
         begin_output()
         _edit_manual_review_objects(manual_items)
+
+    if archive is not None and not archive_blocked:
+        archive.move("manifest")
 
 
 def main() -> None:
@@ -2446,8 +2863,14 @@ def main() -> None:
         "--apply",
         action="store_true",
         help=(
-            "write all validated recommendations, then edit affected and manual-review objects by default"
+            "write all validated recommendations, edit affected and manual-review "
+            "objects by default, then archive a completed manifest from recs/manifests"
         ),
+    )
+    parser.add_argument(
+        "--keep-manifest",
+        action="store_true",
+        help="with --apply, leave the completed manifest at its original path",
     )
     parser.add_argument(
         "--review",
@@ -2464,6 +2887,7 @@ def main() -> None:
             | article_recommendations.ALLOWED_ACTIONS
             | item_file_recommendations.ALLOWED_ACTIONS
             | staged_file_recommendations.ALLOWED_ACTIONS
+            | library_folder_recommendations.ALLOWED_ACTIONS
             | location_recommendations.ALLOWED_ACTIONS
             | type_recommendations.ALLOWED_ACTIONS
             | taxon_recommendations.ALLOWED_ACTIONS
@@ -2511,7 +2935,7 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "after successful --apply or accepted --review-each selections, run noninteractive lint with autofixes across created or modified objects and mapped Names, retrying only objects with issues or changes until no fixes are applied (up to 10 passes), then interactively resolve objects with remaining issues, including related objects created by structured lint autofixes; enabled by default with --apply"
+            "after successful --apply or accepted --review-each selections, run noninteractive lint with autofixes across created or modified objects and mapped Names, retrying only objects with applied fixes or new save events until no fixes are applied (up to 10 passes), retaining lint caches between passes, then interactively resolve objects with remaining issues, including related objects created by structured lint autofixes; enabled by default with --apply"
         ),
     )
     parser.add_argument(
@@ -2536,6 +2960,15 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--simulate-apply",
+        action="store_true",
+        help=(
+            "apply recommendations and noninteractive lint autofixes to a disposable "
+            "SQLite snapshot with private Article/ItemFile intake copies, then report "
+            "final residuals; offline, source database and files stay unchanged"
+        ),
+    )
+    parser.add_argument(
         "--skip-invalid",
         action="store_true",
         help=(
@@ -2546,6 +2979,17 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
+    if args.simulate_apply and (
+        args.apply
+        or args.review_each
+        or args.edit_manual
+        or args.edit_applied
+        or args.edit_each
+        or args.skip_invalid
+    ):
+        parser.error(
+            "--simulate-apply cannot be combined with application, editing, or --skip-invalid"
+        )
     if args.edit_manual is None:
         args.edit_manual = args.apply
     if args.edit_each and args.edit_applied is False:
@@ -2567,8 +3011,8 @@ def main() -> None:
         if args.apply or args.edit_manual or args.review_each
         else readonly()
     )
-    with context:
-        _run(args, parser)
+    with context, ExitStack() as backing_leases:
+        _run(args, parser, backing_leases)
 
 
 if __name__ == "__main__":
