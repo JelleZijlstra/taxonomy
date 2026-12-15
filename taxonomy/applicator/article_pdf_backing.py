@@ -70,7 +70,7 @@ def parse(data: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         ):
             raise generic.RecommendationError("invalid PDF segment")
         used_sources.add(segment["source"])
-    if used_sources != sources.keys():
+    if used_sources != set(sources):
         raise generic.RecommendationError("every source must supply a segment")
     return match, values
 

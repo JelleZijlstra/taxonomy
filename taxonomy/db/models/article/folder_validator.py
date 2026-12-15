@@ -533,11 +533,12 @@ class FolderValidator:
                 else:
                     if taxon != parent_taxon and not taxon.rank.is_uncomparable:
                         child_ranks[path[:-1]].add(taxon.rank)
-                    if len(path) > 1 and (
-                        parents := self._taxonomic_parent_folders(
-                            taxon, path, within_current_parent=True
-                        )
-                    ):
+                    if len(path) <= 1:
+                        continue
+                    parents = self._taxonomic_parent_folders(
+                        taxon, path, within_current_parent=True
+                    )
+                    if parents:
                         yield Finding(
                             "taxon_nesting",
                             f"{location!r} has a closer ancestor directory in this branch",

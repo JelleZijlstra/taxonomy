@@ -101,7 +101,7 @@ assert len(blocked) == 7
             sys.executable,
             "-c",
             script,
-            simulation.__file__,
+            str(simulation.__file__),
             str(root),
             str(source),
             str(database),

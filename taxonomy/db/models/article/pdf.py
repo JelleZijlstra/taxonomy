@@ -6,7 +6,7 @@ import json
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import pairwise
@@ -38,7 +38,7 @@ class PDFSource:
     @contextmanager
     def local(
         self, *, policy: DownloadPolicy | None = None, use: bool = True
-    ) -> Iterator[PDFSource]:
+    ) -> Generator[PDFSource]:
         if self.reference is None:
             yield self
         else:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -537,7 +537,7 @@ def prepare_item_file_backings(
     recommendations: Iterable[Recommendation],
     *,
     item_file_references: Mapping[str, BaseModel],
-) -> Iterator[None]:
+) -> Generator[None]:
     """Prefetch and lease archive-backed volumes through planning and application."""
     by_item: dict[ItemFile, list[int]] = {}
     for row in recommendations:
@@ -1754,6 +1754,7 @@ def execute_plan(
         if action.planned_parent_name is not None:
             parent = resolved_articles[action.planned_parent_name]
         article = action.article
+        people = []
         if article is None or action.replacement_file is not None:
             prior_authors = (
                 {_person_key(person): person for person in article.get_authors()}

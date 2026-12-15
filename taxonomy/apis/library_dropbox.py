@@ -263,7 +263,7 @@ class DropboxBackup:
             if not exc.error.is_invalid_async_job_id():
                 raise
             # Reconcile destinations instead of polling an expired ID forever.
-            return ["Dropbox batch job ID unavailable"] * len(requests)
+            return ["Dropbox batch job ID unavailable" for _ in requests]
         if result.is_in_progress():
             return None
         if not result.is_complete():

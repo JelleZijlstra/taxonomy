@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import groupby
@@ -67,7 +67,7 @@ class Backup(Protocol):
 
 
 @contextmanager
-def configured_catalog(*, writable: bool = False) -> Iterator[Catalog]:
+def configured_catalog(*, writable: bool = False) -> Generator[Catalog]:
     """Catalog access needs no cache, provider credentials, or storage configuration."""
     catalog = Catalog.open(config.get_options().db_filename, writable=writable)
     try:
@@ -227,7 +227,7 @@ class Library:
         self.operations.organize()
 
     @contextmanager
-    def migration_operations(self) -> Iterator[None]:
+    def migration_operations(self) -> Generator[None]:
         self.organize_operations()
         self._migration_operations = [
             (path, data)
@@ -251,7 +251,7 @@ class Library:
         policy: DownloadPolicy = DownloadPolicy.LOCAL_ONLY,
         use: bool = True,
         legacy: Path | None = None,
-    ) -> Iterator[Path]:
+    ) -> Generator[Path]:
         def download(target: Path) -> None:
             self.reader().download(
                 reference, target, min_free_bytes=self.cache.min_free_bytes
@@ -279,7 +279,7 @@ class Library:
         policy: DownloadPolicy = DownloadPolicy.LOCAL_ONLY,
         use: bool = True,
         legacy: Path | None = None,
-    ) -> Iterator[PDFSource]:
+    ) -> Generator[PDFSource]:
         from taxonomy.db.models.article.pdf import PDFSource
 
         with self.local_file(
@@ -300,7 +300,7 @@ class Library:
         *,
         policy: DownloadPolicy = DownloadPolicy.LOCAL_ONLY,
         use: bool = True,
-    ) -> Iterator[PDFSource]:
+    ) -> Generator[PDFSource]:
         from taxonomy.db.models.article.pdf import PDFSource
 
         with tempfile.TemporaryDirectory() as directory:
@@ -373,6 +373,7 @@ class Library:
         selection: PDFReference | None = None,
     ) -> None:
         with self.local_file(reference, policy=policy, legacy=legacy) as path:
+            ranges: tuple[tuple[int, int | None], ...] = ()
             if selection is not None:
                 ranges = (
                     (selection.start_page, selection.end_page),
@@ -952,7 +953,7 @@ def restore_checkpoint(
 
 
 @contextmanager
-def configured_library(*, writable: bool = False) -> Iterator[Library]:
+def configured_library(*, writable: bool = False) -> Generator[Library]:
     options = config.get_options()
     validate_options(options)
     catalog = Catalog.open(options.db_filename, writable=writable)
