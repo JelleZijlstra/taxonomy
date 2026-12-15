@@ -44,7 +44,10 @@ Two digitized notebooks in the Smithsonian Institution Archives document the tri
   [12–13 June entries](https://www.biodiversitylibrary.org/page/48287043) record leaving
   Roswell at 8:30 a.m., reaching “Block ranch” at 7:40 p.m., and a barometric elevation
   reading of 5,500 feet. The next morning's heading is “June 13. Block Ranch”, with a
-  camp reading of 5,450 feet.
+  camp reading of 5,450 feet. The same notebook also names Cedar Point. On the
+  [return journey](https://www.biodiversitylibrary.org/page/54361266) on 16 June, Bailey
+  recorded [“Cedar Point – 5200”](https://www.biodiversitylibrary.org/page/48287045),
+  250–300 feet below his two readings at Block Ranch.
 
 ## Historical maps and gazetteer records
 
@@ -67,6 +70,21 @@ near 33.712° N, 105.416° W. This is 56 miles from Roswell and at about 5942 fe
 is a less likely candidate for Bailey's collecting site. Block Ranch may have been a
 larger operation that included the camp where Bailey collected.
 
+The
+[USGS Arabela map of 2020](https://prd-tnm.s3.amazonaws.com/StagedProducts/Maps/USTopo/PDF/NM/NM_Arabela_20200110_TM_geo.pdf)
+shows **Las Palas Spring**, supporting the reading “Las Palas” in the diary. The
+[mapped spring](https://www.anyplaceamerica.com/directory/nm/lincoln-county-35027/springs/las-palas-spring-1985396/)
+is 5.7 miles nearly due south of Armstrong Ranch in a straight line. Bailey's twenty
+miles refer to the route up the gulch to the ranches at the base of the mountain, not a
+direct measurement to the spring.
+
+The elevations are harder to reconcile. At 5,653 feet, the mapped spring is only 227
+feet higher than Armstrong Ranch. Bailey's readings indicate a rise of 1,150 feet on
+[13 June](https://www.biodiversitylibrary.org/page/48287044) (5,450 to 6,600 feet) and a
+descent of 1,000 feet on [16 June](https://www.biodiversitylibrary.org/page/48287045)
+(6,200 to 5,200 feet). The readings at the mountain camp alone varied by 400 feet. It is
+not clear that the mapped spring marks the site of the old ranch.
+
 ## Assessment
 
 1. The type catalogue explicitly ties the holotype to Cedar Point, citing the field
@@ -79,8 +97,9 @@ larger operation that included the camp where Bailey collected.
    with **Cedar Point**.
 
 Armstrong Ranch is therefore the best specific candidate found, approximately **33.6648°
-N, 105.2030° W**. It falls within [Frey's (1996:20)](/a/34097) township range, and its
-elevation is compatible with Bailey's barometric readings. A calculation from central
+N, 105.2030° W**. It falls within [Frey's (1996:20)](/a/34097) township range. Its
+elevation is close to the morning reading at Block Ranch, but the variation in Bailey's
+readings makes this weak evidence for the identification. A calculation from central
 Roswell places it about 43 miles west-northwest in a straight line; this is only a rough
 correspondence with the historical forty-mile journey.
 
