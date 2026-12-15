@@ -15,7 +15,7 @@ import sqlite3
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
@@ -30,7 +30,14 @@ from .references import (
     verify,
 )
 
-_local = threading.local()
+
+class _CacheState(threading.local):
+    def __init__(self) -> None:
+        self.connections: dict[Path, sqlite3.Connection] = {}
+        self.leases: dict[Path, dict[str, int]] = {}
+
+
+_local = _CacheState()
 
 
 @functools.cache
@@ -120,7 +127,7 @@ class Cache:
         return None
 
     @contextmanager
-    def review(self, reference: FileRef) -> Iterator[Path]:
+    def review(self, reference: FileRef) -> Generator[Path]:
         path = self.peek(reference)
         if path is not None and path.is_file():
             verify(path, reference)
@@ -134,7 +141,7 @@ class Cache:
         raise NotAvailableOffline(reference.sha256)
 
     @contextmanager
-    def read_cached_pdf(self, reference: FileRef) -> Iterator[Path | None]:
+    def read_cached_pdf(self, reference: FileRef) -> Generator[Path | None]:
         """Borrow a verified local PDF without changing the shared cache."""
         if reference.media_type != "application/pdf":
             yield None
@@ -143,7 +150,7 @@ class Cache:
             yield path
 
     @contextmanager
-    def read_cached_file(self, reference: FileRef) -> Iterator[Path | None]:
+    def read_cached_file(self, reference: FileRef) -> Generator[Path | None]:
         """Borrow verified local bytes without changing the shared cache."""
         lock_path = self.root / "cache.lock"
         self.check_path(lock_path)
@@ -161,11 +168,8 @@ class Cache:
             yield path
 
     @contextmanager
-    def locked(self) -> Iterator[sqlite3.Connection]:
+    def locked(self) -> Generator[sqlite3.Connection]:
         root = self.root.resolve()
-        if not hasattr(_local, "connections"):
-            _local.connections = {}
-            _local.leases = {}
         with _mutex(root):
             if root in _local.connections:
                 yield _local.connections[root]
@@ -180,7 +184,7 @@ class Cache:
                     del _local.leases[root]
 
     @contextmanager
-    def _locked(self) -> Iterator[sqlite3.Connection]:
+    def _locked(self) -> Generator[sqlite3.Connection]:
         self.root.mkdir(parents=True, exist_ok=True)
         self.check_path(self.root / "cache.sqlite3")
         self.check_path(self.root / "cache.lock")
@@ -334,7 +338,7 @@ class Cache:
         legacy: Path | None = None,
         evictable: bool | None = None,
         cache_only: bool = False,
-    ) -> Iterator[Path]:
+    ) -> Generator[Path]:
         with self.locked() as db:
             leases = _local.leases[self.root.resolve()]
             leases[reference.sha256] = leases.get(reference.sha256, 0) + 1
@@ -368,7 +372,7 @@ class Cache:
         legacy: Path | None = None,
         evictable: bool | None = None,
         cache_only: bool = False,
-    ) -> Iterator[Path]:
+    ) -> Generator[Path]:
         with self.locked() as db:
             path = self.path(reference)
             self.check_path(path)

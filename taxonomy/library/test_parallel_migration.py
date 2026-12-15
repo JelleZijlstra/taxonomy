@@ -411,12 +411,12 @@ def test_worker_clients_are_private_reused_and_closed(
             self.calls = 0
             instances.append(self)
 
-        def upload(self, ref: FileRef, path: Path) -> str:
+        def upload(self, reference: FileRef, path: Path) -> str:
             assert threading.get_ident() == self.owner and not self.closed
             self.calls += 1
             if self.owner != coordinator and self.calls == 1:
                 barrier.wait(timeout=10)
-            return super().upload(ref, path)
+            return super().upload(reference, path)
 
         def close(self) -> None:
             assert not self.closed
@@ -431,10 +431,10 @@ def test_worker_clients_are_private_reused_and_closed(
             self.calls = 0
             instances.append(self)
 
-        def upload(self, ref: FileRef, path: Path) -> dict[str, str]:
+        def upload(self, reference: FileRef, path: Path) -> dict[str, str]:
             assert threading.get_ident() == self.owner and not self.closed
             self.calls += 1
-            return super().upload(ref, path)
+            return super().upload(reference, path)
 
         def close(self) -> None:
             assert not self.closed
@@ -443,8 +443,8 @@ def test_worker_clients_are_private_reused_and_closed(
     library = Library(
         catalog,
         Cache(tmp_path / "state", min_free_bytes=0),
-        archive_factory=Archive,
-        backup_factory=Backup,
+        archive_factory=lambda: Archive(),
+        backup_factory=lambda: Backup(),
     )
     run(library, manifest, tmp_path, workers=2)
     worker_archives = [

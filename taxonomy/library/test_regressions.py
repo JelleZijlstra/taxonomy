@@ -697,6 +697,7 @@ def test_search_hit_keeps_source_from_the_same_query(
     from taxonomy import search
 
     db = sqlite3.connect(":memory:")
+    assert search.__doc__ is not None
     db.executescript(search.__doc__.split("Schema for the database:", 1)[1])
     monkeypatch.setattr(search, "get_database", lambda: db)
     old = PDFReference(reference(b"old scan"), 2, 4)
@@ -1081,7 +1082,7 @@ def test_migration_resolves_only_manifest_dependents(
     parent.get_children = lambda: [child, grandchild]  # overlapping dependency paths
     child.get_children = lambda: [grandchild]
     item_article = article(4)
-    item = SimpleNamespace(
+    item: Any = SimpleNamespace(
         id=1,
         clirm_table_name="item_file",
         is_virtual=False,

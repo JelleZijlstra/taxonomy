@@ -98,7 +98,7 @@ def test_repair_dry_run_apply_preview_and_retry(
     generic.execute_plan(plan, apply=False)
     assert library.catalog.connection.serialize() == before
     assert all(p.read_bytes() == b for p, b in files.items())
-    assert {p for p in library.cache.root.rglob("*") if p.is_file()} == files.keys()
+    assert {p for p in library.cache.root.rglob("*") if p.is_file()} == set(files)
     builder = ProposalBuilder()
     generic.add_virtual_models(plan, builder)
     proposed = builder.replacement(article)

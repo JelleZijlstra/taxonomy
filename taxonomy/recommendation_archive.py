@@ -52,8 +52,7 @@ class ArchivePlan:
                     if destination.is_symlink() or not destination.samefile(source):
                         continue
                 source.unlink()
+                print(f"Archived {kind}: {destination}")
                 break
         except OSError as exc:
             print(getinput.yellow(f"Warning: could not archive {source}: {exc}"))
-        else:
-            print(f"Archived {kind}: {destination}")

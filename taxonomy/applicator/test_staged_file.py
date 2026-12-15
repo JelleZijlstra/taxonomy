@@ -160,7 +160,7 @@ def test_attach_article_file_with_interrupted_index(
             pdf.new_page().insert_text((36, 36), "Verified first page")
             pdf.save(source)
         original = source.read_bytes()
-        row = _row(original) | {
+        row: dict[str, Any] = _row(original) | {
             "action": "attach_article_file",
             "article": {"id": article.id, "name": article.name, "path": None},
             "destination_folder": "Kansas",

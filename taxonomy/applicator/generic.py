@@ -1317,7 +1317,8 @@ def _validate_create_invariants(
         page = values.get("page")
         parts = list(parse_page_text(page)) if isinstance(page, str) else []
         if (
-            not parts
+            not isinstance(page, str)
+            or not parts
             or any(not part.text or list(part.lint()) for part in parts)
             or ", ".join(map(str, parts)) != page
             or any(char in page for char in "\r\n")
