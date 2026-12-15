@@ -89,10 +89,10 @@ support assignment to Oca. A later analysis of retroviral insertions placed Port
 at the base of a group including both Iberian lineages
 ([Rivas-Carrillo et al., 2018: fig. 2](/a/73053)).
 
-[Haeckel (1870: 130–131)](https://archive.org/details/bub_gb_MlDY6ihUjtIC/page/n169/mode/2up)
-named and described the Porto Santo rabbit as _Lepus huxleyi_ in the second German
-edition of his _Natürliche Schöpfungsgeschichte_, four years before the date given by
-the [Mammal Diversity Database](https://www.mammaldiversity.org/taxon/1007060/).
+[Haeckel (1870: 130–131)](/a/80824) named and described the Porto Santo rabbit as _Lepus
+huxleyi_ in the second German edition of his _Natürliche Schöpfungsgeschichte_, four
+years before the date given by the
+[Mammal Diversity Database](https://www.mammaldiversity.org/taxon/1007060/).
 [Miller (1912)](/a/5948) found that the small, dark Porto Santo rabbits resembled
 Mediterranean rabbits. Their differences from English rabbits may partly reflect the
 distinct Iberian origins of the two populations.
