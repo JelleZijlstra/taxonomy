@@ -399,6 +399,7 @@ def test_named_after_optional_on_linked_unavailable_names(
     nam.species_name_complex = SpeciesNameComplex.virtual(
         kind=SpeciesNameKind.patronym_masculine
     )
+    assert nam.original_citation is not None
     if evidence:
         nam.type_tags = (  # type: ignore[assignment]
             TypeTag.EtymologyDetail("Named for Example", nam.original_citation),
@@ -421,6 +422,7 @@ def test_named_after_still_required_for_independent_patronyms(
     nam.species_name_complex = SpeciesNameComplex.virtual(
         kind=SpeciesNameKind.patronym_masculine
     )
+    assert nam.original_citation is not None
     nam.type_tags = (  # type: ignore[assignment]
         TypeTag.EtymologyDetail("Named for Example", nam.original_citation),
     )
@@ -795,6 +797,7 @@ def test_recent_original_derived_tags_require_evidence(
         get_type_tag_requiredness(nam, tag_cls, cfg=EXPERIMENTAL).requiredness
         is without_evidence
     )
+    assert nam.original_citation is not None
     nam.type_tags = (  # type: ignore[assignment]
         TypeTag.NoSpecimen(nam.original_citation),
         TypeTag.NoEtymology(nam.original_citation),
@@ -816,6 +819,7 @@ def test_historical_patronyms_still_require_etymology(
     nam = make_name(year="1850")
     monkeypatch.setattr(Article, "id", property(lambda _: 70_000))
     nam.species_name_complex = SpeciesNameComplex.virtual(kind=kind)
+    assert nam.original_citation is not None
     nam.type_tags = (TypeTag.CitationDetail("Evidence", nam.original_citation),)  # type: ignore[assignment]
     assert any(
         "missing required type tag EtymologyDetail" in str(issue)

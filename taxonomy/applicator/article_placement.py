@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -183,7 +183,7 @@ def validate_rows(rows: Iterable[generic.Recommendation]) -> None:
             )
 
 
-def _find(name: str) -> list[BaseModel]:
+def _find(name: str) -> list[Article]:
     return list(Article.select().filter(Article.name == name))
 
 
@@ -247,7 +247,7 @@ def stage_simulation_launchers(
 def _check(
     row: generic.Recommendation,
     article: Article,
-    find: Callable[[str], list[BaseModel]],
+    find: Callable[[str], Sequence[BaseModel]],
 ) -> bool:
     assert row.match is not None and row.values is not None
     before = (row.match["name"], row.match["path"])
@@ -301,7 +301,7 @@ def _check(
 def plan(
     row: generic.Recommendation,
     article: Article,
-    find: Callable[[str], list[BaseModel]],
+    find: Callable[[str], Sequence[BaseModel]],
 ) -> generic.PlannedAction:
     applied = _check(row, article, find)
     assert row.match is not None and row.values is not None
@@ -341,7 +341,7 @@ def execute(
     planned: generic.PlannedAction,
     *,
     apply: bool,
-    find: Callable[[str], list[BaseModel]] = _find,
+    find: Callable[[str], Sequence[BaseModel]] = _find,
 ) -> None:
     row = planned.recommendation
     assert row.match is not None and row.values is not None

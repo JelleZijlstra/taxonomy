@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -277,7 +277,7 @@ def install_worker_guards(root: Path) -> list[str]:
 @contextmanager
 def isolated_intake(
     plans: AnyRecommendationPlans, root: Path
-) -> Iterator[AnyRecommendationPlans]:
+) -> Generator[AnyRecommendationPlans]:
     """Run ordinary intake on copies, resolving installed files inside the worker."""
     from scripts.apply_recommendations import UnifiedRecommendationPlan
 

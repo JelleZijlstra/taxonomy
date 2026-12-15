@@ -2786,7 +2786,8 @@ def test_replacement_action_registration_and_interactions(
         lambda _rows: staged_file.RecommendationPlan((), Counter()),
     )
     with pytest.raises(
-        apply_recommendations.RecommendationError, match="overlaps PDF replacement"
+        apply_recommendations.RecommendationError,
+        match="overlaps staged PDF attachment or replacement",
     ):
         apply_recommendations.build_plans(parsed)
 

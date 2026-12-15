@@ -114,20 +114,28 @@ def build_report(article: models.Article, *, extract: bool) -> dict[str, Any]:
     file_path: Path | None = None
     text_path: Path | None = None
     remote_source = None
+    archived = False
 
     if file_article is None:
         warnings.append("No file-backed Article occurs in the parent chain.")
     else:
         source = file_article.get_pdf_source()
-        remote_source = (
-            source.reference.file
-            if source is not None and source.reference
-            else primary(file_article)
-        )
+        if source is not None and source.reference is not None:
+            files = source.reference.files()
+            archived = all(file.version_id for file in files)
+            if len(files) == 1:
+                remote_source = files[0]
+            else:
+                warnings.append(
+                    "This PDF is assembled from multiple files and has no single path or checksum."
+                )
+        else:
+            remote_source = primary(file_article)
+            archived = bool(remote_source and remote_source.version_id)
         if remote_source:
             with configured_library() as library:
                 file_path = library.cache.peek(remote_source)
-        else:
+        elif source is None or source.reference is None:
             file_path = source.path if source is not None else file_article.get_path()
         text_path = config.get_options().pdf_text_path / f"{file_article.id}.txt"
         if remote_source is None and file_path is not None and not file_path.exists():
@@ -171,7 +179,7 @@ def build_report(article: models.Article, *, extract: bool) -> dict[str, Any]:
         "parent_chain": [article_summary(item) for item in chain],
         "file": {
             "sha256": remote_source.sha256 if remote_source else None,
-            "archived": bool(remote_source and remote_source.version_id),
+            "archived": archived,
             "article_id": file_article.id if file_article is not None else None,
             "article_name": file_article.name if file_article is not None else None,
             "path": str(file_path) if file_path is not None else None,

@@ -845,7 +845,7 @@ class Lint(Generic[ModelT]):
             if obj.id not in mapping:
                 return
             my_keys = set(dupe_keys(obj))
-            for key, message, others in mapping[obj.id]:
+            for key, _, others in mapping[obj.id]:
                 if key not in my_keys:
                     continue
                 # Recheck in case information has changed

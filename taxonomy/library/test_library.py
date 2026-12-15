@@ -296,6 +296,7 @@ def test_read_fallback_holds_shared_lease_without_initializing_cache(
     with shared.read_cached_pdf(ref) as pdf_path:
         assert (pdf_path is not None) == (media_type == "application/pdf")
 
+    path = shared.path(ref)
     path.chmod(0o644)
     path.write_bytes(b"corrupt")
     with pytest.raises(IntegrityError), private.review(ref):

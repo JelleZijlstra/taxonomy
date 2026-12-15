@@ -29,7 +29,7 @@ def test_fix_lint_report_rechecks_only_reported_objects(
         models.Region: {1: clean, 2: dirty},
         models.Collection: {1: other},
     }
-    remaining = {dirty, other}
+    remaining: set[models.BaseModel] = {dirty, other}
     checked: list[models.BaseModel] = []
     edited: list[models.BaseModel] = []
     fetched: list[tuple[type[models.BaseModel], int]] = []
