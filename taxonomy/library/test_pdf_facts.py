@@ -1,7 +1,7 @@
 """PDF lint caching, using only temporary databases, PDFs and fake downloads."""
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -55,11 +55,11 @@ def remote(
     )
 
     @contextmanager
-    def configured_catalog(*, writable: bool = False) -> Iterator[Catalog]:
+    def configured_catalog(*, writable: bool = False) -> Generator[Catalog]:
         yield Catalog(catalog.connection, writable=writable)
 
     @contextmanager
-    def configured_library() -> Iterator[Library]:
+    def configured_library() -> Generator[Library]:
         yield library
 
     monkeypatch.setattr(pdf_facts, "configured_catalog", configured_catalog)

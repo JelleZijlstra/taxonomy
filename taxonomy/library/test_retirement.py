@@ -1,7 +1,7 @@
 """Bulk retirement tests: all files/providers/catalogs are isolated fakes."""
 
 import errno
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -355,7 +355,7 @@ def test_cli_preview_never_applies(
     write_json(path, plan)
 
     @contextmanager
-    def configured(*, writable: bool = False) -> Iterator[Library]:
+    def configured(*, writable: bool = False) -> Generator[Library]:
         assert not writable
         yield library
 

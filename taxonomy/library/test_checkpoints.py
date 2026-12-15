@@ -320,7 +320,8 @@ def test_pdf_facts_checkpoint_and_recovery_compatibility(
     facts = json.dumps(
         {"version": 1, "readable": True, "page_count": 2, "first_page_link": None}
     )
-    catalog.save_pdf_facts(ref.sha256, facts)
+    with catalog.transaction():
+        catalog.save_pdf_facts(ref.sha256, facts)
     if legacy:
         catalog.connection.execute("ALTER TABLE library_file DROP COLUMN pdf_facts")
     base = tmp_path / "base.sqlite3"

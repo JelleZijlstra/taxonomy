@@ -5,7 +5,7 @@ import os
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -183,7 +183,7 @@ class Catalog:
             self.connection.execute(f"PRAGMA busy_timeout={timeout}")
 
     @contextmanager
-    def transaction(self) -> Iterator[None]:
+    def transaction(self) -> Generator[None]:
         if not self.writable:
             raise PermissionError("Read-only library catalog")
         if self.connection.in_transaction:

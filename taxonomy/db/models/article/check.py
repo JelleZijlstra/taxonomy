@@ -9,10 +9,10 @@ import subprocess
 import tempfile
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from taxonomy import config, getinput, uitools
 from taxonomy.command_set import CommandSet
@@ -96,7 +96,7 @@ def check_new(*, fast: bool = True, profile: bool = False) -> None:
 
 
 @contextmanager
-def _profile_lines() -> Iterator[None]:
+def _profile_lines() -> Generator[None]:
     try:
         from line_profiler import LineProfiler
     except ImportError as exc:
@@ -111,7 +111,7 @@ def _profile_lines() -> Iterator[None]:
             # Profile the code behind cache decorators.
             super().add_function(inspect.unwrap(func))
 
-    profiler = IntakeProfiler()
+    profiler = cast(type[LineProfiler], IntakeProfiler)()
     for module in (models.article, intake, service):
         profiler.add_module(module, scoping_policy="descendants")
     profiler.add_function(folder_validator.get_validator)

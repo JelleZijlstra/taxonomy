@@ -335,6 +335,7 @@ def test_legacy_search_opens_only_indexed_bytes_and_ranges(
     library: ItemFile, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     db = sqlite3.connect(":memory:")
+    assert search.__doc__ is not None
     db.executescript(search.__doc__.split("Schema for the database:", 1)[1])
     monkeypatch.setattr(search, "get_database", lambda: db)
     backend = Mock(
@@ -369,6 +370,7 @@ def test_legacy_reindex_rejects_pdf_changed_during_extraction(
     library: ItemFile, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db = sqlite3.connect(":memory:")
+    assert search.__doc__ is not None
     db.executescript(search.__doc__.split("Schema for the database:", 1)[1])
     monkeypatch.setattr(search, "get_database", lambda: db)
     art = make_article(library)

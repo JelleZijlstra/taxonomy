@@ -369,10 +369,8 @@ def test_apply_prepares_existing_item_files_before_any_executor(
     catalog = Mock(spec=Catalog)
     catalog.backup.return_value = None
     library = Library(catalog, cache, archive=archive)
+    filler = replace(cold, sha256=hashlib.sha256(b"filler").hexdigest(), size_bytes=6)
     if online:
-        filler = replace(
-            cold, sha256=hashlib.sha256(b"filler").hexdigest(), size_bytes=6
-        )
         with cache.acquire(
             warm, lambda target: target.write_bytes(contents[warm.sha256])
         ):

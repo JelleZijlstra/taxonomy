@@ -119,7 +119,7 @@ def test_unique_matching_record_can_follow_wrong_first_hit(
     cg = group("Journal of Heredity")
     (issue,) = lint.populate_abbreviated_title.linter(cg, LintConfig())
     assert isinstance(issue, LintIssue) and issue.fix is not None
-    assert len(cg.tags) == 0
+    assert tuple(cg.tags) == ()
     issue.fix.apply()
     assert cg.tags == (T.AbbreviatedTitle("J Hered"),)
 
