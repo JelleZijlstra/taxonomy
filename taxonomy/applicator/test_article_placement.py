@@ -167,7 +167,6 @@ def test_cli_registration_review_and_virtual_preview(
 def test_cli_rejects_create_colliding_with_relocation(
     article: Article, tmp_path: Path
 ) -> None:
-    data = row_data(article)
     # A reference Article has no extension and no intake file.
     article.name = "Mammalia Europe-review"
     data = row_data(article)
@@ -213,6 +212,7 @@ def test_apply_launchers_redirects_and_retry(
     launcher = Launcher(uuid, 42)
     assert article.path is not None
     old = write(tmp_path, Path(article.path) / (article.name + ".taxonomy"), launcher)
+    assert data["values"]["path"] is not None
     target = tmp_path / data["values"]["path"] / (data["values"]["name"] + ".taxonomy")
     if collision:
         write(tmp_path, target.relative_to(tmp_path), Launcher(uuid, 43))
@@ -352,6 +352,7 @@ def test_guarded_move_uses_observed_launcher_and_creates_folder(
     data["values"]["name"] = article.name
     data["match"]["launcher"] = {"folder": "Observed", "catalog_uuid": catalog_uuid}
     source = write(tmp_path, Path("Observed") / f"{article.name}.taxonomy", launcher)
+    assert data["values"]["path"] is not None
     target = tmp_path / data["values"]["path"] / source.name
     row = generic.parse_recommendation(data, 1)
     plan = build(data, article).actions[0]

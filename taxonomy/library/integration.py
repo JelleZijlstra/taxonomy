@@ -1,7 +1,7 @@
 """Model bridge with storage-independent metadata reads and explicit file access."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -30,7 +30,7 @@ def primary(obj: Any) -> FileRef | None:
 @contextmanager
 def local_path(
     obj: Any, *, policy: DownloadPolicy = DownloadPolicy.LOCAL_ONLY, use: bool = True
-) -> Iterator[Path]:
+) -> Generator[Path]:
     reference = primary(obj)
     if reference is None:
         yield obj.get_path()
@@ -49,7 +49,7 @@ def review_path(obj: Any) -> Path:
 
 
 @contextmanager
-def review_local_path(obj: Any) -> Iterator[Path]:
+def review_local_path(obj: Any) -> Generator[Path]:
     """Read for planning without initializing the cache or recording usage."""
     reference = primary(obj)
     if reference is None:

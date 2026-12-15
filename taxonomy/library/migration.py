@@ -6,7 +6,7 @@ import mimetypes
 import shutil
 import time
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
@@ -442,9 +442,11 @@ def _apply_manifest(
 
         def sources() -> Iterator[tuple[FileRef, Path]]:
             for group in groups.values():
+                registered = None
                 for row, ref, source, existing in group:
                     operation, registered = prepare(row, ref, source, existing)
                     operations[row["owner"], row["id"]] = operation
+                assert registered is not None
                 yield registered, group[0][2]
 
         def complete(reference: FileRef) -> None:
@@ -554,7 +556,7 @@ def _retirement_owner(
 @contextmanager
 def retire_copies(
     library: Library, reference: FileRef, launcher_root: Path
-) -> Iterator[Callable[[Path], None]]:
+) -> Generator[Callable[[Path], None]]:
     """Retire copies of one file with shared remote checks and one cache lease."""
     verified_receipt: dict[str, str] | None = None
     with ExitStack() as cache_lease:

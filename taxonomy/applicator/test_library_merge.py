@@ -50,7 +50,7 @@ def pair(
         integration, "primary", lambda obj: FileRef("a" * 64, 42, "application/pdf")
     )
     monkeypatch.setattr(model, "reload", lambda self: self)
-    return tuple(objects)
+    return objects[0], objects[1]
 
 
 def row(source: Any, target: Any) -> dict[str, Any]:

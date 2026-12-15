@@ -50,6 +50,7 @@ def test_fix_folders(monkeypatch: pytest.MonkeyPatch, queue: str) -> None:
     nofile = make_article("NOFILE")
     unbacked = make_article(None, kind=ArticleKind.reference)
     query = Mock()
+    query.filter.return_value = query
     query.order_by.return_value = [
         root,
         ignored,
@@ -124,6 +125,7 @@ def test_fix_folders_ignore_lint_prompts_for_comment(
         folder_validator.Finding("region_mismatch", "Geography needs review")
     ]
     query = Mock()
+    query.filter.return_value = query
     query.order_by.return_value = [art]
     answers = Mock(side_effect=["lint", "i"])
     comment_prompt = Mock(return_value=comment)
@@ -158,6 +160,7 @@ def test_fix_folders_skips_stale_suggestion_after_callback(
         folder_validator.Finding("folder_too_broad", "Move to Mus", (("Mus",),))
     ]
     query = Mock()
+    query.filter.return_value = query
     query.order_by.return_value = [art]
     change_folder = Mock(side_effect=lambda: setattr(art, "path", "Other"))
     monkeypatch.setattr(Article, "select_valid", lambda: query)

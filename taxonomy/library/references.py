@@ -294,7 +294,7 @@ class MultiPDFReference:
         return MultiPDFReference(tuple(segments))
 
 
-type PDFBacking = PDFReference | MultiPDFReference
+PDFBacking = PDFReference | MultiPDFReference
 
 
 def decode_pdf_backing(value: str) -> PDFBacking:

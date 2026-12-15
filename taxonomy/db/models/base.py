@@ -202,7 +202,7 @@ class BaseModel(Model):
         super().__init_subclass__()
         if "call_sign_field" not in cls.__dict__ and hasattr(cls, "label_field"):
             cls.call_sign_field = cls.label_field
-        if hasattr(cls, "call_sign"):
+        if "call_sign" in cls.__dict__:
             BaseModel.call_sign_to_model[cls.call_sign] = cls
         cls._name_to_derived_field = {field.name: field for field in cls.derived_fields}
         for field in cls.derived_fields:
