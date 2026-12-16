@@ -625,3 +625,41 @@ def test_location_detail_cleanup_requires_nonempty_text_and_whole_prefix_word(
 
     assert issues == []
     assert tags == [unlinked]
+
+
+def test_genus_source_absence_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    name, ce = _models(monkeypatch)
+    name.group = Group.genus
+    name.type_tags = ()  # type: ignore[assignment]
+    ce.rank = Rank.genus
+    ce.type_locality = None
+    ce.tags = (  # type: ignore[assignment]
+        ClassificationEntryTag.NoLocation,
+        ClassificationEntryTag.NoSpecimen,
+        ClassificationEntryTag.NoEtymology,
+    )
+    monkeypatch.setattr(Name, "get_mapped_classification_entry", lambda _: None)
+    _apply(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG))
+    assert list(name.type_tags) == [TypeTag.NoEtymology(ce.article)]
+    assert list(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG)) == []
+
+
+def test_same_locality_from_species_and_synonym_keeps_both_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name, ce = _models(monkeypatch)
+    synonym = ClassificationEntry.virtual(
+        article=ce.article,
+        parent=ce,
+        rank=Rank.synonym_species,
+        mapped_name=name,
+        type_locality=ce.type_locality,
+        citation=None,
+        tags=(),
+    )
+    monkeypatch.setattr(Name, "get_classification_entries", lambda _: [ce, synonym])
+    monkeypatch.setattr(Name, "get_mapped_classification_entry", lambda _: None)
+    _apply(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG))
+    assert len(name.type_tags) == 2
+    assert list(type_tags.check_type_tags_for_name.linter(name, _CFG)) == []
+    assert list(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG)) == []

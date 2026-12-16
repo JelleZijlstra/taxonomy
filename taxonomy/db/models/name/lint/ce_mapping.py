@@ -24,6 +24,7 @@ from taxonomy.db.models.name.name import (
     TypeTag,
 )
 from taxonomy.db.models.name.page import parse_page_text
+from taxonomy.db.models.name.required_fields import TYPE_TAGS_BY_GROUP
 
 from .base import LINT
 from .helpers import has_classification, resolve_usage
@@ -244,9 +245,14 @@ def infer_tags_from_mapped_entries(nam: Name, cfg: LintConfig) -> Iterable[LintR
     inferred_absences = set(tag_name.type_tags)
     for ce in ces:
         for tag_type, ce_tag in SOURCE_ABSENCE_TAG_TO_CE_TAG.items():
+            if ce_tag not in ce.tags:
+                continue
+            allowed_groups = TYPE_TAGS_BY_GROUP.get(tag_type)
+            if allowed_groups is not None and tag_name.group not in allowed_groups:
+                continue
             # Name tag lint removes absences contradicted by source quotations.
             # Do not recreate those tags from a stale CE assertion on every pass.
-            if ce_tag in ce.tags and not any(
+            if not any(
                 tag.source == ce.article
                 for tag in tag_name.get_tags(
                     tag_name.type_tags, SOURCE_ABSENCE_TAG_TO_DETAIL_TAG[tag_type]

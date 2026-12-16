@@ -532,6 +532,21 @@ def _check_designation_type_tag(
     return [tag]
 
 
+def _can_merge_location_details(
+    left: TypeTag.LocationDetail, right: TypeTag.LocationDetail  # type: ignore[name-defined]
+) -> bool:
+    # Distinct CEs independently supply the same quotation. Only a parent
+    # already covers its subspecies in infer_tags_from_mapped_entries.
+    a, b = left.classification_entry, right.classification_entry
+    return (
+        a is None
+        or b is None
+        or a == b
+        or (a.rank is Rank.subspecies and a.parent == b)
+        or (b.rank is Rank.subspecies and b.parent == a)
+    )
+
+
 def _check_all_type_tags(
     tag: TypeTag, nam: Name, cfg: LintConfig, by_type: TagsByType
 ) -> Generator[LintResult, None, Sequence[TypeTag]]:
@@ -648,6 +663,7 @@ def _check_all_type_tags(
                     and other_tag is not tag
                     and other_tag.source == tag.source
                     and other_tag.text == tag.text
+                    and _can_merge_location_details(tag, other_tag)
                 ):
                     obviating_location_tag = other_tag
                     break

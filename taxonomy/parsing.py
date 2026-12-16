@@ -548,7 +548,7 @@ hungarian_family_name_pattern = hungarian_family_name.compile()
 
 special_collection = OneOf.from_strs(["in situ", "lost", "untraced", "multiple"])
 personal_collection = family_name + L(" collection")
-institutional_collection = upper + OneOrMore(upper | lower)
+institutional_collection = upper + OneOrMore(upper | lower) + ZeroOrMore(digit)
 collection = special_collection | personal_collection | institutional_collection
 collection_pattern = collection.compile()
 
