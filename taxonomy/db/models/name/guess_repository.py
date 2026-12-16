@@ -56,11 +56,11 @@ except ImportError:
             score *= params.country_boost
         if nam1.citation_group == nam2.citation_group:
             score *= params.cg_boost
-        overlapping_authors = sum(1 for aut in nam1.authors if aut in nam2.authors)
-        total_authors = len(nam1.authors) + len(nam2.authors) - overlapping_authors
-        overlap_prop = overlapping_authors / total_authors
-        if overlap_prop > 0:
-            score *= overlap_prop * params.author_boost
+        # Match repoguess: equal lists (including two empty ones) or any shared author.
+        if nam1.authors == nam2.authors or any(
+            author in nam2.authors for author in nam1.authors
+        ):
+            score *= params.author_boost
         year_difference = abs(nam1.year - nam2.year)
         score *= (1 / (params.year_factor**year_difference)) * params.year_boost
         return score
