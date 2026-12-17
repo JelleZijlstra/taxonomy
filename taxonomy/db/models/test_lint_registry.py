@@ -441,7 +441,7 @@ def test_required_subcode_reports_ambiguous_or_uncoded_legacy_ignore(
 
 
 def test_partial_or_disabled_lint_preserves_subcode_ignores() -> None:
-    tags = [
+    tags: list[FakeIgnore] = [
         FakeIgnore("partial"),
         FakeIgnore("partial:volume"),
         FakeIgnore("disabled:title"),

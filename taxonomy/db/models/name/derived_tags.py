@@ -303,7 +303,7 @@ def extract_organ(text: str) -> list[Evidence[TypeTag.Organ]]:  # type: ignore[n
         return []
     # Extract complete, simple preparation clauses. Merely mentioning a skull
     # measurement or a skin colour does not establish a preserved preparation.
-    result = []
+    result: list[Evidence[TypeTag.Organ]] = []  # type: ignore[name-defined]
     for clause in re.split(r"[.;]", text):
         clause = clause.strip()
         if re.search(

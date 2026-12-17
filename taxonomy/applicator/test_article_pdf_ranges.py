@@ -21,7 +21,7 @@ def article_and_backing(
     item = ItemFile.virtual(filename="Volume.pdf")
     item._clirm_virtual_values["id"] = 1470
     file = FileRef("a" * 64, 100, file_id=64878)
-    backing = [PDFReference(file, 71, 187, BEFORE)]
+    backing: list[PDFReference] = [PDFReference(file, 71, 187, BEFORE)]
     article = Article.virtual(
         name="Mammalia Egypt Fayum Oligocene (Schlosser 1911)",
         kind=ArticleKind.reference,

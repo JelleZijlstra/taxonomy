@@ -1202,7 +1202,7 @@ def get_filtered_possible_mapped_names(
     ce: ClassificationEntry, *, resolve_variants: bool = True
 ) -> Iterable[Name]:
     seen_names = set()
-    candidates = []
+    candidates: list[CandidateName] = []
     for nam_or_pair in get_possible_mapped_names(ce):
         if isinstance(nam_or_pair, tuple):
             nam, metadata = nam_or_pair
