@@ -204,7 +204,7 @@ def upsheet(
         choice = getinput.choose_one_by_name(
             choices, allow_empty=False, history_key="overall_choice"
         )
-        updates_to_make = []
+        updates_to_make: list[gspread.cell.Cell] = []
         for diff in group:
             should_edit_sheet = False
             should_edit_db = False

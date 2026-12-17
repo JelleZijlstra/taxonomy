@@ -115,7 +115,7 @@ def test_journal_specific_cleanup_uses_noninteractive_citation_group_lookup(
         get_tag=lambda tag_cls: None,
         is_year_in_range=lambda year: None,
     )
-    target = object()
+    target = CitationGroup.virtual(name="Annals and Magazine of Natural History")
     article = cast(
         Article,
         SimpleNamespace(
