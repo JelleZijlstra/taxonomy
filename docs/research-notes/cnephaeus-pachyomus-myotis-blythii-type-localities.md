@@ -94,12 +94,17 @@ Zoological specimens associated with Boys include:
   "India, Boys. 48, 2, 1, 35", _K. trilineata_ from "India, Nepaul. Boys. 48, 2, 1, 29",
   and _Kachuga dentata_ from "India. Capt. Boys. 48, 2, 1, 37". Others appear on pp. 7,
   75, 76, 78, 88.
-- The type specimen of _Felis ornata_ Gray, 1830. The 1830 publication was merely a
-  plate, but [Pocock (1951:123)](/a/35408) gives the type as BMNH 48.8.14.3 from
-  "Nusserabad, Rajputana (Capt. W. J. E. Boys)". This indicates the specimen was
-  catalogued at the BMNH in 1848. I currently cite this name as being from 1830, but the
-  plate itself indicates it was published May 1, 1829. Boys was at Nusseerabad in 1830,
-  but I found no evidence so far placing him there in 1829 or earlier.
+- A skin of _Felis ornata_ Gray, 1830. [Pocock (1951:123)](/a/35408) lists BMNH
+  48.8.14.3 from "Nusserabad, Rajputana (Capt. W. J. E. Boys)" as the type.
+  [Gray (1867:401–402)](https://archive.org/download/biostor-109068/biostor-109068.pdf#page=11)
+  described the British Museum specimen from Boys under this name, citing his earlier
+  [plate 2](https://www.biodiversitylibrary.org/page/45959736). But
+  [Gray (1869:36)](https://upload.wikimedia.org/wikipedia/commons/a/a8/Catalogue_of_carnivorous%2C_pachydermatous%2C_and_edentate_Mammalia_in_the_British_museum_%28IA_cu31924024782652%29.pdf#page=48)
+  distinguished the single half-grown specimen bought at the sale of Boys's collection
+  from the animal in the plate. He wrote that the figure was "taken from a larger and
+  brighter specimen". Gray gave no registration number. It is therefore doubtful that
+  the Boys skin was the animal figured. The date printed on the plate (1 May 1829) is
+  not evidence that Boys had collected at Nusseerabad by then.
 - Three bats, the holotypes of _Vespertilio caliginosus_, _Scotophilus pachyomus_, and
   _Vespertilio blythii_, that reached Tomes by the late 1850s, at least in part by way
   of Warwick. Only _blythii_ is associated with a specific locality: Nassenabad.
@@ -135,7 +140,7 @@ distributions and Boys's association with specimens from several localities.
   current catalogue metadata for the _pachyomus_ and _blythii_ types.
 - NHM Data Portal record for
   [BMNH 1848.8.14.3](https://data.nhm.ac.uk/api/3/action/datastore_search?resource_id=05ff2255-c38a-40c9-b657-4ccb55ab2feb&q=1848.8.14.3),
-  current catalogue metadata for the _Felis ornata_ type.
+  current catalogue metadata for the skin listed by Pocock.
 - [Gray (1873)](/a/57431), British Museum reptile hand-list with additional Boys/Boyes
   turtle specimens from India and Nepal.
 - [Anderson (1881)](/a/69773), Calcutta museum catalogue recording _Nyctinomus plicatus_
