@@ -19,7 +19,9 @@ operations are `set`, `add`, and `remove`. Use `remove_raw` only to recover an A
 containing one exact malformed serialized tag that ordinary decoding cannot load. Supply
 that exact list as `raw_value`; it must be the first change to that field, and the
 remaining field must decode successfully. Follow it with an ordinary `add` when moving
-the information to the correct tag field or ADT class.
+the information to the correct tag field or ADT class. For a single byline substitution,
+use [`replace_author`](models/article.md#reassigning-one-author) with complete ordered
+snapshots.
 
 ## Values, references, and examples
 

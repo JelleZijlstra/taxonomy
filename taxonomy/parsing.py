@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import partial
@@ -339,38 +340,19 @@ spanish_family_name = (
     + spanish_names
     + Optional(L(" ") + spanish_second_name)
 )
-vietnamese_name = (latin_upper | C(["Đ"])) + OneOrMore(
-    OneOf.from_strs(
-        unicode_range("a", "z")
-        | {
-            "ý",
-            "ỗ",
-            "ễ",
-            "ớ",
-            "ê",
-            "đ",
-            "ọ",
-            "ũ",
-            "ă",
-            "ơ",
-            "ư",
-            "ạ",
-            "ả",
-            "ấ",
-            "ầ",
-            "ẩ",
-            "ẫ",
-            "ậ",
-            "ắ",
-            "ằ",
-            "ẳ",
-            "ặ",
-            "á",
-            "à",
-            "ế",
-        }
-    )
+# Each Vietnamese vowel can carry any of the six tones.
+vietnamese_letters = (
+    unicode_range("a", "z")
+    | {"đ"}
+    | {
+        unicodedata.normalize("NFC", vowel + tone)
+        for vowel in "aăâeêioôơuưy"
+        for tone in ("", "\u0300", "\u0301", "\u0309", "\u0303", "\u0323")
+    }
 )
+vietnamese_name = C(
+    sorted(letter.upper() for letter in vietnamese_letters)
+) + OneOrMore(C(sorted(vietnamese_letters)))
 vietnamese_given_names = (
     vietnamese_name + ZeroOrMore(L(" ") + vietnamese_name) + Optional(L(" ") + initials)
 )

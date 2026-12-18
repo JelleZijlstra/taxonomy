@@ -252,6 +252,42 @@ redirect, and search index against the installed bytes. The intake copy stays av
 for the library's verified archive cleanup. Use `--review --dry-run --simulate-apply`
 before application.
 
+## Reassigning one author
+
+Use schema version 2 `update_object` with the `replace_author` operation on
+`Article.author_tags` to separate two people whose papers have been assigned to one
+Person. Provide the complete ordered byline in both snapshots. Only one position may
+change. The planner rejects duplicate authors, changes in length and bylines that match
+neither snapshot. The executor rechecks the byline before writing.
+
+For example, this change replaces the second author with a Person created earlier in the
+manifest.
+
+```json
+{
+  "operation": "replace_author",
+  "field": "author_tags",
+  "old_value": [
+    [2, 10],
+    [2, 11],
+    [2, 12]
+  ],
+  "new_value": [
+    [2, 10],
+    {
+      "tag": "Author",
+      "arguments": {
+        "person": { "model": "Person", "ref": "field_author", "label": "Nguyễn" }
+      }
+    },
+    [2, 12]
+  ]
+}
+```
+
+Check any Names attributed to the work separately. For two records of the same
+individual, see [Person merges](person.md).
+
 ## Author references
 
 A `create_article` recommendation can declare a `ref` on an author, alongside either

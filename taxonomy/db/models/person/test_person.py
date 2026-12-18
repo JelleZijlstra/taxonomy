@@ -48,6 +48,15 @@ def test_vietnamese_name_components() -> None:
     assert person.taxonomic_authority() == "Nguyen"
 
 
+def test_vietnamese_native_spelling() -> None:
+    assert parsing.matches_grammar("Trần", parsing.vietnamese_family_name_pattern)
+    assert parsing.matches_grammar("Anh Đức", parsing.vietnamese_given_names_pattern)
+    assert parsing.matches_grammar("Ứng", parsing.vietnamese_family_name_pattern)
+    assert parsing.matches_grammar("Ánh", parsing.vietnamese_given_names_pattern)
+    assert not parsing.matches_grammar("đức", parsing.vietnamese_given_names_pattern)
+    assert not parsing.matches_grammar("ĐỨC", parsing.vietnamese_given_names_pattern)
+
+
 def test_vietnamese_citation_uses_middle_initial() -> None:
     article = Mock()
     article.get_authors.return_value = [_vietnamese_person()]

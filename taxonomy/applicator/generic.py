@@ -536,7 +536,14 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
                     f"line {line_number}: change {index} must be an object"
                 )
             operation = change.get("operation")
-            if operation not in {"set", "add", "remove", "remove_raw", "normalize"}:
+            if operation not in {
+                "set",
+                "add",
+                "remove",
+                "remove_raw",
+                "normalize",
+                "replace_author",
+            }:
                 raise RecommendationError(
                     f"line {line_number}: change {index} has unsupported operation "
                     f"{operation!r}"
@@ -545,8 +552,14 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
                 raise RecommendationError(
                     f"line {line_number}: change {index} requires field"
                 )
-            if operation == "set":
+            if operation in {"set", "replace_author"}:
                 required = {"old_value", "new_value"}
+                if operation == "replace_author" and (
+                    object_spec.model != "Article" or change["field"] != "author_tags"
+                ):
+                    raise RecommendationError(
+                        f"line {line_number}: replace_author requires Article.author_tags"
+                    )
             elif operation == "remove_raw":
                 required = {"raw_value"}
                 raw_value = change.get("raw_value")
@@ -999,9 +1012,9 @@ def _format_update_change(
 ) -> str:
     operation = cast(str, change["operation"])
     field_name = cast(str, change["field"])
-    if operation == "set":
+    if operation in {"set", "replace_author"}:
         return (
-            f"set {field_name}: {_format_manifest_value(change['old_value'])} -> "
+            f"{operation} {field_name}: {_format_manifest_value(change['old_value'])} -> "
             f"{_format_manifest_value(change['new_value'])}"
         )
     if operation == "remove_raw":
@@ -2579,23 +2592,38 @@ def build_plan(
                         if field_key in planned_values
                         else getattr(obj, field_name)
                     )
-                    if operation == "set":
-                        if isinstance(field, ADTField):
+                    if operation in {"set", "replace_author"}:
+                        if operation == "set" and isinstance(field, ADTField):
                             raise RecommendationError(
                                 f"change {index}: set does not replace ADT fields"
                             )
-                        old_value = _decode_field_value(
+                        old_value = _decode_complete_field_value(
                             field,
                             change["old_value"],
                             context=f"{model.__name__}.{field_name} old_value",
                             references=references,
                         )
-                        new_value = _decode_field_value(
+                        new_value = _decode_complete_field_value(
                             field,
                             change["new_value"],
                             context=f"{model.__name__}.{field_name} new_value",
                             references=references,
                         )
+                        if operation == "replace_author":
+                            if (
+                                len(old_value) != len(new_value)
+                                or sum(
+                                    a != b
+                                    for a, b in zip(old_value, new_value, strict=True)
+                                )
+                                != 1
+                                or len(set(new_value)) != len(new_value)
+                                or len(set(old_value)) != len(old_value)
+                            ):
+                                raise RecommendationError(
+                                    f"change {index}: replace_author requires one "
+                                    "substitution without duplicate authors"
+                                )
                         if _values_equal(actual, new_value):
                             change_applied = True
                         elif _values_equal(actual, old_value):
@@ -2605,7 +2633,7 @@ def build_plan(
                                 f"change {index}: field {field_name!r} is neither "
                                 "the snapshotted old value nor the recommended new value"
                             )
-                        if not change_applied:
+                        if not change_applied and operation == "set":
                             check_unique_assignment(
                                 model, obj, identity, field_name, new_value
                             )
@@ -3559,6 +3587,15 @@ def execute_plan(
             if row.action == UPDATE_OBJECT:
                 for operation, field_name, old_value, new_value in planned.changes:
                     new_value = _replace_created_models(new_value, replacements)
+                    if operation == "replace_author" and getattr(
+                        obj, field_name
+                    ) not in (
+                        _replace_created_models(old_value, replacements),
+                        new_value,
+                    ):
+                        raise RecommendationError(
+                            "Article byline changed after planning"
+                        )
                     if operation in {"add", "remove", "normalize"}:
                         new_value = _compose_tag_edit(
                             obj,

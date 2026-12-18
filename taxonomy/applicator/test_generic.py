@@ -444,6 +444,96 @@ def test_create_object_review_omits_empty_values_and_keeps_falsey_scalars(
     assert "    - field: volume=False" in output
 
 
+def _author_change(before: str, after: str) -> dict[str, object]:
+    def tags(names: str) -> list[dict[str, object]]:
+        return [
+            {
+                "tag": "Author",
+                "arguments": {
+                    "person": {"model": "Person", "ref": name, "label": name}
+                },
+            }
+            for name in names
+        ]
+
+    return {
+        **_common(recommendations.UPDATE_OBJECT, "author_tags"),
+        "schema_version": 2,
+        "object": {"model": "Article", "id": 41, "label": "Study.pdf"},
+        "changes": [{
+            "operation": "replace_author",
+            "field": "author_tags",
+            "old_value": tags(before),
+            "new_value": tags(after),
+        }],
+    }
+
+
+def test_replace_author_preserves_position_and_retries(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from taxonomy.db.models.person import AuthorTag
+
+    people = {name: Person.virtual(family_name=name) for name in "ABCD"}
+    article = Article.virtual(
+        name="Study.pdf",
+        author_tags=tuple(AuthorTag.Author(people[name]) for name in "ABC"),
+    )
+    row = recommendations.parse_recommendation(_author_change("ABC", "ADC"), 1)
+
+    def plan() -> recommendations.RecommendationPlan:
+        return recommendations.build_plan(
+            [row], initial_references=people, get_object=lambda _model, _id: article
+        )
+
+    recommendations.print_review_table([row])
+    assert "replace_author" in capsys.readouterr().out
+    first = plan()
+    recommendations.execute_plan(first, apply=False)
+    assert [tag.person.family_name for tag in article.author_tags or ()] == list("ABC")
+    recommendations.execute_plan(first, apply=True)
+    assert [tag.person.family_name for tag in article.author_tags or ()] == list("ADC")
+    assert plan().actions[0].already_applied
+    article.author_tags = tuple(reversed(article.author_tags or ()))
+    with pytest.raises(
+        recommendations.RecommendationError, match="changed after planning"
+    ):
+        recommendations.execute_plan(first, apply=True)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "message"),
+    [
+        ("ABC", "BAC", "one substitution"),
+        ("ABC", "AC", "one substitution"),
+        ("ABC", "AAC", "duplicate"),
+        ("ACB", "ADB", "neither"),
+    ],
+)
+def test_replace_author_rejects_unsafe_changes(
+    before: str, after: str, message: str
+) -> None:
+    from taxonomy.db.models.person import AuthorTag
+
+    people = {name: Person.virtual(family_name=name) for name in "ABCD"}
+    article = Article.virtual(
+        name="Study.pdf",
+        author_tags=tuple(AuthorTag.Author(people[name]) for name in "ABC"),
+    )
+    row = recommendations.parse_recommendation(_author_change(before, after), 1)
+    with pytest.raises(recommendations.RecommendationError, match=message):
+        recommendations.build_plan(
+            [row], initial_references=people, get_object=lambda _model, _id: article
+        )
+
+
+def test_replace_author_requires_article() -> None:
+    data = _author_change("ABC", "ADC")
+    data["object"] = {"model": "Person", "id": 41, "label": "Test"}
+    with pytest.raises(recommendations.RecommendationError, match="requires Article"):
+        recommendations.parse_recommendation(data, 1)
+
+
 def test_schema_v2_update_object_applies_multiple_guarded_changes() -> None:
     location = _make_location(latitude=None)
     row = recommendations.parse_recommendation(
