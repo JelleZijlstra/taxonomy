@@ -74,8 +74,8 @@ _Pygoderma bilabiatum_ in November 2009.
 
 Zyskowski also collected the two bats with the preceding field numbers, F 6932
 ([YPM MAM 014621](https://www.gbif.org/occurrence/1039527803)) and F 6933
-([YPM MAM 014631](https://www.gbif.org/occurrence/1039518776)), on 26 June.
-Yale assigns all three to the same locality,
+([YPM MAM 014631](https://www.gbif.org/occurrence/1039518776)), on 26 June. Yale assigns
+all three to the same locality,
 [MAM.02533](https://peabody.collections.yale.edu/view/place/4501c564-acf5-4da8-9ed5-5f875a0d451a).
 The coordinates given for all three in GBIF (1.9624, -55.93) are about 200 m from the
 base camp at Mamia Pakoro airstrip described by
@@ -85,16 +85,16 @@ uncertainty radius of 1851 m, inferred in 2024. The locality is thus plausible, 
 coordinates need not refer to the precise capture site.
 
 Yale gives a weight of 20.1 g and a wingspan of 32.5 cm for YPM MAM 014625. Two days
-earlier Zyskowski collected a bat identified as _Ametrida centurio_ 2 km southeast
-of the airstrip
+earlier Zyskowski collected a bat identified as _Ametrida centurio_ 2 km southeast of
+the airstrip
 ([YPM MAM 014590](https://peabody.collections.yale.edu/view/object/ba53f7d5-2468-4043-a4ae-92d6e0c646d8),
 F 7937). It weighed 7.0 g and had a wingspan of 21.5 cm.
 
 The weight of YPM MAM 014625 is consistent with _Pygoderma_.
 [Zortéa (2007: 108, 120)](https://pos.uel.br/biologicas/wp-content/uploads/2021/06/Morcegos_do_Brasil.pdf#page=109)
 gives 15–22 g for _Pygoderma_, compared with 8.0 g for males and 12.6 g for females of
-_Ametrida_. Two characters to check on YPM MAM 014625 are the length of the forearm
-and the fold of the upper lip present in _Pygoderma_ but absent in _Ametrida_
+_Ametrida_. Two characters to check on YPM MAM 014625 are the length of the forearm and
+the fold of the upper lip present in _Pygoderma_ but absent in _Ametrida_
 ([Cláudio et al., 2020: 17](https://doi.org/10.3897/zoologia.37.e36514)).
 
 This record could establish the species' occurrence in Suriname if verified directly. It
