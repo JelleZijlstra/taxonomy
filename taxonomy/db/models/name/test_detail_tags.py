@@ -644,9 +644,9 @@ def test_genus_source_absence_tags(monkeypatch: pytest.MonkeyPatch) -> None:
     assert list(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG)) == []
 
 
-def test_same_locality_from_species_and_synonym_keeps_both_sources(
+def _models_with_synonym(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+) -> tuple[Name, ClassificationEntry, ClassificationEntry]:
     name, ce = _models(monkeypatch)
     synonym = ClassificationEntry.virtual(
         article=ce.article,
@@ -659,7 +659,36 @@ def test_same_locality_from_species_and_synonym_keeps_both_sources(
     )
     monkeypatch.setattr(Name, "get_classification_entries", lambda _: [ce, synonym])
     monkeypatch.setattr(Name, "get_mapped_classification_entry", lambda _: None)
+    return name, ce, synonym
+
+
+def test_same_locality_from_species_and_synonym_keeps_both_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name, _, _ = _models_with_synonym(monkeypatch)
     _apply(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG))
     assert len(name.type_tags) == 2
     assert list(type_tags.check_type_tags_for_name.linter(name, _CFG)) == []
     assert list(ce_mapping.infer_tags_from_mapped_entries.linter(name, _CFG)) == []
+
+
+@pytest.mark.parametrize("species_page", [None, "12"])
+def test_unlinked_locality_page_does_not_spread_to_other_entries(
+    monkeypatch: pytest.MonkeyPatch, species_page: str | None
+) -> None:
+    name, ce, synonym = _models_with_synonym(monkeypatch)
+    unlinked = TypeTag.LocationDetail("Locality", ce.article, page="12")
+    species_tag = unlinked.replace(classification_entry=ce, page=species_page)
+    synonym_tag = unlinked.replace(classification_entry=synonym, page=None)
+    name.type_tags = (species_tag, unlinked, synonym_tag)  # type: ignore[assignment]
+
+    issues = type_tags.check_type_tags_for_name.linter(name, _CFG)
+    _apply(issue for issue in issues if not isinstance(issue, str))
+
+    expected = (
+        (species_tag, unlinked, synonym_tag)
+        if species_page is None
+        else (species_tag, synonym_tag)
+    )
+    assert name.type_tags == expected
+    assert list(type_tags.check_type_tags_for_name.linter(name, _CFG)) == []
