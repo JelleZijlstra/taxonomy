@@ -848,3 +848,30 @@ def test_higher_validity(monkeypatch: pytest.MonkeyPatch) -> None:
         assert mdd_names._higher_name_rank(123, validity) is Rank.family
     assert mdd_names._higher_name_rank(123, "tribe") is Rank.tribe
     assert mdd_names._higher_name_rank(123, "unknown") is None
+
+
+@pytest.mark.parametrize("status", [Status.nomen_dubium, Status.species_inquirenda])
+def test_doubtful_subspecies_keeps_valid_species(status: Status) -> None:
+    genus = Taxon.virtual(
+        rank=Rank.genus, valid_name="Cuon", base_name=Name.virtual(status=Status.valid)
+    )
+    species = Taxon.virtual(
+        rank=Rank.species,
+        valid_name="Cuon alpinus",
+        base_name=Name.virtual(status=Status.valid),
+        parent=genus,
+    )
+    doubtful = Taxon.virtual(
+        rank=Rank.subspecies, base_name=Name.virtual(status=status), parent=species
+    )
+    assert (
+        mdd_names.get_mdd_like_species_name(Name.virtual(taxon=doubtful))
+        == "Cuon alpinus"
+    )
+    unplaced = Taxon.virtual(
+        rank=Rank.species, base_name=Name.virtual(status=status), parent=genus
+    )
+    assert (
+        mdd_names.get_mdd_like_species_name(Name.virtual(taxon=unplaced))
+        == "Cuon incertae_sedis"
+    )

@@ -80,21 +80,27 @@ def resolve_hesp_id(hesp_id_str: str) -> int | None:
     return None
 
 
-def get_mdd_like_species_name(name: Name) -> str:
-    if name.taxon.base_name.status is not Status.valid:
-        try:
-            genus = name.taxon.parent_of_rank(Rank.genus)
-        except ValueError:
-            return "incertae_sedis incertae_sedis"
-        else:
-            if genus.base_name.status is Status.valid:
-                return f"{genus.valid_name} incertae_sedis"
-            else:
-                return "incertae_sedis incertae_sedis"
+def _valid_species(taxon: Taxon) -> Taxon | None:
+    # A dubious subspecies can still have an unambiguous species assignment.
     try:
-        return name.taxon.parent_of_rank(Rank.species).valid_name
+        species = taxon.parent_of_rank(Rank.species)
     except ValueError:
+        return None
+    return species if species.base_name.status is Status.valid else None
+
+
+def get_mdd_like_species_name(name: Name) -> str:
+    if species := _valid_species(name.taxon):
+        return species.valid_name
+    if name.taxon.base_name.status is Status.valid:
         return ""
+    try:
+        genus = name.taxon.parent_of_rank(Rank.genus)
+    except ValueError:
+        genus = None
+    if genus is not None and genus.base_name.status is Status.valid:
+        return f"{genus.valid_name} incertae_sedis"
+    return "incertae_sedis incertae_sedis"
 
 
 SYNONYM_VALIDITIES = {"synonym", "name_combination", "variant_spelling", "reranking"}
@@ -668,11 +674,8 @@ def get_hesp_row(
         row["Hesp_genus"] = "incertae_sedis"
     else:
         row["Hesp_genus"] = "NA"
-    try:
-        species = taxon.parent_of_rank(Rank.species)
-    except ValueError:
-        species = None
-    if species is None or species.base_name.status is not Status.valid:
+    species = _valid_species(taxon)
+    if species is None:
         row["Hesp_specificEpithet"] = "incertae_sedis"
     else:
         row["Hesp_specificEpithet"] = species.base_name.root_name

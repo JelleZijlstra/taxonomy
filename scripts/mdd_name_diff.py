@@ -143,23 +143,6 @@ def root_name_matches(name: Name, mdd_root_name: str) -> bool:
     return False
 
 
-def get_mdd_like_species_name(name: Name) -> str:
-    if name.taxon.base_name.status is not Status.valid:
-        try:
-            genus = name.taxon.parent_of_rank(Rank.genus)
-        except ValueError:
-            return "incertae_sedis incertae_sedis"
-        else:
-            if genus.base_name.status is Status.valid:
-                return f"{genus.valid_name} incertae_sedis"
-            else:
-                return "incertae_sedis incertae_sedis"
-    try:
-        return name.taxon.parent_of_rank(Rank.species).valid_name
-    except ValueError:
-        return ""
-
-
 def get_original_name_from_mdd(row: dict[str, str]) -> str:
     if original_combination := row["MDD_original_combination"]:
         if "_" not in original_combination:
@@ -465,7 +448,7 @@ def run(
                     mdd_species = (
                         f"{mdd_row['MDD_genus']} {mdd_row['MDD_specificEpithet']}"
                     )
-                    hesp_species = get_mdd_like_species_name(name)
+                    hesp_species = mdd_names.get_mdd_like_species_name(name)
                     if mdd_species != hesp_species:
                         distance = Levenshtein.distance(hesp_species, mdd_species)
                         single_row["species_status"] = (
