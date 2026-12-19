@@ -97,6 +97,14 @@ and a tarsus of 7.9 mm. For comparison, these are the means and ranges in mm fro
 | _minutoides_  | 62.7 (51–73)   | 47.3 (41–59) | 9.7 (8–13)  | 12.42 (8–14)   |
 | _musculoides_ | 58.9 (47.5–70) | 44.7 (37–48) | 10.8 (9–13) | 12.45 (9–14.5) |
 
+Using the scales in the Naturalis photographs of the holotype
+([right side](https://medialib.naturalis.nl/file/id/RMNH.MAM.26521_lat_right/format/large)
+and [left side](https://medialib.naturalis.nl/file/id/RMNH.MAM.26521_ref/format/large)),
+I estimate 51–53 mm from the snout to the base of the tail and 40–42 mm along the curve
+of the tail. Both estimates are closest to the means for _mattheyi_ above. The crouched
+posture of the mount and possible shrinkage may explain why the sum falls short of
+Temminck’s total length.
+
 [Petter (1969)](/a/3949), pp. 118–121, described _mattheyi_ as ochre-fawn with a dark
 chestnut wash down the middle of the back. His six Accra mice measured 84–97 mm overall
 (summing each animal’s measurements in table I). The type, C.G. 1966-1899, measured 48
