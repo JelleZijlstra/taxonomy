@@ -16,8 +16,10 @@ from taxonomy.db.constants import (
     OccurrenceBasis,
     OccurrenceValidity,
     Rank,
+    RegionKind,
     Status,
 )
+from taxonomy.db.models import Region
 from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.occurrence_record import OccurrenceRecordTag
 from taxonomy.db.models.tags import TaxonTag
@@ -1310,7 +1312,7 @@ def test_iso_country_conversion_sorts_uncertain_countries_last(
     assert [issue.suggested_change for issue in issues] == ["BR|VE|AR?"]
 
 
-def test_write_distribution_problems_one_row_per_country(
+def test_missing_country_warns_in_sync_and_appears_in_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     taxon = _taxon_with_occurrence_record()
@@ -1329,6 +1331,13 @@ def test_write_distribution_problems_one_row_per_country(
     monkeypatch.setattr(mdd_taxa.SpeciesWithSyns, "get_hesp_taxon", lambda self: taxon)
     output_path = tmp_path / "distribution_problems.csv"
 
+    monkeypatch.setattr(mdd_taxa.SpeciesWithSyns, "get_expected_row", lambda self: {})
+    (issue,) = species_with_syns.compare_against_expected()
+    assert issue.mdd_column == "countryDistribution"
+    assert "missing country Venezuela" in issue.description
+    assert "source.pdf" in issue.description
+    assert issue.suggested_change is None
+
     problems = mdd_taxa.write_distribution_problems(output_path, [species_with_syns])
 
     assert len(problems) == 1
@@ -1340,6 +1349,107 @@ def test_write_distribution_problems_one_row_per_country(
     assert rows[0]["suggested_country_distribution"] == "Guyana|Venezuela"
     assert rows[0]["evidence_count"] == "1"
     assert rows[0]["evidence_types"] == "OccurrenceRecord"
+
+
+def test_missing_us_state_groups_type_and_subspecies_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child = _taxon_with_occurrence_record()
+    record = cast(Any, child).occurrence_records[0]
+    record.location = _location_with_regions("Harney County", "Oregon", "United States")
+    parent = SimpleNamespace(
+        id=14,
+        occurrence_records=[],
+        children_of_rank=lambda rank: [child] if rank is Rank.subspecies else [],
+    )
+    name = SimpleNamespace(
+        id=42,
+        taxon=child,
+        type_locality=_location_with_regions("Oregon", "United States"),
+        type_tags=(),
+        get_absolute_url=lambda: "https://hesperomys.com/n/42",
+    )
+    monkeypatch.setattr(mdd_taxa, "_get_hesp_name", lambda syn: name)
+    monkeypatch.setattr(mdd_taxa.SpeciesWithSyns, "get_hesp_taxon", lambda self: parent)
+    monkeypatch.setattr(mdd_taxa.SpeciesWithSyns, "get_expected_row", lambda self: {})
+    monkeypatch.setattr(
+        mdd_taxa.SpeciesWithSyns, "stringify_syn", lambda self, syn: "example"
+    )
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": "United States",
+                "subregionDistribution": "Australia(WA)|USA(CA,WA,AZ?)",
+            },
+        ),
+    )
+    matched = mdd_taxa.SpeciesWithSyns(species, {}, [{"MDD_syn_ID": "99"}])
+    (issue,) = matched.compare_against_expected()
+    assert issue.mdd_column == "subregionDistribution"
+    assert "missing US state OR" in issue.description
+    assert "source.pdf" in issue.description
+    assert issue.suggested_change is None
+    output_path = tmp_path / "problems.csv"
+    mdd_taxa.write_distribution_problems(output_path, [matched])
+    with output_path.open() as f:
+        (row,) = csv.DictReader(f)
+    assert row["missing_country"] == row["suggested_country_distribution"] == ""
+    assert row["missing_us_state"] == "OR"
+    assert row["mdd_subregion_distribution"] == "Australia(WA)|USA(CA,WA,AZ?)"
+    assert row["suggested_subregion_distribution"] == "Australia(WA)|USA(CA,OR,WA,AZ?)"
+    assert row["evidence_records"] == "OR:12|N:42 / MDD synonym:99"
+
+    # A missing country and a missing state are independent problems.
+    species.row["countryDistribution"] = "Australia"
+    species.row["subregionDistribution"] = "Australia(WA)"
+    country, state = matched.get_distribution_problems()
+    assert country.suggested_country_distribution == "Australia|United States"
+    assert state.suggested_subregion_distribution == "Australia(WA)|USA(OR)"
+
+
+@pytest.mark.parametrize(
+    ("regions", "subregions", "expected"),
+    [
+        (("Georgia (United States)", "United States"), "NA", "USA(GA)"),
+        (("District of Columbia", "United States"), "", "USA(DC)"),
+        (("Washington", "United States"), "Australia(WA)", "Australia(WA)|USA(WA)"),
+        (("Oregon", "United States"), "United States(CA, OR?)", None),
+        (("Oregon", "United States"), "USA(OR)?", None),
+        (("Oregon", "United States"), "United States(WA)?", "United States(OR,WA)?"),
+        (("United States",), "", None),
+        (("Georgia",), "", None),
+        (("Midway Atoll", "United States"), "", None),
+    ],
+)
+def test_us_state_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+    regions: tuple[str, ...],
+    subregions: str,
+    expected: str | None,
+) -> None:
+    taxon = _taxon_with_occurrence_record()
+    cast(Any, taxon).occurrence_records[0].location = _location_with_regions(*regions)
+    monkeypatch.setattr(mdd_taxa.SpeciesWithSyns, "get_hesp_taxon", lambda self: taxon)
+    species = mdd_taxa.MDDSpecies(
+        2,
+        cast(
+            mdd_taxa.MDDSpeciesRow,
+            {
+                "id": "1234",
+                "sciName": "Example_species",
+                "countryDistribution": "Georgia|Midway Atoll|United States",
+                "subregionDistribution": subregions,
+            },
+        ),
+    )
+    matched = mdd_taxa.SpeciesWithSyns(species, {}, [])
+    assert [
+        p.suggested_subregion_distribution for p in matched.distribution_problems
+    ] == ([] if expected is None else [expected])
 
 
 @pytest.mark.parametrize("country_distribution", ["Domesticated", "NA"])
@@ -1816,6 +1926,16 @@ def test_apply_changefile_dry_run_does_not_require_worksheet(
     assert "[manual review required; no suggested replacement]" in output
     assert "printed 1 applicable suggested changes, 1 manual reviews" in output
     assert "no changes applied" in output
+
+
+def test_all_hesperomys_countries_map_to_mdd() -> None:
+    # Snapshot of valid RegionKind.country names, independent of COUNTRY_LIST.
+    path = Path(__file__).parent / "test_data" / "hesperomys_countries.txt"
+    for name in path.read_text(encoding="utf-8").splitlines():
+        region = Region.virtual(name=name, kind=RegionKind.country, parent=None)
+        country = mdd_taxa._country_for_location(SimpleNamespace(region=region))
+        assert country in mdd_taxa.COUNTRIES, name
+        assert mdd_taxa.get_type_locality_region_path(region) == [country], name
 
 
 def test_country_registry_consistency(monkeypatch: pytest.MonkeyPatch) -> None:

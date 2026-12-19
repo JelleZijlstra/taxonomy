@@ -50,7 +50,7 @@ RANK_REGEX = r"[A-Z][a-z]+|incertae sedis|NA"
 SIMPLE_LATITUDE = r"([-−]?[\d\.]+)?"
 LATITUDE = rf"\({SIMPLE_LATITUDE} (to|or) {SIMPLE_LATITUDE}\)|{SIMPLE_LATITUDE}|"
 PERMISSIVE_RANGES = True
-CHECK_GEOGRAPHY = False
+CHECK_CONTINENTS_AND_REALMS = False
 USE_ISO_3166 = False
 
 
@@ -228,6 +228,13 @@ class CountryInfo:
 
 COUNTRY_LIST = [
     CountryInfo("Afghanistan", continents={"Asia"}, realms={"Palearctic"}, code="AF"),
+    CountryInfo(
+        "Akrotiri and Dhekelia",
+        continents={"Asia"},
+        realms={"Palearctic"},
+        code="SBA",
+        containing_code="GB",
+    ),
     CountryInfo("Albania", continents={"Europe"}, realms={"Palearctic"}, code="AL"),
     CountryInfo(
         "Algeria", continents={"Africa"}, realms={"Afrotropic", "Palearctic"}, code="DZ"
@@ -245,6 +252,7 @@ COUNTRY_LIST = [
         code="IN-ANI",
         containing_code="IN",
     ),
+    CountryInfo("Andorra", continents={"Europe"}, realms={"Palearctic"}, code="AD"),
     CountryInfo("Angola", continents={"Africa"}, realms={"Afrotropic"}, code="AO"),
     CountryInfo(
         "Anguilla", continents={"North America"}, realms={"Neotropic"}, code="AI"
@@ -511,6 +519,7 @@ COUNTRY_LIST = [
     CountryInfo("Georgia", continents={"Asia"}, realms={"Palearctic"}, code="GE"),
     CountryInfo("Germany", continents={"Europe"}, realms={"Palearctic"}, code="DE"),
     CountryInfo("Ghana", continents={"Africa"}, realms={"Afrotropic"}, code="GH"),
+    CountryInfo("Gibraltar", continents={"Europe"}, realms={"Palearctic"}, code="GI"),
     CountryInfo("Greece", continents={"Europe"}, realms={"Palearctic"}, code="GR"),
     CountryInfo(
         "Greenland", continents={"North America"}, realms={"Nearctic"}, code="GL"
@@ -530,6 +539,7 @@ COUNTRY_LIST = [
     CountryInfo(
         "Guatemala", continents={"North America"}, realms={"Neotropic"}, code="GT"
     ),
+    CountryInfo("Guernsey", continents={"Europe"}, realms={"Palearctic"}, code="GG"),
     CountryInfo("Guinea", continents={"Africa"}, realms={"Afrotropic"}, code="GN"),
     CountryInfo(
         "Guinea-Bissau", continents={"Africa"}, realms={"Afrotropic"}, code="GW"
@@ -568,6 +578,7 @@ COUNTRY_LIST = [
     CountryInfo("Iran", continents={"Asia"}, realms={"Palearctic"}, code="IR"),
     CountryInfo("Iraq", continents={"Asia"}, realms={"Palearctic"}, code="IQ"),
     CountryInfo("Ireland", continents={"Europe"}, realms={"Palearctic"}, code="IE"),
+    CountryInfo("Isle of Man", continents={"Europe"}, realms={"Palearctic"}, code="IM"),
     CountryInfo("Israel", continents={"Asia"}, realms={"Palearctic"}, code="IL"),
     CountryInfo("Italy", continents={"Europe"}, realms={"Palearctic"}, code="IT"),
     CountryInfo(
@@ -588,6 +599,7 @@ COUNTRY_LIST = [
         code="UM-86",
         containing_code="UM",
     ),
+    CountryInfo("Jersey", continents={"Europe"}, realms={"Palearctic"}, code="JE"),
     CountryInfo(
         "Johnston Atoll",
         continents={"Oceania (Continent)"},
@@ -685,6 +697,7 @@ COUNTRY_LIST = [
         containing_code="UM",
     ),
     CountryInfo("Moldova", continents={"Europe"}, realms={"Palearctic"}, code="MD"),
+    CountryInfo("Monaco", continents={"Europe"}, realms={"Palearctic"}, code="MC"),
     CountryInfo("Mongolia", continents={"Asia"}, realms={"Palearctic"}, code="MN"),
     CountryInfo("Montenegro", continents={"Europe"}, realms={"Palearctic"}, code="ME"),
     CountryInfo(
@@ -864,6 +877,7 @@ COUNTRY_LIST = [
         realms={"Oceania (Biorealm)"},
         code="WS",
     ),
+    CountryInfo("San Marino", continents={"Europe"}, realms={"Palearctic"}, code="SM"),
     CountryInfo(
         "Saudi Arabia",
         continents={"Asia"},
@@ -1003,6 +1017,9 @@ COUNTRY_LIST = [
     CountryInfo("Uzbekistan", continents={"Asia"}, realms={"Palearctic"}, code="UZ"),
     CountryInfo(
         "Vanuatu", continents={"Oceania (Continent)"}, realms={"Australasia"}, code="VU"
+    ),
+    CountryInfo(
+        "Vatican City", continents={"Europe"}, realms={"Palearctic"}, code="VA"
     ),
     CountryInfo(
         "Venezuela", continents={"South America"}, realms={"Neotropic"}, code="VE"
@@ -1316,6 +1333,11 @@ class DistributionEvidence:
     source: str
     detail: str
     link: str = ""
+    us_state: str | None = None
+
+
+def _evidence_sort_key(evidence: DistributionEvidence) -> tuple[str, str, str]:
+    return evidence.kind, evidence.record, evidence.location
 
 
 @dataclass(frozen=True)
@@ -1327,13 +1349,19 @@ class DistributionProblem:
     mdd_country_distribution: str
     suggested_country_distribution: str
     evidence: tuple[DistributionEvidence, ...]
+    us_state: str | None = None
+    mdd_subregion_distribution: str = ""
+    suggested_subregion_distribution: str = ""
 
     def to_row(self) -> dict[str, str | int]:
         return {
             "mdd_id": self.mdd_id,
             "species": self.species,
             "taxon_id": self.taxon_id or "",
-            "missing_country": self.country,
+            "missing_country": self.country if self.us_state is None else "",
+            "missing_us_state": self.us_state or "",
+            "mdd_subregion_distribution": self.mdd_subregion_distribution,
+            "suggested_subregion_distribution": self.suggested_subregion_distribution,
             "country_known_to_mdd": "yes" if self.country in COUNTRIES else "no",
             "mdd_country_distribution": self.mdd_country_distribution,
             "suggested_country_distribution": self.suggested_country_distribution,
@@ -1369,6 +1397,9 @@ DISTRIBUTION_PROBLEM_COLUMNS = [
     "country_known_to_mdd",
     "mdd_country_distribution",
     "suggested_country_distribution",
+    "missing_us_state",
+    "mdd_subregion_distribution",
+    "suggested_subregion_distribution",
     "evidence_count",
     "evidence_types",
     "evidence_records",
@@ -1398,11 +1429,25 @@ def get_type_locality_region_path(region: Region) -> list[str]:
     return list(reversed(subregions))
 
 
-def _country_for_location(location: Any) -> str | None:
+def _distribution_for_location(location: Any) -> tuple[str | None, str | None]:
+    child = None
     for region in itertools.chain([location.region], location.region.all_parents()):
         if country := MDD_COUNTRY_BY_REGION_NAME.get(region.name):
-            return country
-    return None
+            # Only the direct child of the US can be a state. Stop at the
+            # first MDD country so outlying territories stay separate.
+            if country == "United States" and child is not None:
+                state = plss.US_STATE_CODES.get(
+                    child.name.removesuffix(" (United States)")
+                )
+                if state is not None:
+                    return country, state[0]
+            return country, None
+        child = region
+    return None, None
+
+
+def _country_for_location(location: Any) -> str | None:
+    return _distribution_for_location(location)[0]
 
 
 def _distribution_code(country: str) -> str:
@@ -1512,7 +1557,7 @@ def _distribution_status_note(record: Any, taxon: Taxon) -> str:
 
 
 def get_taxon_distribution_evidence(taxon: Taxon) -> list[DistributionEvidence]:
-    """Return country evidence from source-backed OccurrenceRecords."""
+    """Return country and US state evidence from source-backed OccurrenceRecords."""
     evidence = []
     for record in cast(Any, taxon).occurrence_records:
         if (
@@ -1521,7 +1566,7 @@ def get_taxon_distribution_evidence(taxon: Taxon) -> list[DistributionEvidence]:
             or not _occurrence_record_is_distribution_evidence(record, taxon)
         ):
             continue
-        country = _country_for_location(record.location)
+        country, us_state = _distribution_for_location(record.location)
         if country is None:
             continue
         article = record.classification_entry.article
@@ -1530,6 +1575,7 @@ def get_taxon_distribution_evidence(taxon: Taxon) -> list[DistributionEvidence]:
         evidence.append(
             DistributionEvidence(
                 country=country,
+                us_state=us_state,
                 kind="OccurrenceRecord",
                 record=f"OR:{record.id}",
                 location=record.location.name,
@@ -1620,10 +1666,44 @@ def _distribution_sort_key(item: str) -> tuple[bool, str]:
     return "?" in item, item.replace("?", "").strip().casefold()
 
 
+_SUBREGION_LIST = re.compile(
+    r"(?P<country>[^()]+)\((?P<subregions>[^()]+)\)(?P<suffix>\??)"
+)
+
+
+def _subregion_parent(match: re.Match[str]) -> str:
+    parent = match["country"].strip()
+    return "United States" if parent == "USA" else parent
+
+
+def _us_states(raw: str) -> set[str]:
+    return {
+        code.strip().removesuffix("?").strip().upper()
+        for item in raw.split("|")
+        if (match := _SUBREGION_LIST.fullmatch(item))
+        and _subregion_parent(match) == "United States"
+        for code in match["subregions"].split(",")
+    }
+
+
+def _with_us_state(raw: str, state: str) -> str:
+    items = [] if raw in ("", "NA") else raw.split("|")
+    for i, item in enumerate(items):
+        match = _SUBREGION_LIST.fullmatch(item)
+        if match is None:
+            return ""  # Leave malformed lists for the standalone lint.
+        if _subregion_parent(match) == "United States":
+            items[i] = _sort_subregions(
+                f"{match['country']}({match['subregions']},{state}){match['suffix']}"
+            )
+            break
+    else:
+        items.append(f"USA({state})")
+    return "|".join(sorted(items, key=_distribution_sort_key))
+
+
 def _sort_subregions(item: str) -> str:
-    match = re.fullmatch(
-        r"(?P<country>[^()]*)\((?P<subregions>[^()]*)\)(?P<suffix>\??)", item
-    )
+    match = _SUBREGION_LIST.fullmatch(item)
     if match is None:
         return item
     subregions = sorted(
@@ -1829,16 +1909,14 @@ class MDDSpecies:
         for item in (self.row.get("subregionDistribution") or "").split("|"):
             if not item or item == "NA":
                 continue
-            match = re.fullmatch(r"([^()]+)\(([^()]+)\)\??", item)
+            match = _SUBREGION_LIST.fullmatch(item)
             if match is None:
                 yield self.make_issue(
                     "subregionDistribution", f"invalid subregion list {item!r}"
                 )
                 continue
-            parent = match[1].strip()
-            if parent == "USA":
-                parent = "United States"
-            codes = [code.strip() for code in match[2].split(",")]
+            parent = _subregion_parent(match)
+            codes = [code.strip() for code in match["subregions"].split(",")]
             if parent in SUBREGION_CODES:
                 invalid = sorted({
                     code
@@ -1975,7 +2053,7 @@ class MDDSpecies:
                     expected_realm_to_countries[realm].add(country)
             allowed_realms.update(country_data.realms)
 
-        if not CHECK_GEOGRAPHY:
+        if not CHECK_CONTINENTS_AND_REALMS:
             return
 
         if continents - allowed_continents:
@@ -2129,7 +2207,9 @@ class SpeciesWithSyns:
             type_locality_name = _get_name_with_type_locality(name)
             if type_locality_name.type_locality is None:
                 continue
-            country = _country_for_location(type_locality_name.type_locality)
+            country, us_state = _distribution_for_location(
+                type_locality_name.type_locality
+            )
             if country is None:
                 continue
             if _mdd_distribution_has_country(country, mdd_countries):
@@ -2143,6 +2223,7 @@ class SpeciesWithSyns:
             evidence.append(
                 DistributionEvidence(
                     country=country,
+                    us_state=us_state,
                     kind="Type locality",
                     record=record,
                     location=syn.get("MDD_original_type_locality", ""),
@@ -2161,14 +2242,27 @@ class SpeciesWithSyns:
             )
         return evidence
 
+    @functools.cached_property
+    def distribution_problems(self) -> list[DistributionProblem]:
+        """Share the evidence scan between the sync warnings and the CSV report."""
+        return self.get_distribution_problems()
+
     def get_distribution_problems(self) -> list[DistributionProblem]:
         mdd_countries = self.species.get_countries()
         if mdd_countries & {"Domesticated", "NA"}:
             return []
         taxon = self.get_hesp_taxon()
         by_country: dict[str, list[DistributionEvidence]] = defaultdict(list)
-        for evidence in self.get_distribution_evidence(taxon, mdd_countries):
+        by_state: dict[str, list[DistributionEvidence]] = defaultdict(list)
+        subregions = self.species.row.get("subregionDistribution") or ""
+        listed_states = _us_states(subregions)
+        # Retain US evidence even when the country is already listed.
+        for evidence in self.get_distribution_evidence(
+            taxon, mdd_countries - {"United States", "US"}
+        ):
             by_country[evidence.country].append(evidence)
+            if evidence.us_state is not None and evidence.us_state not in listed_states:
+                by_state[evidence.us_state].append(evidence)
         problems = []
         for country, country_evidence in sorted(by_country.items()):
             if _mdd_distribution_has_country(country, mdd_countries):
@@ -2191,16 +2285,24 @@ class SpeciesWithSyns:
                     country=country,
                     mdd_country_distribution=current_distribution,
                     suggested_country_distribution=suggested_distribution,
-                    evidence=tuple(
-                        sorted(
-                            country_evidence,
-                            key=lambda evidence: (
-                                evidence.kind,
-                                evidence.record,
-                                evidence.location,
-                            ),
-                        )
+                    evidence=tuple(sorted(country_evidence, key=_evidence_sort_key)),
+                )
+            )
+        for state, state_evidence in sorted(by_state.items()):
+            problems.append(
+                DistributionProblem(
+                    mdd_id=self.species.row["id"],
+                    species=self.species.row["sciName"],
+                    taxon_id=taxon.id if taxon is not None else None,
+                    country="United States",
+                    mdd_country_distribution=self.species.row.get(
+                        "countryDistribution", ""
                     ),
+                    suggested_country_distribution="",
+                    us_state=state,
+                    mdd_subregion_distribution=subregions,
+                    suggested_subregion_distribution=_with_us_state(subregions, state),
+                    evidence=tuple(sorted(state_evidence, key=_evidence_sort_key)),
                 )
             )
         return problems
@@ -2260,15 +2362,20 @@ class SpeciesWithSyns:
                     description += f" (original combination: {self.species.row.get('originalNameCombination', 'unknown')})"
                 yield self.species.make_issue(mdd_col, description, expected_val)
 
-        if not CHECK_GEOGRAPHY:
-            return
-        for problem in self.get_distribution_problems():
+        for problem in self.distribution_problems:
             evidence = "; ".join(item.detail for item in problem.evidence[:3])
             if len(problem.evidence) > 3:
                 evidence += f"; {len(problem.evidence) - 3} more records"
-            yield self.species.make_issue(
-                "countryDistribution", f"missing country {problem.country} ({evidence})"
-            )
+            if problem.us_state is not None:
+                yield self.species.make_issue(
+                    "subregionDistribution",
+                    f"missing US state {problem.us_state} ({evidence})",
+                )
+            else:
+                yield self.species.make_issue(
+                    "countryDistribution",
+                    f"missing country {problem.country} ({evidence})",
+                )
 
     def get_expected_new_row(self, headings: Iterable[str]) -> dict[str, str]:
         row = dict.fromkeys(headings, "")
@@ -3292,9 +3399,9 @@ def write_distribution_problems(
         (
             problem
             for species_with_syns in species
-            for problem in species_with_syns.get_distribution_problems()
+            for problem in species_with_syns.distribution_problems
         ),
-        key=lambda problem: (problem.species, problem.country),
+        key=lambda problem: (problem.species, problem.country, problem.us_state or ""),
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", newline="", encoding="utf-8") as file:
