@@ -17,7 +17,7 @@ from typing import Any, NoReturn, TypedDict, TypeVar, cast
 import gspread
 import Levenshtein
 
-from scripts import mdd_refs_match
+from scripts import mdd_bibliography, mdd_refs_match
 from taxonomy import getinput
 from taxonomy.apis import plss
 from taxonomy.config import get_options
@@ -1193,6 +1193,7 @@ class Issue:
     suggested_change: str | None = None
     extra_key: str | None = None
     suggested_row: dict[str, str] | None = None
+    blocking: bool = False
 
     def describe(self) -> str:
         text = f"{self.sci_name} ({self.mdd_id or 'no id'}): {self.mdd_column}: {self.mdd_value!r}: {self.description}"
@@ -1231,6 +1232,32 @@ def _raise_changefile_error(path: Path, line_number: int, message: str) -> NoRet
     raise ValueError(f"{path}:{line_number}: {message}")
 
 
+def _link_citations(old_text: str, article_names: object) -> str:
+    """Resolve guarded citation replacements after catalogue IDs have been assigned."""
+    parts = old_text.split("|")
+    if not isinstance(article_names, dict) or not article_names:
+        raise ValueError("link_citations requires a nonempty article_names mapping")
+    citations = {}
+    for original, name in article_names.items():
+        if (
+            not original
+            or original not in parts
+            or not isinstance(name, str)
+            or not name
+        ):
+            raise ValueError(f"invalid citation mapping {original!r} to {name!r}")
+        try:
+            article = Article.get(name=name)
+        except Article.DoesNotExist as exc:
+            raise ValueError(
+                f"missing Article {name!r}, apply the catalogue manifest first"
+            ) from exc
+        if article.is_invalid():
+            raise ValueError(f"invalid Article {name!r}")
+        citations[original] = article.cite("mdd")
+    return "|".join(citations.get(part, part) for part in parts)
+
+
 def parse_changefile(path: Path) -> list[ChangefileEntry]:
     """Parse a JSONL file of reviewed changes to the MDD species sheet."""
     entries: list[ChangefileEntry] = []
@@ -1257,6 +1284,8 @@ def parse_changefile(path: Path) -> list[ChangefileEntry]:
             "new_text",
             "comment",
         }
+        if data.get("action") == "link_citations":
+            allowed_keys.add("article_names")
         unknown_keys = set(data) - allowed_keys
         if unknown_keys:
             _raise_changefile_error(
@@ -1299,6 +1328,17 @@ def parse_changefile(path: Path) -> list[ChangefileEntry]:
             new_text = data["new_text"]
             if not isinstance(new_text, str):
                 _raise_changefile_error(path, line_number, "new_text must be a string")
+        elif action == "link_citations":
+            if column not in _NOTE_CITATION_COLUMNS or "new_text" in data:
+                _raise_changefile_error(
+                    path,
+                    line_number,
+                    "link_citations requires a note citation column and no new_text",
+                )
+            try:
+                new_text = _link_citations(old_text, data.get("article_names"))
+            except ValueError as exc:
+                _raise_changefile_error(path, line_number, str(exc))
         elif action == "manual_review":
             if "new_text" in data:
                 _raise_changefile_error(
@@ -1309,7 +1349,7 @@ def parse_changefile(path: Path) -> list[ChangefileEntry]:
             _raise_changefile_error(
                 path,
                 line_number,
-                f"action must be 'replace' or 'manual_review', not {action!r}",
+                f"action must be 'replace', 'link_citations' or 'manual_review', not {action!r}",
             )
         target = (mdd_id, column)
         if target in seen_targets:
@@ -2801,58 +2841,74 @@ def _deduplicate_citation_parts(parts: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(parts))
 
 
+_NOTE_CITATION_COLUMNS = ("taxonomyNotesCitation", "distributionNotesCitation")
+
+
+def _citation_parts(raw: str) -> Iterable[str]:
+    for part in raw.split("|"):
+        part = part.strip()
+        if part and part != "NA":
+            yield part
+
+
+class _NoteCitationResolver:
+    @functools.cached_property
+    def indexes(self) -> mdd_refs_match.ArticleIndexes:
+        return mdd_refs_match.get_article_indexes()
+
+    def resolve(self, part: str) -> tuple[Article | None, str | None]:
+        """Return the Article and any broken explicit link, even on fallback."""
+        problem = None
+        if match := _AID_SUFFIX_RE.search(part):
+            aid = int(match[1])
+            try:
+                article = Article.get(id=aid)
+            except Article.DoesNotExist:
+                problem = f"missing Article a#{aid}"
+            else:
+                if not article.is_invalid():
+                    return article, None
+                problem = f"invalid Article a#{aid}"
+        elif match := _DOI_SUFFIX_RE.search(part):
+            doi = match[1]
+            articles = _find_article_by_doi(doi)
+            if len(articles) == 1:
+                return articles[0], None
+            if articles:
+                problem = f"DOI {doi!r} matches multiple articles: {', '.join(str(a) for a in articles)}"
+            else:
+                problem = f"DOI {doi!r} does not match any article in the database"
+
+        try:
+            _, article_id = mdd_refs_match.resolve_reference(part, self.indexes)
+            if article_id is not None:
+                article = Article.get(id=article_id)
+                if not article.is_invalid():
+                    return article, problem
+        except Article.DoesNotExist:
+            # An override can itself refer to a missing Article.
+            pass
+        return None, problem or "no matching Article"
+
+
 def lint_note_citations(species: list[MDDSpecies]) -> Iterable[Issue]:
-    # Build indexes once for all matching
-    indexes = mdd_refs_match.get_article_indexes()
-    # Collect unmatched refs to update notes/mdd/mdd_refs.txt for future iterations
+    resolve = functools.cache(_NoteCitationResolver().resolve)
     unmatched_refs: set[str] = set()
-    cols = ("taxonomyNotesCitation", "distributionNotesCitation")
     for sp in species:
-        for col in cols:
+        for col in _NOTE_CITATION_COLUMNS:
             raw = sp.row.get(col, "")
             if not raw:
                 continue
             assert isinstance(raw, str)
-            parts = [p.strip() for p in raw.split("|") if p.strip()]
             new_parts: list[str] = []
             changed = False
-            for part in parts:
-                art = None
-                # Handle explicit Article ID suffix
-                m = _AID_SUFFIX_RE.search(part)
-                if m:
-                    try:
-                        art = Article.get(id=int(m.group(1)))
-                    except Article.DoesNotExist:
-                        art = None
+            for part in _citation_parts(raw):
+                art, problem = resolve(part)
+                if problem:
+                    issue = sp.make_issue(col, f"{problem} for citation {part!r}")
+                    issue.blocking = art is None
+                    yield issue
                 if art is None:
-                    # Handle explicit DOI suffix
-                    m = _DOI_SUFFIX_RE.search(part)
-                    if m:
-                        doi = m.group(1)
-                        arts = _find_article_by_doi(doi)
-                        if len(arts) == 1:
-                            art = arts[0]
-                        elif len(arts) > 1:
-                            yield sp.make_issue(
-                                col,
-                                f"DOI {doi!r} matches multiple articles: {', '.join(str(art) for art in arts)}",
-                            )
-                        elif len(arts) == 0:
-                            yield sp.make_issue(
-                                col,
-                                f"DOI {doi!r} does not match any article in the database",
-                            )
-                if art is None:
-                    # Fallback: run resolver on the part
-                    _reason, art_id = mdd_refs_match.resolve_reference(part, indexes)
-                    if art_id is not None:
-                        try:
-                            art = Article.get(id=art_id)
-                        except Exception:
-                            art = None
-                if art is None:
-                    # Keep original part
                     new_parts.append(part)
                     unmatched_refs.add(part)
                     continue
@@ -2872,54 +2928,79 @@ def lint_note_citations(species: list[MDDSpecies]) -> Iterable[Issue]:
                     description = "reformat citations to canonical style"
                 yield sp.make_issue(col, description, new_value)
 
-    # After scanning all species, update notes/mdd/mdd_refs.txt with any unmatched refs
-    if unmatched_refs:
-        # Merge with existing refs file content
-        from scripts.mdd_refs_match import MDD_FILE
+    # Replace the previous report even when the last unmatched citation was fixed.
+    report = mdd_refs_match.MDD_FILE
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("".join(f"{ref}\n" for ref in sorted(unmatched_refs)))
 
-        MDD_FILE.parent.mkdir(parents=True, exist_ok=True)
-        MDD_FILE.write_text("\n".join(sorted(unmatched_refs)) + "\n")
+
+def _collect_citations(
+    species: Iterable[MDDSpecies], *, require_matches: bool
+) -> list[mdd_bibliography.Citation]:
+    resolve = functools.cache(_NoteCitationResolver().resolve)
+    links = []
+    missing = []
+    for sp in species:
+        for col in _NOTE_CITATION_COLUMNS:
+            raw = sp.row.get(col, "")
+            if not raw:
+                continue
+            assert isinstance(raw, str)
+            for part in _citation_parts(raw):
+                article, _ = resolve(part)
+                if article is None:
+                    if require_matches:
+                        missing.append(f"{sp.row['sciName']} {col}: {part}")
+                    continue
+                if require_matches and not sp.row.get("id"):
+                    raise ValueError(
+                        f"Missing MDD ID for cited species {sp.row['sciName']}"
+                    )
+                links.append(
+                    mdd_bibliography.Citation(
+                        sp.row.get("id", ""),
+                        sp.row["sciName"],
+                        col.removesuffix("NotesCitation"),
+                        article,
+                    )
+                )
+    if missing:
+        raise ValueError(
+            "Unresolved citations in MDD bibliography:\n" + "\n".join(missing)
+        )
+    return links
+
+
+def export_bibliography(
+    directory: Path = Path("notes/mdd"), *, input_csv: str | None = None
+) -> None:
+    """Read the post-sync sheet once for all bibliography files."""
+    links = _collect_citations(_read_mdd_species(input_csv), require_matches=True)
+    mdd_bibliography.write_bibliography(directory, links)
+    _write_cited_references_csv(directory / "mdd_cited_refs.csv", links)
 
 
 def export_cited_references_csv(
     output_path: str | Path | None = None, *, input_csv: str | None = None
 ) -> Path:
-    """Produce a CSV summarizing all cited references that map to Articles.
+    """Export the legacy summary, including only references that resolve."""
+    links = _collect_citations(
+        get_mdd_species(input_csv).values(), require_matches=False
+    )
+    return _write_cited_references_csv(
+        Path(output_path) if output_path else Path("notes/mdd/mdd_cited_refs.csv"),
+        links,
+    )
 
-    Aggregates over taxonomyNotesCitation and distributionNotesCitation across the
-    MDD species sheet (or provided CSV). Only includes refs that map to an Article.
-    """
-    species_map = get_mdd_species(input_csv)
-    spp = list(species_map.values())
 
-    # Collect Article id -> set of species sciName
+def _write_cited_references_csv(
+    out_path: Path, links: Sequence[mdd_bibliography.Citation]
+) -> Path:
     cited: dict[int, set[str]] = defaultdict(set)
-    cols = ("taxonomyNotesCitation", "distributionNotesCitation")
-    for sp in spp:
-        for col in cols:
-            raw = sp.row.get(col, "")
-            if not raw:
-                continue
-            assert isinstance(raw, str)
-            parts = [p.strip() for p in raw.split("|") if p.strip()]
-            for part in parts:
-                aid: int | None = None
-                # a#ID suffix
-                m = _AID_SUFFIX_RE.search(part)
-                if m:
-                    try:
-                        aid = int(m.group(1))
-                    except Exception:
-                        aid = None
-                if aid is None:
-                    # doi suffix or general match
-                    m = _DOI_SUFFIX_RE.search(part)
-                    if m is not None:
-                        arts = _find_article_by_doi(m.group(1)) if m else []
-                        if len(arts) == 1:
-                            aid = arts[0].id
-                if aid is not None:
-                    cited[aid].add(sp.row["sciName"])
+    articles = {}
+    for link in links:
+        articles[link.article.id] = link.article
+        cited[link.article.id].add(link.scientific_name)
 
     # Build rows
     rows: list[list[str]] = []
@@ -2942,7 +3023,7 @@ def export_cited_references_csv(
         "publisher",
     ]
     for aid, sci_names in sorted(cited.items(), key=lambda kv: kv[0]):
-        art = Article(aid)
+        art = articles[aid]
         cg_name = art.citation_group.get_citable_name() if art.citation_group else ""
         rows.append([
             str(art.id),
@@ -2963,9 +3044,6 @@ def export_cited_references_csv(
             art.publisher or "",
         ])
 
-    out_path = (
-        Path(output_path) if output_path else Path("notes/mdd/mdd_cited_refs.csv")
-    )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w", newline="", encoding="utf-8") as f:
         cw = csv.writer(f)
@@ -3305,6 +3383,10 @@ def process_value_for_sheets(value: str) -> str | int:
 
 
 def get_mdd_species(input_csv: str | None = None) -> dict[str, MDDSpecies]:
+    return {sp.row["sciName"]: sp for sp in _read_mdd_species(input_csv)}
+
+
+def _read_mdd_species(input_csv: str | None) -> list[MDDSpecies]:
     if input_csv is None:
         sheet = get_sheet()
         options = get_options()
@@ -3314,11 +3396,10 @@ def get_mdd_species(input_csv: str | None = None) -> dict[str, MDDSpecies]:
         with Path(input_csv).open() as f:
             raw_rows = list(csv.reader(f))
     headings = raw_rows[0]
-    species = [
+    return [
         MDDSpecies(row_idx, cast(MDDSpeciesRow, dict(zip(headings, row, strict=False))))
         for row_idx, row in enumerate(raw_rows[1:], start=2)
     ]
-    return {sp.row["sciName"]: sp for sp in species}
 
 
 def check_common_names(species: Sequence[MDDSpecies], backup_path: Path) -> None:
@@ -3508,7 +3589,6 @@ def run(
         if distribution_problems_output is None:
             distribution_problems_output = backup_path / "distribution_problems.csv"
         write_distribution_problems(distribution_problems_output, matched_species)
-        check_species_tags(matched_species, dry_run=dry_run)
 
         for issue in issues:
             print(issue.describe())
@@ -3523,12 +3603,19 @@ def run(
                 })
         write_grouped_differences(backup_path, issues)
 
+        # Keep the diagnostics, but stop before either database or sheet updates.
+        if blocked := sum(issue.blocking for issue in issues):
+            raise ValueError(
+                f"MDD sync blocked by {blocked} unresolved note citation(s). "
+                f"See {backup_path / 'differences.csv'} and {mdd_refs_match.MDD_FILE}"
+            )
+        check_species_tags(matched_species, dry_run=dry_run)
         maybe_fix_issues(
             issues, column_to_idx, sheet_headings, worksheet, dry_run=dry_run
         )
     else:
         check_common_names(species, backup_path)
-    export_cited_references_csv(input_csv=input_csv)
+    export_bibliography(input_csv=input_csv)
 
 
 if __name__ == "__main__":
@@ -3549,7 +3636,19 @@ if __name__ == "__main__":
             "recs/changefiles/ move to its archive/ after a live run"
         ),
     )
+    parser.add_argument(
+        "--bibliography-only",
+        action="store_true",
+        help="export bibliography files to notes/mdd without running a sync",
+    )
     args = parser.parse_args()
+    if args.bibliography_only:
+        if args.changefile or args.common_names_only:
+            parser.error(
+                "--bibliography-only cannot be combined with a changefile or common names review"
+            )
+        export_bibliography(input_csv=args.input_csv)
+        raise SystemExit(0)
     run(
         input_csv=args.input_csv,
         dry_run=args.dry_run,

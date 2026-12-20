@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -46,7 +47,13 @@ from taxonomy.db.models.article.name_parser import get_name_parser
 from taxonomy.db.models.article.pdf import PDFSource
 from taxonomy.db.models.person import AuthorTag, VirtualPerson
 from taxonomy.library.integration import local_path, primary, review_local_path
-from taxonomy.library.references import DownloadPolicy, FileRef, LibraryError
+from taxonomy.library.integration import source as library_source
+from taxonomy.library.references import (
+    DownloadPolicy,
+    FileRef,
+    LibraryError,
+    PDFReference,
+)
 from taxonomy.library.service import configured_catalog, configured_library
 
 SCHEMA_VERSION = 1
@@ -179,6 +186,8 @@ class Recommendation:
     ref: str | None = None
     supersedes: tuple[ParentSpec, ...] = ()
     backing: ItemFileBacking | None = None
+    explicit_kind: ArticleKind | None = None
+    parent_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +213,7 @@ class PlannedAction:
     superseded_copies: tuple[tuple[Article, FileRef], ...] = ()
     backing_item: ItemFile | None = None
     backing_digest: tuple[int, str] | None = None
+    part_pdf: PDFReference | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -623,6 +633,17 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         raise RecommendationError(
             f"line {line_number}: file and article.backing are mutually exclusive"
         )
+    explicit_kind = None
+    if "kind" in article:
+        if article["kind"] not in ("no_copy", "reference", "part"):
+            raise RecommendationError(
+                f"line {line_number}: unsupported explicit article.kind"
+            )
+        explicit_kind = ArticleKind[article["kind"]]
+        if file is not None or backing is not None:
+            raise RecommendationError(
+                f"line {line_number}: explicit article.kind conflicts with file or article.backing"
+            )
     parser = get_name_parser(name)
     if errors := parser.get_errors():
         raise RecommendationError(
@@ -665,6 +686,25 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
                 f"line {line_number}: article.fields.{field} must be a string or null"
             )
         fields[field] = value
+    if explicit_kind is ArticleKind.reference:
+        try:
+            url = urlsplit(fields.get("url") or "")
+        except ValueError as exc:
+            raise RecommendationError(
+                f"line {line_number}: invalid reference URL"
+            ) from exc
+        if (
+            article_type is not ArticleType.WEB
+            or url.scheme not in {"http", "https"}
+            or not url.hostname
+        ):
+            raise RecommendationError(
+                f"line {line_number}: explicit article.kind reference requires WEB and an HTTP(S) URL"
+            )
+    if explicit_kind is ArticleKind.part and article_type is not ArticleType.CHAPTER:
+        raise RecommendationError(
+            f"line {line_number}: explicit article.kind part requires CHAPTER"
+        )
     authors = (
         _parse_authors(article["authors"], line_number)
         if "authors" in article
@@ -681,6 +721,13 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     parent = (
         _parse_parent(article["parent"], line_number) if "parent" in article else None
     )
+    parent_sha256 = None
+    if "parent_sha256" in article:
+        parent_sha256 = _required_str(article, "parent_sha256", line_number)
+        if explicit_kind is not ArticleKind.part:
+            raise RecommendationError(
+                f"line {line_number}: parent_sha256 requires kind part"
+            )
     supersedes_data = article.get("supersedes", [])
     if not isinstance(supersedes_data, list):
         raise RecommendationError(
@@ -696,6 +743,8 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             f"line {line_number}: supersedes requires a DOI and an electronic file"
         )
     unknown_article = set(article) - {
+        "kind",
+        "parent_sha256",
         "backing",
         "name",
         "doi",
@@ -747,6 +796,8 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         ref=ref,
         supersedes=supersedes,
         backing=backing,
+        explicit_kind=explicit_kind,
+        parent_sha256=parent_sha256,
     )
 
 
@@ -912,6 +963,32 @@ def _check_field_snapshot(article: Article, action: PlannedAction) -> None:
         )
 
 
+def _chapter_pdf(
+    parent: Article, sha256: str | None, tags: tuple[ArticleTag, ...], line: int
+) -> PDFReference | None:
+    locations = [tag for tag in tags if isinstance(tag, ArticleTag.PartLocation)]
+    if any(isinstance(tag, ArticleTag.ItemFile) for tag in tags):
+        raise RecommendationError(f"line {line}: chapter part conflicts with ItemFile")
+    if not parent.has_pdf() and not locations and sha256 is None:
+        return None
+    if len(locations) != 1 or locations[0].parent != parent:
+        raise RecommendationError(
+            f"line {line}: expected one PartLocation for the parent PDF"
+        )
+    location = locations[0]
+    parent_pdf = parent.get_pdf_reference()
+    if not isinstance(parent_pdf, PDFReference) or parent_pdf.file.sha256 != sha256:
+        raise RecommendationError(f"line {line}: missing or changed parent PDF")
+    try:
+        selection = parent_pdf.select(location.start_page, location.end_page)
+        library_source(selection).validate()
+    except (ValueError, OSError, LibraryError) as exc:
+        raise RecommendationError(
+            f"line {line}: invalid PartLocation page range: {exc}"
+        ) from exc
+    return selection
+
+
 def build_plan(
     recommendations: Iterable[Recommendation],
     *,
@@ -1032,7 +1109,7 @@ def build_plan(
             raise RecommendationError(
                 f"line {line}: only SUPPLEMENT Articles may use non-PDF files"
             )
-        kind = (
+        kind = recommendation.explicit_kind or (
             ArticleKind.electronic
             if recommendation.file is not None
             else (
@@ -1041,8 +1118,16 @@ def build_plan(
                 else ArticleKind.no_copy
             )
         )
-        if kind is ArticleKind.no_copy and article_type is not ArticleType.BOOK:
-            raise RecommendationError(f"line {line}: only BOOK Articles may omit file")
+        if kind is ArticleKind.no_copy:
+            if article_type is ArticleType.SUPPLEMENT:
+                raise RecommendationError(f"line {line}: SUPPLEMENT requires a file")
+            if (
+                article_type is not ArticleType.BOOK
+                and recommendation.explicit_kind is None
+            ):
+                raise RecommendationError(
+                    f"line {line}: missing file or explicit article.kind='no_copy'"
+                )
         if article_type in {
             ArticleType.CHAPTER,
             ArticleType.PART,
@@ -1197,6 +1282,26 @@ def build_plan(
                     f"line {line}: {article_type.name} parent must be a BOOK Article"
                 )
 
+        existing = get_article(recommendation.name)
+        part_pdf = None
+        if kind is ArticleKind.part:
+            if parent_article is None:
+                raise RecommendationError(
+                    f"line {line}: part requires an existing parent"
+                )
+            part_pdf = _chapter_pdf(
+                parent_article, recommendation.parent_sha256, tags, line
+            )
+            # Bind the selection once. Retaining the relative tag would duplicate it.
+            tags = tuple(t for t in tags if not isinstance(t, ArticleTag.PartLocation))
+            if existing is not None:
+                current_pdf = existing.get_pdf_reference()
+                if current_pdf is not None and (
+                    part_pdf is None or current_pdf.cache_key() != part_pdf.cache_key()
+                ):
+                    raise RecommendationError(
+                        f"line {line}: existing chapter PDF differs"
+                    )
         backing_item: ItemFile | None = None
         backing_digest: tuple[int, str] | None = None
         if backing := recommendation.backing:
@@ -1260,7 +1365,6 @@ def build_plan(
                 ),
             )
 
-        existing = get_article(recommendation.name)
         replacement_file = None
         superseded_copies = []
         for superseded_spec in recommendation.supersedes:
@@ -1298,7 +1402,7 @@ def build_plan(
                 superseded_copies.append((old, prior_file))
         explicit_path = file.destination_folder if file is not None else None
         article_path = explicit_path
-        if file is not None or backing_item is not None:
+        if file is not None or backing_item is not None or part_pdf is not None:
             if explicit_path is None:
                 if existing is not None:
                     # The inferred path is a creation default. Retries use the
@@ -1382,6 +1486,7 @@ def build_plan(
             superseded_copies=tuple(superseded_copies),
             backing_item=backing_item,
             backing_digest=backing_digest,
+            part_pdf=part_pdf,
         )
         if existing is not None and replacement_file is None:
             _check_field_snapshot(existing, action)
@@ -1436,6 +1541,14 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
             "article type",
             "None" if row.article_type is None else row.article_type.name,
         )
+        if row.parent_sha256 is not None:
+            generic_recommendations._print_review_detail(
+                "parent PDF SHA256", row.parent_sha256
+            )
+        if row.explicit_kind is not None:
+            generic_recommendations._print_review_detail(
+                "article kind", row.explicit_kind.name
+            )
         for field_name, value in row.fields.items():
             generic_recommendations._print_review_detail(
                 "field", f"{field_name}={value!r}"
@@ -1599,6 +1712,8 @@ def add_virtual_models(
                 article.author_tags = author_tags  # type: ignore[assignment]
             fields = _replacement_fields(action, article, action.tags)
         article._virtual_source_path = action.source_path
+        if action.part_pdf is not None:
+            article._virtual_pdf_backing = action.part_pdf
         for field, value in fields.items():
             setattr(article, field, value)
         planned_articles[action.recommendation.name] = article
@@ -1789,8 +1904,13 @@ def execute_plan(
         if file is None:
             from taxonomy.library.integration import bind_article
 
+            if action.part_pdf is not None and not article.is_virtual:
+                with configured_catalog(writable=True) as catalog:
+                    catalog.bind(
+                        article.id, action.part_pdf, action.recommendation.reason
+                    )
             bind_article(article)
-            if action.backing_item is not None:
+            if action.backing_item is not None or action.part_pdf is not None:
                 run_auxiliary(article, add_history=True)
             elif action.article is None:
                 add_article_history(article)

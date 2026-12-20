@@ -3,7 +3,7 @@
 import re
 
 from taxonomy.db import models
-from taxonomy.db.constants import ArticleType, NamingConvention
+from taxonomy.db.constants import ArticleKind, ArticleType, NamingConvention
 from taxonomy.db.models.person import Person
 
 from .article import Article, ArticleTag, register_cite_function
@@ -169,7 +169,9 @@ def _citenormal(
     elif full_date:
         out += f". {article.year}. "
     else:
-        out += f". {article.numeric_year()}. "
+        # Missing and undated records use year 1 for sorting.
+        year = article.numeric_year()
+        out += ". n.d. " if year == 1 else f". {year}. "
     if mw:
         url = article.geturl()
         if url:
@@ -261,19 +263,17 @@ def _citenormal(
 
 @register_cite_function("mdd")
 def citemdd(article: Article) -> str:
-    """Citation style for MDD integration.
-
-    - Uses the same base citation as "paper" (no WP markup, no DOI emitted).
-    - Appends either a DOI suffix (doi:...) if present, else an Article id suffix (a#...).
-    """
-    base = _citenormal(
-        article, mw=False, include_url=False, romanize_authors=True, full_date=False
-    )
-    # _citenormal with mw=False already includes URL but not DOI; append preferred suffix
+    """End with a DOI or Article ID. Keep URLs for web-only references without a DOI."""
+    base = citepaper(article, include_url=False, romanize_authors=True).rstrip()
     if article.doi:
         return f"{base} doi:{article.doi}"
-    else:
-        return f"{base} a#{article.id}"
+    if (
+        article.type is ArticleType.WEB
+        and article.kind is ArticleKind.reference
+        and article.url
+    ):
+        base += f" URL: {article.url}"
+    return f"{base} a#{article.id}"
 
 
 @register_cite_function("lemurnews")

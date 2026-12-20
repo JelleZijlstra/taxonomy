@@ -1,4 +1,8 @@
+from taxonomy.db.constants import ArticleKind, ArticleType, NamingConvention
+from taxonomy.db.models.person import AuthorTag, Person
+
 from . import citations, utils
+from .article import Article
 
 
 def test_citepaper() -> None:
@@ -144,3 +148,66 @@ def test_cite_jmamm() -> None:
         " Bonaire, Netherlands Antilles. Journal of Mammalogy 91(4):860–873."
         " https://doi.org/10.1644/09-MAMM-A-208.1."
     )
+
+
+def test_citemdd_web() -> None:
+    author = Person.virtual(
+        family_name="NatureServe",
+        naming_convention=NamingConvention.organization,
+        given_names=None,
+        initials=None,
+        tussenvoegsel=None,
+        suffix=None,
+    )
+    article = Article.virtual(
+        type=ArticleType.WEB,
+        kind=ArticleKind.reference,
+        author_tags=(AuthorTag.Author(author),),
+        year="undated",
+        title="_Zapus pacificus_",
+        publisher="NatureServe Explorer",
+        url="https://example.org/Zapus_pacificus",
+        doi=None,
+    )
+    assert citations.citemdd(article) == (
+        "NatureServe. n.d. _Zapus pacificus_. NatureServe Explorer."
+        f" URL: https://example.org/Zapus_pacificus a#{article.id}"
+    )
+    article.year = "2023-11-15"
+    article.publisher = None
+    assert citations.citemdd(article) == (
+        "NatureServe. 2023. _Zapus pacificus_."
+        f" URL: https://example.org/Zapus_pacificus a#{article.id}"
+    )
+    article.doi = "10.1234/example"
+    assert citations.citemdd(article) == (
+        "NatureServe. 2023. _Zapus pacificus_. doi:10.1234/example"
+    )
+    article.doi = None
+    article.kind = ArticleKind.electronic
+    assert citations.citemdd(article) == (
+        f"NatureServe. 2023. _Zapus pacificus_. a#{article.id}"
+    )
+
+
+def test_citemdd_journal() -> None:
+    article = utils.make_journal_article()
+    assert citations.citemdd(article) == citations.citepaper(article)
+    journal = Article.virtual(
+        type=ArticleType.JOURNAL,
+        kind=ArticleKind.reference,
+        author_tags=(),
+        year=article.year,
+        title=article.title,
+        citation_group=None,
+        series=None,
+        volume="1",
+        issue=None,
+        start_page="1",
+        end_page="2",
+        article_number=None,
+        tags=(),
+        url="https://example.org/journal",
+        doi=None,
+    )
+    assert "https://" not in citations.citemdd(journal)

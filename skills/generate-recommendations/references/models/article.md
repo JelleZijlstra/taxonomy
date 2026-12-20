@@ -189,6 +189,24 @@ CitationGroup, and creates unchecked Persons for its authors. It can install a s
 file or use verified ItemFile page ranges; readable PDFs receive text extraction and
 search indexing. A no-copy BOOK parent is also supported.
 
+When the user requests cataloging a work without a copy, set `article.kind` to
+`"no_copy"`, omit both `file` and `article.backing`, and use an extensionless name.
+Verify the citation from independent bibliographic evidence. Normal type, parent, DOI
+and duplicate checks apply. Supplements require files. Only BOOK rows may omit both the
+backing and the explicit kind.
+
+For a web citation without a file, use `article.type` of `WEB`, `article.kind` of
+`reference`, an extensionless name and an HTTP(S) URL in `article.fields.url`. Use
+`undated` when the source gives no publication date. Keep access dates in evidence.
+
+For a chapter held as part of an existing book, use `CHAPTER`, kind `part`, and an
+`article.parent` with the exact book ID and name. Omit `file` and `article.backing`.
+When the parent has a PDF, provide its reviewed `article.parent_sha256` and one
+serialized `PartLocation` in `article.tags` with the same parent and inclusive,
+one-based PDF pages relative to the parent selection. Intake validates and binds the
+pages, then omits the redundant tag. Keep printed page numbers in the chapter fields.
+For a parent without a PDF, omit both the hash and the page selection.
+
 Use the [add-article skill](../../../add-article/SKILL.md) to research and generate this
 action. It owns a checksum- and size-guarded file move, so do not emulate it with
 generic `create_object`. Static review does not access the database or network; planning

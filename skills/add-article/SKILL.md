@@ -41,11 +41,11 @@ For a target-Name-driven campaign across volumes, use
 coverage tracking, and batch delivery. This skill remains responsible for cataloging and
 companion extraction.
 
-An Article may use a verified ItemFile page range instead of owning a separate file. The
-only supported Article without either backing is a BOOK needed as the parent of a staged
-chapter. Non-PDF files must be parented `SUPPLEMENT` Articles. Stop and explain the
-unsupported case instead of forcing an alternative version, redirect, or other work
-without an electronic copy into this action.
+An Article may use a verified ItemFile page range instead of owning a separate file. For
+a BOOK parent or a user-requested no-copy citation, see the
+[no-copy rules](../generate-recommendations/references/models/article.md). Non-PDF files
+must be parented `SUPPLEMENT` Articles. Stop and explain an unsupported case instead of
+substituting a different work or version.
 
 ## Workflow
 

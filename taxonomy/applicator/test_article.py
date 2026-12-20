@@ -1071,3 +1071,175 @@ def test_explicit_metadata_when_doi_has_no_crossref_record(
     (intake / "download.pdf").write_bytes(pdf + b"changed")
     with pytest.raises(recommendations.RecommendationError):
         recommendations.build_plan((row,), **kwargs)
+
+
+def test_no_copy_requires_explicit_opt_in(tmp_path: Path) -> None:
+    data = _chapter_row(_pdf_bytes())
+    article = data["article"]
+    article["kind"] = "no_copy"
+    with pytest.raises(recommendations.RecommendationError, match="conflicts"):
+        recommendations.parse_recommendation(data, 1)
+    del data["file"]
+    article["name"] = "Ophiotettix 33nov"
+    article["kind"] = "reference"
+    with pytest.raises(
+        recommendations.RecommendationError, match=r"explicit article\.kind"
+    ):
+        recommendations.parse_recommendation(data, 1)
+    del article["kind"]
+    options = Options(new_path=tmp_path, launcher_path=tmp_path)
+    with pytest.raises(recommendations.RecommendationError, match="missing file"):
+        recommendations.build_plan(
+            (recommendations.parse_recommendation(data, 1),),
+            options=options,
+            get_article=lambda _: None,
+        )
+
+
+def test_no_copy_journal(tmp_path: Path) -> None:
+    data = _row(_pdf_bytes())
+    del data["file"]
+    data["article"].update(
+        name="Endodontidae",
+        kind="no_copy",
+        type="JOURNAL",
+        authors=[{"family_name": "Solem", "given_names": "Alan"}],
+    )
+    del data["article"]["doi"]
+    row = recommendations.parse_recommendation(data, 1)
+
+    def plan_for(existing: Article | None) -> recommendations.RecommendationPlan:
+        return recommendations.build_plan(
+            (row,),
+            options=Options(new_path=tmp_path, launcher_path=tmp_path),
+            get_article=lambda _: existing,
+            get_citation_group=lambda _: _citation_group(),
+        )
+
+    plan = plan_for(None)
+    assert plan.actions[0].kind is ArticleKind.no_copy
+    assert plan.actions[0].source_path is None
+    created: list[Article] = []
+
+    def create(name: str, values: Mapping[str, Any]) -> Article:
+        article = Article.virtual(name=name, **values)
+        created.append(article)
+        return article
+
+    recommendations.execute_plan(
+        plan,
+        apply=True,
+        get_or_create_person=lambda **kw: Person.virtual(**kw),
+        create_article=create,
+        add_article_history=lambda _: None,
+    )
+    (existing,) = created
+    assert existing.kind is ArticleKind.no_copy
+    assert plan_for(existing).actions[0].already_applied
+    existing.title = "Changed"
+    with pytest.raises(recommendations.RecommendationError):
+        plan_for(existing)
+
+
+def test_web_reference_intake(tmp_path: Path) -> None:
+    data = _row(_pdf_bytes())
+    data["article"] = {
+        "name": "Mammalia Maine",
+        "type": "WEB",
+        "kind": "reference",
+        "fields": {
+            "title": "Mammals",
+            "year": "undated",
+            "url": "https://example.org/maine",
+        },
+        "authors": [{"family_name": "Smith", "given_names": "Mary"}],
+    }
+    with pytest.raises(recommendations.RecommendationError, match="conflicts"):
+        recommendations.parse_recommendation(data, 1)
+    del data["file"]
+    row = recommendations.parse_recommendation(data, 1)
+    options = Options(new_path=tmp_path, launcher_path=tmp_path)
+    plan = recommendations.build_plan(
+        (row,), options=options, get_article=lambda _: None
+    )
+    assert plan.actions[0].kind is ArticleKind.reference
+    created = []
+
+    def create(name: str, values: Mapping[str, Any]) -> Article:
+        article = Article.virtual(name=name, **values)
+        created.append(article)
+        return article
+
+    recommendations.execute_plan(plan, apply=False, create_article=create)
+    assert not created
+    recommendations.execute_plan(
+        plan,
+        apply=True,
+        create_article=create,
+        get_or_create_person=lambda **kw: Person.virtual(**kw),
+        add_article_history=lambda _: None,
+    )
+    (existing,) = created
+    assert existing.kind is ArticleKind.reference
+    assert (
+        recommendations.build_plan(
+            (row,), options=options, get_article=lambda _: existing
+        )
+        .actions[0]
+        .already_applied
+    )
+    existing.url = "https://example.net"
+    with pytest.raises(recommendations.RecommendationError, match="url"):
+        recommendations.build_plan(
+            (row,), options=options, get_article=lambda _: existing
+        )
+    del data["article"]["fields"]["url"]
+    with pytest.raises(recommendations.RecommendationError, match="URL"):
+        recommendations.parse_recommendation(data, 1)
+
+
+def test_chapter_part_intake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = _chapter_row(_pdf_bytes())
+    del data["file"]
+    spec = data["article"]
+    spec.update(kind="part", name="Ophiotettix 33nov")
+    parent = Article.virtual(
+        name=spec["parent"]["name"], type=ArticleType.BOOK, kind=ArticleKind.no_copy
+    )
+    spec["parent"]["id"] = parent.id
+
+    def build() -> recommendations.RecommendationPlan:
+        return recommendations.build_plan(
+            (recommendations.parse_recommendation(data, 1),),
+            options=Options(new_path=tmp_path, launcher_path=tmp_path),
+            get_article=lambda _: None,
+            get_article_by_id=lambda _: parent,
+        )
+
+    (action,) = build().actions
+    assert action.kind is ArticleKind.part
+    assert action.parent_article is parent
+    monkeypatch.setattr(Article, "has_pdf", lambda self: True)
+    with pytest.raises(recommendations.RecommendationError, match="PartLocation"):
+        build()
+
+
+def test_part_guards_parent_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
+    from taxonomy.library.references import PDFReference
+
+    parent = Article.virtual(name="Book")
+    pdf = PDFReference(FileRef("a" * 64, 512, file_id=1))
+    monkeypatch.setattr(Article, "get_pdf_reference", lambda self: pdf)
+    monkeypatch.setattr(Article, "has_pdf", lambda self: True)
+    location = ArticleTag.PartLocation(parent, 5, 7)
+    with pytest.raises(recommendations.RecommendationError, match="changed parent PDF"):
+        recommendations._chapter_pdf(parent, "b" * 64, (location,), 1)
+    source = Mock()
+    monkeypatch.setattr(recommendations, "library_source", source)
+    assert recommendations._chapter_pdf(parent, "a" * 64, (location,), 1) == pdf.select(
+        5, 7
+    )
+    source.return_value.validate.assert_called_once()
+    source.return_value.validate.side_effect = ValueError("out of bounds")
+    with pytest.raises(recommendations.RecommendationError, match="out of bounds"):
+        recommendations._chapter_pdf(parent, "a" * 64, (location,), 1)

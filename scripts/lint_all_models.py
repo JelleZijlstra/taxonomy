@@ -1,5 +1,8 @@
 """Autofix all model lints and inventory the issues that remain.
 
+Repeat lint on each object until a pass applies no fixes or saves. After ten
+automatic passes, check once with autofix disabled if the object still changed.
+
 The default audit inventory is ``recs/lint/model_lint_issues.jsonl``. Each
 JSONL row identifies one database object and groups all of its remaining lint issues.
 A later Codex session can use the inventory as evidence when writing guarded
@@ -16,7 +19,8 @@ import time
 import traceback
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any
 
@@ -24,6 +28,8 @@ from taxonomy.db.lint_report import DEFAULT_OUTPUT as DEFAULT_OUTPUT
 from taxonomy.db.models import BaseModel
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.lint_types import LintIssue, LintResult
+
+MAX_AUTOFIX_PASSES = 10
 
 
 @dataclass(frozen=True)
@@ -93,6 +99,7 @@ def lint_models(
     objects_with_issues = 0
     issue_count = 0
     structured_autofixes = 0
+    save_count = 0
     issues_by_model: Counter[str] = Counter()
     issues_by_code: Counter[str] = Counter()
 
@@ -100,9 +107,27 @@ def lint_models(
         nonlocal structured_autofixes
         structured_autofixes += 1
 
+    def record_save(_obj: BaseModel) -> None:
+        nonlocal save_count
+        save_count += 1
+
     cfg = LintConfig(
         autofix=True, interactive=False, fix_callback=record_fix, include_object=True
     )
+
+    def lint_until_stable(obj: BaseModel) -> list[LintResult]:
+        for _ in range(MAX_AUTOFIX_PASSES):
+            before = structured_autofixes, save_count
+            issues = list(obj.general_lint(cfg))
+            if before == (structured_autofixes, save_count):
+                return issues
+            obj.reload()
+        print(
+            f"Reached {MAX_AUTOFIX_PASSES} autofix passes for "
+            f"{type(obj).__name__} #{obj.id}; checking remaining issues",
+            flush=True,
+        )
+        return list(obj.general_lint(replace(cfg, autofix=False, fix_callback=None)))
 
     for model in model_classes:
         query = model.select()
@@ -113,7 +138,15 @@ def lint_models(
         model_issue_count = 0
         print(f"START model={model.__name__} objects={total}", flush=True)
         model.clear_lint_caches()
-        try:
+        with ExitStack() as stack:
+            stack.callback(model.clear_lint_caches)
+            # Legacy fixes can save related objects without calling fix_callback.
+            for target in {*get_model_classes(), model}:
+                for event_name in ("creation_event", "save_event"):
+                    event = getattr(target, event_name, None)
+                    if event is not None:
+                        event.on(record_save)
+                        stack.callback(event.handlers.remove, record_save)
             for index, obj in enumerate(query, 1):
                 objects_checked += 1
                 model_objects += 1
@@ -123,7 +156,7 @@ def lint_models(
                         flush=True,
                     )
                 try:
-                    issues = list(obj.general_lint(cfg))
+                    issues = lint_until_stable(obj)
                 except Exception as exc:
                     traceback.print_exc()
                     issues = [lint_error(obj, model, exc)]
@@ -156,8 +189,6 @@ def lint_models(
                     json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n"
                 )
                 output_file.flush()
-        finally:
-            model.clear_lint_caches()
         elapsed = time.monotonic() - started
         print(
             f"DONE model={model.__name__} objects={model_objects} "

@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import gspread
 import pytest
 
-from scripts import mdd_higher_taxa, mdd_taxa
+from scripts import mdd_higher_taxa, mdd_refs_match, mdd_taxa
 from taxonomy import getinput
 from taxonomy.db.constants import (
     AgeClass,
@@ -20,6 +20,7 @@ from taxonomy.db.constants import (
     Status,
 )
 from taxonomy.db.models import Region
+from taxonomy.db.models.article import Article
 from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.occurrence_record import OccurrenceRecordTag
 from taxonomy.db.models.tags import TaxonTag
@@ -132,6 +133,7 @@ def test_csv_review_is_read_only(
         Mock(return_value=Mock(**{"filter.return_value": [taxon]})),
     )
     monkeypatch.setattr(getinput, "choose_one_by_name", lambda *args, **kwargs: "edit")
+    export = Mock()
     if module is mdd_taxa:
 
         def match_species(
@@ -146,13 +148,15 @@ def test_csv_review_is_read_only(
 
         monkeypatch.setattr(module, "check_with_syns_match", match_species)
         monkeypatch.setattr(module, "write_distribution_problems", Mock())
-        monkeypatch.setattr(module, "export_cited_references_csv", Mock())
+        monkeypatch.setattr(module, "export_bibliography", export)
     else:
         monkeypatch.setattr(module, "check_with_syns_match", Mock(return_value=[]))
 
     module.run(input_csv=str(snapshot), syn_sheet_csv=str(synonyms), dry_run=False)
 
     get_sheet.assert_not_called()
+    if module is mdd_taxa:
+        export.assert_called_once_with(input_csv=str(snapshot))
     assert taxon.tags == [TaxonTag.MDD("22")]
 
 
@@ -2134,3 +2138,188 @@ def test_changefile_archive_leaves_revised_source_active(tmp_path: Path) -> None
     plan.move("changefile")
     assert source.read_text() == "newer proposal"
     assert not (tmp_path / "archive").exists()
+
+
+def test_note_citation_issues_and_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    report = tmp_path / "mdd_refs.txt"
+    monkeypatch.setattr(mdd_refs_match, "MDD_FILE", report)
+    monkeypatch.setattr(mdd_refs_match, "get_article_indexes", Mock())
+    monkeypatch.setattr(
+        mdd_refs_match, "resolve_reference", Mock(return_value=(None, None))
+    )
+    article = Mock()
+    article.is_invalid.return_value = False
+    article.cite.return_value = "Canonical a#1"
+    monkeypatch.setattr(Article, "get", Mock(return_value=article))
+    sp = _species(2, "Test_species", "101")
+    sp.row["taxonomyNotesCitation"] = "Old a#1| Unknown |Other"
+    sp.row["distributionNotesCitation"] = "Unknown"
+    issues = list(mdd_taxa.lint_note_citations([sp]))
+    assert [
+        (i.mdd_column, i.description) for i in issues if not i.suggested_change
+    ] == [
+        ("taxonomyNotesCitation", "no matching Article for citation 'Unknown'"),
+        ("taxonomyNotesCitation", "no matching Article for citation 'Other'"),
+        ("distributionNotesCitation", "no matching Article for citation 'Unknown'"),
+    ]
+    assert (
+        [i.suggested_change for i in issues if i.suggested_change]
+        == ["Canonical a#1|Unknown|Other"]
+    )
+    assert report.read_text() == "Other\nUnknown\n"
+    sp.row["taxonomyNotesCitation"] = " NA "
+    sp.row["distributionNotesCitation"] = "Canonical a#1"
+    assert not list(mdd_taxa.lint_note_citations([sp]))
+    assert report.read_text() == ""
+
+
+def test_note_citation_invalid_links(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    report = tmp_path / "mdd_refs.txt"
+    monkeypatch.setattr(mdd_refs_match, "MDD_FILE", report)
+    monkeypatch.setattr(mdd_refs_match, "get_article_indexes", Mock())
+    missing = Article.DoesNotExist
+    monkeypatch.setattr(mdd_refs_match, "resolve_reference", Mock(side_effect=missing))
+    invalid = Mock()
+    invalid.is_invalid.return_value = True
+    monkeypatch.setattr(Article, "get", Mock(side_effect=[missing, invalid]))
+    monkeypatch.setattr(mdd_taxa, "_find_article_by_doi", Mock(return_value=[]))
+    sp = _species(3, "Test_species", "102")
+    sp.row["taxonomyNotesCitation"] = (
+        "Missing a#2|Removed a#3|Bad doi:10.1/x|Stale override"
+    )
+    issues = list(mdd_taxa.lint_note_citations([sp]))
+    assert len(issues) == 4
+    assert all(i.blocking and i.suggested_change is None for i in issues)
+    assert report.read_text().splitlines() == [
+        "Bad doi:10.1/x",
+        "Missing a#2",
+        "Removed a#3",
+        "Stale override",
+    ]
+
+
+def test_note_citation_export_includes_fallback_matches(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sp = _species(2, "Test_species", "101")
+    sp.row["distributionNotesCitation"] = "By title|Invalid a#2"
+    monkeypatch.setattr(
+        mdd_taxa, "get_mdd_species", Mock(return_value={"Test_species": sp})
+    )
+    monkeypatch.setattr(mdd_refs_match, "get_article_indexes", Mock())
+    monkeypatch.setattr(
+        mdd_refs_match,
+        "resolve_reference",
+        Mock(side_effect=[("title", 1), (None, None)]),
+    )
+    article = Mock(id=1)
+    article.is_invalid.return_value = False
+    article.cite.return_value = "Paper"
+    invalid = Mock()
+    invalid.is_invalid.return_value = True
+    model = Mock(return_value=article)
+    model.get.side_effect = [article, invalid]
+    monkeypatch.setattr(mdd_taxa, "Article", model)
+    output = mdd_taxa.export_cited_references_csv(tmp_path / "refs.csv")
+    with output.open() as f:
+        assert (
+            [(r["article_id"], r["species_cited"]) for r in csv.DictReader(f)]
+            == [("1", "Test_species")]
+        )
+
+
+def test_link_citations_after_article_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "changes.jsonl"
+    path.write_text(
+        '{"taxon_id": "23", "column": "taxonomyNotesCitation", '
+        '"old_text": "First|Other", "action": "link_citations", '
+        '"article_names": {"First": "Source"}}\n'
+    )
+    lookup = Mock(side_effect=Article.DoesNotExist)
+    monkeypatch.setattr(Article, "get", lookup)
+    with pytest.raises(ValueError, match="apply the catalogue manifest first"):
+        mdd_taxa.parse_changefile(path)
+    lookup.side_effect = None
+    lookup.return_value.is_invalid.return_value = False
+    lookup.return_value.cite.return_value = "First a#42"
+    (entry,) = mdd_taxa.parse_changefile(path)
+    assert entry.new_text == "First a#42|Other"
+    lookup.assert_called_with(name="Source")
+    with pytest.raises(ValueError, match="invalid citation mapping"):
+        mdd_taxa._link_citations("Other", {"First": "Source"})
+    lookup.return_value.is_invalid.return_value = True
+    with pytest.raises(ValueError, match="invalid Article"):
+        mdd_taxa.parse_changefile(path)
+
+
+@pytest.mark.parametrize(
+    "column", ["taxonomyNotesCitation", "distributionNotesCitation"]
+)
+def test_unmatched_citations_block_sync_before_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, column: str
+) -> None:
+    report = tmp_path / "refs"
+    monkeypatch.setattr(mdd_refs_match, "MDD_FILE", report)
+    monkeypatch.setattr(mdd_refs_match, "get_article_indexes", Mock())
+    monkeypatch.setattr(
+        mdd_refs_match, "resolve_reference", Mock(return_value=(None, None))
+    )
+    monkeypatch.setattr(
+        mdd_taxa,
+        "get_options",
+        lambda: SimpleNamespace(
+            data_path=tmp_path, mdd_species_worksheet_gid=1, mdd_worksheet_gid=2
+        ),
+    )
+    sheet = Mock()
+    sheet.get_worksheet_by_id.return_value.get.side_effect = [
+        [["id", "sciName", column], ["101", "Test_species", "Unresolved|Other"]],
+        [["MDD_species"]],
+    ]
+    monkeypatch.setattr(mdd_taxa, "get_sheet", lambda: sheet)
+    monkeypatch.setattr(mdd_taxa, "lint_species", mdd_taxa.lint_note_citations)
+    monkeypatch.setattr(mdd_taxa, "check_with_syns_match", Mock(return_value=[]))
+    tags = Mock()
+    fixes = Mock()
+    export = Mock()
+    monkeypatch.setattr(mdd_taxa, "check_species_tags", tags)
+    monkeypatch.setattr(mdd_taxa, "maybe_fix_issues", fixes)
+    monkeypatch.setattr(mdd_taxa, "export_bibliography", export)
+    with pytest.raises(ValueError, match="blocked by 2 unresolved note citation"):
+        mdd_taxa.run(dry_run=False)
+    tags.assert_not_called()
+    fixes.assert_not_called()
+    export.assert_not_called()
+    assert report.read_text() == "Other\nUnresolved\n"
+    (differences,) = tmp_path.glob("mdd_taxa/*/differences.csv")
+    with differences.open() as f:
+        rows = list(csv.DictReader(f))
+    assert (
+        [(r["mdd_id"], r["mdd_column"], r["blocking"]) for r in rows]
+        == [("101", column, "True"), ("101", column, "True")]
+    )
+
+
+def test_resolved_note_citation_reformat_does_not_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mdd_refs_match, "MDD_FILE", tmp_path / "refs")
+    monkeypatch.setattr(mdd_refs_match, "get_article_indexes", Mock())
+    monkeypatch.setattr(
+        mdd_refs_match, "resolve_reference", Mock(return_value=("title", 1))
+    )
+    article = Mock()
+    article.is_invalid.return_value = False
+    article.cite.return_value = "Canonical a#1"
+    monkeypatch.setattr(Article, "get", Mock(return_value=article))
+    sp = _species(2, "Test_species", "101")
+    sp.row["taxonomyNotesCitation"] = "Old title|Old title"
+    (issue,) = mdd_taxa.lint_note_citations([sp])
+    assert not issue.blocking
+    assert issue.suggested_change == "Canonical a#1"

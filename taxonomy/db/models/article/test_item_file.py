@@ -732,7 +732,7 @@ def test_mdd_reference_export_uses_electronic_kind(
     art = make_article(library, article_number=None)
     monkeypatch.setattr(Article, "cite", lambda self, style: "Test citation")
     monkeypatch.setattr(CitationGroup, "get_citable_name", lambda self: "Test journal")
-    monkeypatch.setattr(mdd_taxa, "Article", lambda aid: art)
+    monkeypatch.setattr(Article, "get", Mock(return_value=art))
     species = SimpleNamespace(
         row={"sciName": "Test species", "taxonomyNotesCitation": "Test citation a#123"}
     )
