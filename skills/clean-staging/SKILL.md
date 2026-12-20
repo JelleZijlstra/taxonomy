@@ -3,17 +3,19 @@ name: clean-staging
 description:
   Clean up taxonomy staging by reconciling pending and obsolete recommendation manifests
   and MDD changefiles, preparing add-article recommendations for unclaimed rec-staging
-  files, and recommending which untracked repository files to stage, store, or remove.
-  Use for a staging backlog or any requested subset of these queues.
+  files, clearing obsolete staging subdirectories, and recommending which untracked
+  repository files to stage, store, or remove. Give a decision per file. Use for a
+  staging backlog or any requested subset of these queues.
 ---
 
 # Clean taxonomy staging
 
 Work through all four queues unless the user narrows the scope. For an audit or preview,
 report proposed dispositions only. For cleanup, retire verified obsolete artifacts,
-prepare outstanding recommendations and recommend how to handle untracked files. Keep
-live database access read-only throughout. Never apply recommendations, install library
-files, commit or push as part of cleanup.
+prepare outstanding recommendations, clear unused subdirectories in the selected queues
+and recommend how to handle untracked files. Keep live database access read-only
+throughout. Never apply recommendations, install library files, commit or push as part
+of cleanup.
 
 ## Take a baseline
 
@@ -39,10 +41,12 @@ about validity or whether a proposal is still pending.
 
 Keep a per-path ledger for a cleanup in a unique `recs/reports/clean_staging_<run>/`
 directory. Include original paths, evidence, decisions, destinations and remaining
-questions. Check related reports, generating scripts and prior chats when needed to
-identify ownership or successors. Leave ongoing campaigns and files changing under you
-in place. Recheck paths, hashes and ownership before acting. Avoid following symlinks,
-overwriting destinations or moving whole directories with unexamined contents.
+questions. On a recheck, start from the previous report as well as the live inventory.
+Account for files that left the queue. An archive path alone does not establish which
+rows were accepted. Check related reports, generating scripts and prior chats when
+needed to identify ownership or successors. Leave ongoing campaigns and files changing
+under you in place. Recheck paths, hashes and ownership before acting. Avoid following
+symlinks, overwriting destinations or moving whole directories with unexamined contents.
 
 ## Reconcile manifests first
 
@@ -92,6 +96,12 @@ overlapping proposals and any required citations together. A changed value can r
 partial edit. Keep unresolved, skipped, malformed or unverifiable files active. Never
 write to MDD during cleanup.
 
+For a consistent comparison across files, the first live dry run's fresh backup
+`mdd_species.csv` can supply `--input-csv` for the remaining dry runs in that scan.
+Record snapshot time and verify each dry-run summary against the row ledger. Distinguish
+stale edits needing reconciliation from explicit manual rows. If a later proposal
+preserves an earlier edit, state the order and warn against replaying the older value.
+
 During cleanup, retire fully satisfied or demonstrably superseded changefiles to
 `recs/changefiles/archive/` using the same safeguards as for manifests. If you find
 older changefiles elsewhere, identify pending work and check references before
@@ -104,6 +114,8 @@ Refresh the inventory after manifest changes. Include nested PDFs, supplements a
 files under `config.get_options().new_path / "rec-staging"`. For each file, identify one
 disposition.
 
+- **Finder metadata.** Exclude `.DS_Store` from publication intake. Handle it only under
+  the child-directory rule below.
 - **Already covered.** Confirm the exact file object in a valid active `create_article`,
   `create_item_file`, `attach_article_file`, `replace_article_file` or
   `move_to_not_cataloged` row. Record manifest, line and action. Leave it in place. A
@@ -121,11 +133,37 @@ disposition.
   [Article file actions](../generate-recommendations/references/models/article.md). For
   verified duplicates or rejects, propose checksum-guarded `move_to_not_cataloged`.
   Leave any unsupported or unidentified file in place with the specific obstacle and
-  next step. Never directly move or delete intake files.
+  next step. Never directly move or delete intake sources. The only metadata exception
+  is a lone regular `.DS_Store` in a removable child directory as described below.
 
 Validate every new or replacement manifest with the complete review, dry run, simulation
 and lint workflow in generate-recommendations. Check dependencies and conflicts together
 before retiring predecessors. Report skipped or incomplete checks.
+
+## Clear unused staging subdirectories
+
+Aim to leave only standard directories and those still needed. Use the inventory's
+`directories` list, including empty folders, under `recs/manifests/`,
+`recs/changefiles/` and the configured `rec-staging/`. Keep the roots, both top-level
+proposal archives and their entire contents, and other established infrastructure. Stay
+within the requested queues. Record the disposition of each child directory, including
+why any remain.
+
+- Resolve contents first. Archive finished proposals and their verified sidecars as
+  above. Put new proposals at the queue root by default. Check references, generators,
+  library cleanup registrations and ongoing work before retiring a directory. Never
+  flatten active campaigns, break source paths or move or delete intake sources to clear
+  a folder. Identify directories that can clear after application and library cleanup.
+- **During cleanup, delete unused empty child directories and those containing only
+  `.DS_Store`.** Work deepest first so parents can qualify after their children are
+  gone. Recheck containment, each path component for symlinks, ownership and all entries
+  including hidden ones immediately before acting. If the sole remaining entry is a
+  regular, non-symlink `.DS_Store`, delete that file by exact path and record it. Then
+  remove the empty directory with `rmdir`. Repeat for eligible parents up to but
+  excluding the root. Never use recursive deletion or wildcard removal. Preserve all
+  other hidden files. Leave changed, unreadable, linked, mounted, referenced or
+  uncertain paths in place. Report blockers and verify removals with the final
+  inventory. In a preview or recheck, give recommendations only.
 
 ## Recommend what to do with untracked repository files
 
@@ -154,9 +192,30 @@ blanket cleanup and broad ignore rules. Report executed actions separately.
 
 ## Verify and hand off
 
-Repeat the inventory and compare it with the baseline, including newly created files.
-Recheck the index and working tree. Explain every difference and reconcile totals for
-each queue. Link the ledger, list what still needs application in dependency order,
-separate manual decisions from blocked work, and give archive paths, intake coverage,
-validation results and Git recommendations. Distinguish completed filesystem changes
-from proposed database changes. Leave application to the user.
+Repeat the inventory and compare it with the baseline, including new files and
+directories. Recheck the index and working tree. Explain differences and reconcile
+totals for each queue. Leave application to the user.
+
+Write a short decision report in the run directory. Lead with the active counts and what
+the user should do first. Use the following two separate tables in review order, one
+linked row per file, even for overlapping alternatives and non-executable output.
+Include both queues in the report and final reply unless the user narrowed the scope.
+Say when a queue is empty or unverified. Keep the detailed ledger and logs behind links.
+
+| Active manifest | Recommendation                                     | What to decide                                                            |
+| --------------- | -------------------------------------------------- | ------------------------------------------------------------------------- |
+| Linked filename | Review and apply / keep for research / hold / skip | Intended effect, relevant lines, dependencies, validation and any blocker |
+
+| Active MDD changefile | Recommendation                                  | Pending | Applied | Stale | Manual | What to decide                                            |
+| --------------------- | ----------------------------------------------- | ------- | ------- | ----- | ------ | --------------------------------------------------------- |
+| Linked filename       | Review together / reconcile first / hold / skip | Count   | Count   | Count | Count  | Taxa, columns, lines, citation dependencies and conflicts |
+
+Give one clear recommendation per row. Identify which overlapping file to use and which
+to skip. A passing dry run alone is insufficient to recommend all rows. Link per-cell
+details and report failed or skipped checks separately from zero counts.
+
+Follow with a separate **Archived or superseded** table giving each former filename,
+destination, decision and evidence, including unresolved rows and their successors. On
+rechecks, make the current report easy to find from the earlier report and mark obsolete
+guidance as historical. Finish with intake coverage, directory dispositions, Git
+recommendations and validation gaps. Distinguish executed changes from proposals.

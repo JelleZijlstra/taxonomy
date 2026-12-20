@@ -5,9 +5,7 @@ from pathlib import Path
 
 from taxonomy.db.models import BaseModel
 
-DEFAULT_OUTPUT = (
-    Path(__file__).parents[2] / "recs" / "manifests" / "model_lint_issues.jsonl"
-)
+DEFAULT_OUTPUT = Path(__file__).parents[2] / "recs" / "lint" / "model_lint_issues.jsonl"
 
 
 def load_object_ids(path: Path) -> dict[type[BaseModel], list[int]]:

@@ -16,6 +16,7 @@ notes/
 outputs/
 recs/changefiles/
 recs/data/
+recs/lint/
 recs/manifests/
 recs/reports/
 recs/scripts/

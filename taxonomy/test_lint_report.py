@@ -101,6 +101,7 @@ def test_fix_lint_report_default_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lint_report, "load_object_ids", load)
     shell.fix_lint_report()
     assert paths == [lint_all_models.DEFAULT_OUTPUT]
+    assert paths[0] == Path(__file__).parents[1] / "recs/lint/model_lint_issues.jsonl"
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,6 @@
 """Autofix all model lints and inventory the issues that remain.
 
-The output is an audit inventory, not an executable recommendation manifest. Each
+The default audit inventory is ``recs/lint/model_lint_issues.jsonl``. Each
 JSONL row identifies one database object and groups all of its remaining lint issues.
 A later Codex session can use the inventory as evidence when writing guarded
 recommendations for ``scripts/apply_recommendations.py``.

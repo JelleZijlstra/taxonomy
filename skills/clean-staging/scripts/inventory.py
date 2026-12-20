@@ -26,13 +26,26 @@ FILE_ACTIONS = {
 type Record = dict[str, Any]
 
 
-def files(root: Path, warnings: list[str]) -> Iterator[Path]:
+def files(root: Path, warnings: list[str], directories: list[Record]) -> Iterator[Path]:
     if root.is_symlink() or not root.is_dir():
         warnings.append(f"Missing or symlinked root: {root}")
         return
     for folder, dirs, names in root.walk(on_error=lambda e: warnings.append(str(e))):
         if folder in (MANIFESTS, CHANGEFILES) and "archive" in dirs:
             dirs.remove("archive")
+        if folder != root:
+            directories.append({
+                "path": str(folder),
+                "empty": not dirs and not names,
+                "ds_store_only": (
+                    not dirs
+                    and names == [".DS_Store"]
+                    and not (folder / ".DS_Store").is_symlink()
+                    and (folder / ".DS_Store").is_file()
+                ),
+                "child_directories": len(dirs),
+                "other_entries": len(names),
+            })
         dirs.sort()
         for name in sorted(names):
             path = folder / name
@@ -84,12 +97,15 @@ def scan_proposal(
 
 def inventory(new_path: Path) -> Record:
     warnings: list[str] = []
+    directories: list[Record] = []
     claims: list[Record] = []
     manifests = [
-        scan_proposal(path, warnings, claims) for path in files(MANIFESTS, warnings)
+        scan_proposal(path, warnings, claims)
+        for path in files(MANIFESTS, warnings, directories)
     ]
     changefiles = [
-        scan_proposal(path, warnings) for path in files(CHANGEFILES, warnings)
+        scan_proposal(path, warnings)
+        for path in files(CHANGEFILES, warnings, directories)
     ]
     by_path: dict[str, list[Record]] = defaultdict(list)
     for claim in claims:
@@ -108,7 +124,7 @@ def inventory(new_path: Path) -> Record:
             claim["status"] = "outside staging"
 
     intake = []
-    for path in files(new_path / STAGING, warnings):
+    for path in files(new_path / STAGING, warnings, directories):
         key = str(path.relative_to(new_path))
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -130,6 +146,7 @@ def inventory(new_path: Path) -> Record:
     )
     return {
         "warnings": warnings,
+        "directories": directories,
         "manifests": manifests,
         "changefiles": changefiles,
         "new_path": str(new_path),
