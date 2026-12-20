@@ -1,5 +1,6 @@
 *.pyc
 tmp/
+manuscripts/
 taxonomy/db/settings.py
 .DS_Store
 *.sublime-*
