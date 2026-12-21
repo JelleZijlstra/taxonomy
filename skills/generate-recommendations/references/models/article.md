@@ -221,14 +221,20 @@ sole suggested folder when there is one and the library root otherwise. An expli
 an inferred folder uses its stored path.
 
 For a confirmed proof followed by the final PDF of the same publication, set
-`article.supersedes` to the existing Article's exact `id` and `name`. The DOI must
-agree. Intake applies final bibliographic fields and refreshes the search index on the
-existing Article. Its launcher keeps the same name and catalog identity, and the
-previous PDF is accessible through `open_secondary`. An explicit destination folder
-moves that launcher. If the final Article already exists under the requested name,
-intake retains its primary PDF and redirects reviewed earlier copies to it, preserving
-their files as secondaries. With multiple earlier copies and no existing final record,
-the first listed Article keeps its ID.
+`article.supersedes` to the existing Article's exact `id` and `name`. The DOI must agree
+unless the sole earlier Article is an electronic journal proof with no DOI and
+`start_page="in press"`. In that case supply `article.superseded_sha256` from the
+current primary PDF. Keep the same name, title, year, existing authors and journal. Give
+explicit numeric start and end pages and any verified volume, issue and DOI. This path
+skips DOI expansion and still checks DOI collisions.
+
+Intake applies final bibliographic fields and refreshes the search index on the existing
+Article. Its launcher keeps the same name and catalog identity, and the previous PDF is
+accessible through `open_secondary`. An explicit destination folder moves that launcher.
+If the final Article already exists under the requested name, intake retains its primary
+PDF and redirects reviewed earlier copies to it, preserving their files as secondaries.
+With multiple earlier copies and no existing final record, the first listed Article
+keeps its ID.
 
 ## Attaching the first PDF to a reference Article
 

@@ -1,12 +1,20 @@
 """Functions for citing articles."""
 
 import re
+from collections.abc import Iterator
+
+from unidecode import unidecode
 
 from taxonomy.db import models
 from taxonomy.db.constants import ArticleKind, ArticleType, NamingConvention
 from taxonomy.db.models.person import Person
 
 from .article import Article, ArticleTag, register_cite_function
+
+
+def _thesis_degree(article: Article) -> str:
+    degree = article.series or ""
+    return {"PhD": "Ph.D.", "MSc": "M.Sc."}.get(degree, degree)
 
 
 def wikify(s: str) -> str:
@@ -418,10 +426,7 @@ def citejhe(article: Article) -> str:
             )
             out += page_range(article)
     elif article.type == ArticleType.THESIS:
-        out += (
-            f"{article.thesis_gettype(periods=True)} Dissertation,"
-            f" {article.institution}"
-        )
+        out += f"{_thesis_degree(article)} Dissertation, {article.institution}"
     else:
         out += "<!--Unknown citation type; fallback citation-->"
     # final cleanup
@@ -579,7 +584,7 @@ def citepalaeontology(article: Article) -> str:
             out += f"{enclosing.pages} pp."
     elif article.type == ArticleType.THESIS:
         out += f"<i>{article.get_title()}</i>. Unpublished "
-        out += article.thesis_gettype(periods=True)
+        out += _thesis_degree(article)
         out += f" thesis, {article.institution}"
         out += f", {article.pages} pp."
     else:
@@ -746,74 +751,226 @@ def citejvp(article: Article) -> str:
     return re.sub(r"\s+", " ", re.sub(r"(?<!\.)\.\.(?!\.)", ".", out))
 
 
+def author_year_key(article: Article) -> str:
+    authors = article.get_authors()
+    family = authors[0].get_transliterated_family_name() if authors else ""
+    name = re.sub("[^A-Za-z]", "", unidecode(family)) or "Anonymous"
+    return f"{name}{article.valid_numeric_year() or 'ND'}"
+
+
 def getrefname(art: Article) -> str:
-    # generate refname, which should usually be unique with this method
-    authors = art.get_authors()
-    if authors:
-        author = authors[0].family_name
+    """Default standalone key. Bibliography exporters can allocate unique keys."""
+    start = None if art.is_in_press() else art.start_page
+    locator = (art.volume or "") + (start or art.article_number or "")
+    return author_year_key(art) + re.sub("[^a-zA-Z0-9]", "", locator)
+
+
+def _export_key(article: Article, key: str | None) -> str:
+    if key is None:
+        return getrefname(article)
+    if not re.fullmatch(r"[a-zA-Z0-9_.:+-]+", key):
+        raise ValueError(f"Invalid citation key {key!r}")
+    return key
+
+
+def _tex(text: str) -> str:
+    escapes = {
+        "\\": r"\textbackslash{}",
+        "{": r"\lbrace{}",
+        "}": r"\rbrace{}",
+        "~": r"\textasciitilde{}",
+        "^": r"\textasciicircum{}",
+    }
+    return re.sub(r"[\\~^&%$#_{}]", lambda m: escapes.get(m[0], "\\" + m[0]), text)
+
+
+def _export_title(article: Article, *, bibtex: bool) -> str:
+    text = article.get_title().replace(r"\.", ".")
+    # Hesperomys marks italic runs with underscores.
+    if not bibtex:
+        return re.sub(r"_([^_]+)_", r"\1", text)
+    parts = re.split(r"_([^_]+)_", text)
+    title = "".join(
+        r"\textit{" + _tex(part) + "}" if i % 2 else _tex(part)
+        for i, part in enumerate(parts)
+    )
+    return "{" + title + "}"  # Protect capitalization, including genus names.
+
+
+def _export_name(person: Person, *, bibtex: bool) -> str:
+    family = person.family_name
+    if person.naming_convention is NamingConvention.organization:
+        return "{" + _tex(family) + "}" if bibtex else family + ","
+    given = person.given_names or person.initials or ""
+    if person.tussenvoegsel:
+        if person.naming_convention is NamingConvention.vietnamese:
+            given = f"{person.tussenvoegsel} {given}".strip()
+        else:
+            family = f"{person.tussenvoegsel} {family}"
+    # BibTeX expects "family, suffix, given", RIS uses "family, given, suffix".
+    suffix = person.suffix or ""
+    if not given and not suffix:
+        if bibtex and " " in family:
+            return "{" + _tex(family) + "}"
+        return _tex(family) if bibtex else family
+    parts: tuple[str, ...]
+    if suffix:
+        parts = (family, suffix, given) if bibtex else (family, given, suffix)
     else:
-        author = ""
-    refname = f"{author}{art.year}{art.volume}{art.start_page}"
-    if refname == "":
-        refname = art.get_title() or ""
-    if refname.isnumeric():
-        refname = f"ref{refname}"
-    return refname.replace("'", "")
+        parts = (family, given)
+    name = ", ".join(parts)
+    return _tex(name) if bibtex else name
+
+
+def _export_types(article: Article) -> tuple[str, str]:
+    match article.type:
+        case ArticleType.JOURNAL:
+            return "JOUR", "article"
+        case ArticleType.BOOK:
+            return "BOOK", "book"
+        case ArticleType.CHAPTER | ArticleType.PART:
+            return "CHAP", "incollection"
+        case ArticleType.THESIS:
+            return "THES", {
+                "PhD": "phdthesis",
+                "MSc": "mastersthesis",
+                "MA": "mastersthesis",
+            }.get(article.series or "", "misc")
+        case ArticleType.WEB:
+            return "ELEC", "misc"
+        case _:
+            return "GEN", "misc"
+
+
+def _export_group(article: Article) -> str | None:
+    return article.citation_group.get_citable_name() if article.citation_group else None
+
+
+# Titles retain markup and people retain their name components until serialization.
+def _export_fields(
+    article: Article,
+) -> Iterator[tuple[str, str, str | Article | list[Person] | None]]:
+    """Yield RIS tag, BibTeX field and value. An empty tag skips that format."""
+    yield "AU", "author", article.get_authors()
+    yield "TI", "title", article
+    if article.valid_numeric_year() is not None:
+        yield "PY", "year", article.get_year_only()
+    else:
+        yield "", "year", "n.d."
+    if article.type is ArticleType.JOURNAL:
+        yield "T2", "journal", _export_group(article)
+        yield "T3", "series", article.series
+        yield "VL", "volume", article.volume
+        yield "IS", "number", article.issue
+    elif article.type is ArticleType.THESIS:
+        school = _export_group(article) or article.publisher
+        yield (
+            "PB",
+            "howpublished" if _export_types(article)[1] == "misc" else "school",
+            school,
+        )
+        yield "M3", "type", article.series
+    elif article.type in {ArticleType.BOOK, ArticleType.CHAPTER, ArticleType.PART}:
+        book = article
+        if article.type is not ArticleType.BOOK and article.parent:
+            book = article.parent
+            yield "T2", "booktitle", book
+            if article.type is ArticleType.CHAPTER and book.type is ArticleType.BOOK:
+                yield "A2", "editor", book.get_authors()
+            if book.type is ArticleType.PART and book.parent:
+                book = book.parent
+                yield "T3", "series", book
+            elif book.type is ArticleType.JOURNAL:
+                yield "T3", "journal", _export_group(book)
+                yield "IS", "number", book.issue
+            else:
+                yield "T3", "series", book.series
+        else:
+            yield "T3", "series", book.series
+        yield "VL", "volume", article.volume or book.volume
+        if book.type is ArticleType.BOOK:
+            yield "PB", "publisher", book.publisher
+            yield "CY", "address", _export_group(book)
+            yield "SN", "isbn", book.get_identifier(ArticleTag.ISBN)
+        elif book.type is ArticleType.THESIS:
+            yield "PB", "publisher", _export_group(book)
+    else:
+        yield "PB", "howpublished", article.publisher
+
+    if article.is_in_press() or any(article.get_tags(article.tags, ArticleTag.InPress)):
+        yield "N1", "note", "In press"
+    start = None if article.is_in_press() else article.start_page
+    end = article.end_page
+    if should_use_article_number(article):
+        start, end = article.article_number, None
+    if start:
+        yield "SP", "", start
+        if end and end != start:
+            yield "EP", "", end
+            yield "", "pages", f"{start}--{end}"
+        else:
+            yield "", "pages", start
+    elif end:
+        yield "EP", "pages", end
+    if article.type in {ArticleType.BOOK, ArticleType.THESIS} and article.pages:
+        yield "N1", "", f"{article.pages} pp."
+        yield "", "pagetotal", article.pages
+    yield "DO", "doi", article.doi
+    if (
+        article.type is ArticleType.WEB
+        and article.kind is ArticleKind.reference
+        and not article.doi
+    ):
+        yield "UR", "url", article.url
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+@register_cite_function("ris")
+def citeris(article: Article, *, key: str | None = None) -> str:
+    if article.issupplement() and article.parent:
+        article = article.parent
+    lines = [f"TY  - {_export_types(article)[0]}", f"ID  - {_export_key(article, key)}"]
+    for tag, _, value in _export_fields(article):
+        if not tag or not value:
+            continue
+        if isinstance(value, list):
+            lines.extend(
+                f"{tag}  - {_one_line(_export_name(person, bibtex=False))}"
+                for person in value
+            )
+        else:
+            text = (
+                _export_title(value, bibtex=False)
+                if isinstance(value, Article)
+                else value
+            )
+            lines.append(f"{tag}  - {_one_line(text)}")
+    lines.append("ER  -")
+    return "\n".join(lines)
 
 
 @register_cite_function("bibtex")
-def citebibtex(article: Article) -> str:
-    out = "@"
-
-    def add(key: str, value: str | None, *, mandatory: bool = False) -> None:
-        nonlocal out
-        if not value:
-            if mandatory:
-                print(f"Bibtex error: required property {key} is empty")
-            return
-        out += f'\t{key} = "{value}",\n'
-
-    if article.type == ArticleType.JOURNAL:
-        out += "article"
-    elif article.type == ArticleType.BOOK:
-        out += "book"
-    elif article.type == ArticleType.CHAPTER:
-        out += "incollection"
-    elif article.type == ArticleType.THESIS:
-        thesis_type = article.thesis_gettype()
-        if thesis_type == "PhD":
-            out += "phdthesis"
-        elif thesis_type == "MSc":
-            out += "mscthesis"
+def citebibtex(article: Article, *, key: str | None = None) -> str:
+    if article.issupplement() and article.parent:
+        article = article.parent
+    lines = [f"@{_export_types(article)[1]}{{{_export_key(article, key)},"]
+    for _, field, value in _export_fields(article):
+        if not field or not value:
+            continue
+        if isinstance(value, list):
+            text = " and ".join(_export_name(person, bibtex=True) for person in value)
+        elif isinstance(value, Article):
+            text = _export_title(value, bibtex=True)
+        elif field in {"doi", "url"}:
+            text = value.replace("{", "%7B").replace("}", "%7D")
         else:
-            out += "misc"
-    else:
-        out += "misc"
-    out += f"{{{getrefname(article)},\n"
-    authors = format_authors(article, space_initials=True, separator=" and")
-    # stuff that goes in every citation type
-    add("author", authors, mandatory=True)
-    add("year", article.year, mandatory=True)
-    if article.get_title() is not None:
-        title = re.sub(r"_([^_]+)_", r"\textit{\1}", article.get_title())
-        title = f"{{{title}}}"
-        add("title", title, mandatory=True)
-    if article.type == ArticleType.THESIS:
-        add("school", article.institution, mandatory=True)
-    elif article.type == ArticleType.JOURNAL:
-        if article.citation_group:
-            add("journal", article.citation_group.get_citable_name(), mandatory=True)
-        add("volume", article.volume)
-        add("number", article.issue)
-        add("pages", f"{article.start_page}--{article.end_page}")
-    elif article.type == ArticleType.BOOK:
-        add("publisher", article.publisher, mandatory=True)
-        add("address", article.place_of_publication)
-    isbn = article.get_identifier(ArticleTag.ISBN)
-    if isbn:
-        add("note", f"ISBN {isbn}")
-    out += "}"
-    return out
+            text = _tex(value)
+        lines.append(f"  {field} = {{{_one_line(text)}}},")
+    lines.append("}")
+    return "\n".join(lines)
 
 
 @register_cite_function("zootaxa")
@@ -990,7 +1147,7 @@ def cite_jmamm(article: Article) -> str:
             if pages:
                 out += f" {pages}."
         case ArticleType.THESIS:
-            out += f" {article.thesis_gettype(periods=True)} thesis."
+            out += f" {_thesis_degree(article)} thesis."
             if article.institution:
                 out += f" {article.institution}."
         case ArticleType.WEB | ArticleType.MISCELLANEOUS:
@@ -1115,7 +1272,7 @@ def citewp(article: Article, *, commons: bool = False) -> str:
                 paras[last_first] = re.sub(r"\.$", "", paras[last_first] or "")
     elif article.type == ArticleType.THESIS:
         paras["title"] = article.get_title()
-        paras["degree"] = article.thesis_gettype()
+        paras["degree"] = article.series
         paras["publisher"] = article.institution
         paras["pages"] = article.pages
     elif article.type == ArticleType.WEB:

@@ -12,11 +12,18 @@ import pytest
 from taxonomy.applicator import article as recommendations
 from taxonomy.applicator.proposals import ProposalBuilder
 from taxonomy.config import Options
-from taxonomy.db.constants import AgeClass, ArticleKind, ArticleType, DateSource, Rank
+from taxonomy.db.constants import (
+    AgeClass,
+    ArticleKind,
+    ArticleType,
+    DateSource,
+    PersonType,
+    Rank,
+)
 from taxonomy.db.models import Article, CitationGroup, Person, Taxon
 from taxonomy.db.models.article import folder_validator
 from taxonomy.db.models.article.article import ArticleTag
-from taxonomy.db.models.person import VirtualPerson
+from taxonomy.db.models.person import AuthorTag, VirtualPerson
 from taxonomy.library.references import FileRef
 
 
@@ -143,6 +150,70 @@ def test_superseding_article_guards(
         run_auxiliary=lambda _article, **_kwargs: None,
     )
     create.assert_not_called()
+
+
+@pytest.mark.parametrize("doi", [None, "10.1234/example"])
+def test_supersede_unidentified_proof(
+    tmp_path: Path, mock_library: dict[int, FileRef], doi: str | None
+) -> None:
+    pdf = _pdf_bytes()
+    data = _row(pdf)
+    person = Person.virtual(
+        family_name="Solem", given_names="Alan", tags=(), type=PersonType.checked
+    )
+    old = Article.virtual(
+        name=data["article"]["name"],
+        title="Reviewed title",
+        year="2024",
+        doi=None,
+        kind=ArticleKind.electronic,
+        type=ArticleType.JOURNAL,
+        path="Mollusca",
+        parent=None,
+        start_page="in press",
+        end_page=None,
+        tags=(ArticleTag.InPress(),),
+        citation_group=_citation_group(),
+        author_tags=(AuthorTag.Author(person),),
+    )
+    data["article"].update(
+        type="JOURNAL",
+        doi=doi,
+        authors=[{"person": {"id": person.id, "name": "Solem"}}],
+        supersedes=[{"id": old.id, "name": old.name}],
+        superseded_sha256="a" * 64,
+    )
+    data["article"]["fields"].update(year="2024", start_page="123", end_page="130")
+    (tmp_path / "download.pdf").write_bytes(pdf)
+    (tmp_path / "Mollusca").mkdir()
+    row = recommendations.parse_recommendation(data, 1)
+
+    def plan() -> recommendations.RecommendationPlan:
+        return recommendations.build_plan(
+            (row,),
+            options=Options(new_path=tmp_path, launcher_path=tmp_path),
+            get_article=lambda _: old,
+            get_article_by_id=lambda _: old,
+            get_person_by_id=lambda _: person,
+            articles_with_doi=lambda _: (),
+            is_catalog_folder=lambda _: True,
+            get_citation_group=lambda _: _citation_group(),
+            expand_doi=Mock(side_effect=AssertionError("explicit metadata only")),
+        )
+
+    mock_library[id(old)] = FileRef("b" * 64, 512, file_id=10)
+    with pytest.raises(recommendations.RecommendationError, match="proof guard"):
+        plan()
+    mock_library[id(old)] = FileRef("a" * 64, 512, file_id=10)
+    old.doi = "10.1234/conflict"
+    with pytest.raises(recommendations.RecommendationError, match="proof guard"):
+        plan()
+    old.doi = None
+    recommendations.execute_plan(
+        plan(), apply=True, run_auxiliary=lambda _article, **_kwargs: None
+    )
+    assert old.start_page == "123" and old.doi == doi
+    assert plan().actions[0].article is old
 
 
 def test_supersedes_requires_file_doi_and_existing_guards() -> None:

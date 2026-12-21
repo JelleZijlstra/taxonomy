@@ -391,13 +391,12 @@ Edited-volume pair example (each object is one JSONL line):
 Optional Article keys are:
 
 - `supersedes`: existing `{id, name}` snapshots of earlier electronic versions of the
-  same DOI. Use only after inspecting both versions. Planning requires the same DOI and
-  rejects unrelated DOI collisions or conflicting existing parent links. After
-  installing and indexing the final file, application retains each earlier file and
-  marks its Article as an alternative version pointing to the final Article. Include
-  guarded companion updates for every reference that should use the final publication.
-  Exact completed and interrupted states are retryable; this does not rename or delete
-  an earlier library file.
+  same publication. Inspect both versions and include guarded companion updates for all
+  dependent pages. The primary file is replaced in place and the old file remains
+  available as a secondary. The DOI must agree, except for a single DOI-less journal
+  proof marked in press. For that case use the same name and guard the old PDF with
+  `article.superseded_sha256` as described in the
+  [Article recommendations guide](../generate-recommendations/references/models/article.md).
 
 - `type`: an `ArticleType` name such as `JOURNAL`, `BOOK`, or `THESIS`;
 - `fields`: string or null values for `year`, `title`, `series`, `volume`, `issue`,

@@ -188,6 +188,7 @@ class Recommendation:
     backing: ItemFileBacking | None = None
     explicit_kind: ArticleKind | None = None
     parent_sha256: str | None = None
+    superseded_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -738,7 +739,28 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         raise RecommendationError(
             f"line {line_number}: supersedes requires existing ID/name guards"
         )
-    if supersedes and (doi is None or file is None):
+    digest = None
+    if "superseded_sha256" in article:
+        digest = _required_str(article, "superseded_sha256", line_number).lower()
+        if (
+            len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)
+            or file is None
+            or digest == file.sha256
+            or len(supersedes) != 1
+            or supersedes[0].name != name
+            or article_type is not ArticleType.JOURNAL
+            or set(fields)
+            - {"title", "year", "volume", "issue", "start_page", "end_page"}
+            or not fields.get("title")
+            or not fields.get("year")
+            or not (fields.get("start_page") or "").isdigit()
+            or not (fields.get("end_page") or "").isdigit()
+        ):
+            raise RecommendationError(
+                f"line {line_number}: superseded_sha256 requires a distinct prior SHA256 and one same-name journal proof with explicit final metadata"
+            )
+    elif supersedes and (doi is None or file is None):
         raise RecommendationError(
             f"line {line_number}: supersedes requires a DOI and an electronic file"
         )
@@ -756,6 +778,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         "parent",
         "ref",
         "supersedes",
+        "superseded_sha256",
     }
     if unknown_article:
         raise RecommendationError(
@@ -795,6 +818,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         file=file,
         ref=ref,
         supersedes=supersedes,
+        superseded_sha256=digest,
         backing=backing,
         explicit_kind=explicit_kind,
         parent_sha256=parent_sha256,
@@ -1076,7 +1100,7 @@ def build_plan(
                 )
 
         raw: Mapping[str, Any] = {}
-        if recommendation.doi is not None:
+        if recommendation.doi is not None and recommendation.superseded_sha256 is None:
             raw = expand_doi(recommendation.doi)
             if not raw and not (
                 recommendation.article_type is not None
@@ -1375,7 +1399,10 @@ def build_plan(
                     f"line {line}: Article {old.id} is superseded more than once"
                 )
             seen_superseded_ids.add(old.id)
-            if old.name != superseded_spec.name or old.doi != recommendation.doi:
+            if old.name != superseded_spec.name or (
+                recommendation.superseded_sha256 is None
+                and old.doi != recommendation.doi
+            ):
                 raise RecommendationError(
                     f"line {line}: superseded Article {old.id} name/DOI guard mismatch"
                 )
@@ -1395,6 +1422,22 @@ def build_plan(
                 raise RecommendationError(
                     f"line {line}: superseded Article {old.id} has no managed file"
                 )
+            if recommendation.superseded_sha256 is not None:
+                if (existing is not None and existing != old) or not _matches_proof(
+                    old, prior_file, recommendation
+                ):
+                    raise RecommendationError(
+                        f"line {line}: superseded Article {old.id} proof guard mismatch"
+                    )
+                if (
+                    not resolved_people
+                    or old.get_authors() != resolved_people
+                    or planned_cg is None
+                    or old.citation_group != planned_cg.citation_group
+                ):
+                    raise RecommendationError(
+                        f"line {line}: superseded Article {old.id} author or journal mismatch"
+                    )
             if existing is None or old == existing:
                 existing = old
                 replacement_file = prior_file
@@ -1582,6 +1625,10 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
             )
         if row.parent is not None:
             generic_recommendations._print_review_detail("parent", repr(row.parent))
+        if row.superseded_sha256 is not None:
+            generic_recommendations._print_review_detail(
+                "proof SHA256", row.superseded_sha256
+            )
         for spec in row.supersedes:
             generic_recommendations._print_review_detail("supersedes", repr(spec))
         if row.file is not None:
@@ -1592,10 +1639,33 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
             )
 
 
+def _matches_proof(article: Article, current: FileRef, row: Recommendation) -> bool:
+    assert row.file is not None
+    if article.title != row.fields["title"] or article.year != row.fields["year"]:
+        return False
+    # A failed attempt can have promoted the PDF before updating the citation.
+    promoted = current.sha256 == row.file.sha256
+    if any(
+        getattr(article, key) not in (None, row.fields[key])
+        for key in ("volume", "issue", "end_page")
+        if key in row.fields
+    ):
+        return False
+    if article.doi is None and article.start_page == "in press":
+        return promoted or current.sha256 == row.superseded_sha256
+    return (
+        promoted
+        and article.doi == row.doi
+        and all(getattr(article, field) == value for field, value in row.fields.items())
+    )
+
+
 def _replacement_fields(
     action: PlannedAction, article: Article, tags: tuple[ArticleTag, ...]
 ) -> dict[str, Any]:
     fields: dict[str, Any] = dict(action.fields)
+    if action.recommendation.superseded_sha256 is not None:
+        fields["doi"] = action.recommendation.doi
     retained = set(article.tags or ())
     final_start = fields.get("start_page")
     if (final_start and final_start != "in press") or fields.get("article_number"):
@@ -1921,9 +1991,18 @@ def execute_plan(
         if action.replacement_file is not None:
             if not article.is_virtual:
                 article.load()
+            if action.recommendation.superseded_sha256 is not None:
+                matches = (
+                    current is not None
+                    and _matches_proof(article, current, action.recommendation)
+                    and article.get_authors() == people
+                    and article.citation_group == cg
+                )
+            else:
+                matches = article.doi == action.recommendation.doi
             if (
                 article.kind is not ArticleKind.electronic
-                or article.doi != action.recommendation.doi
+                or not matches
                 or article.type is not action.article_type
                 or article.parent != parent
                 or article.path not in (action.replacement_path, action.path)

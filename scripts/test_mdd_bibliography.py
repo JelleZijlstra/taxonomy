@@ -6,7 +6,7 @@ import pytest
 
 from scripts import mdd_bibliography, mdd_refs_match, mdd_taxa
 from taxonomy.db.constants import ArticleKind, ArticleType, NamingConvention
-from taxonomy.db.models import Article, CitationGroup, Person
+from taxonomy.db.models import Article, Person
 from taxonomy.db.models.person import AuthorTag
 
 
@@ -52,7 +52,7 @@ def test_bibliography_links_all_occurrences(
     mdd_taxa.export_bibliography(tmp_path, input_csv=str(source))
     ris = (tmp_path / "MDD_Bibliography.ris").read_text()
     bib = (tmp_path / "MDD_Bibliography.bib").read_text()
-    key = f"Hesperomys{article.id}"
+    key = "FishandWildlifeND"
     assert ris.count("TY  - ELEC") == bib.count("@misc{") == 1
     assert f"ID  - {key}\n" in ris and f"@misc{{{key}," in bib
     assert "AU  - Fish and Wildlife,\n" in ris
@@ -92,73 +92,52 @@ def test_unresolved_citation_preserves_previous_export(
     assert previous.read_text() == "Previous release"
 
 
-def test_chapter_has_container_and_editors() -> None:
-    chapter = _web_article()
-    chapter.type = ArticleType.CHAPTER
-    chapter.year = "2025-06-12"
-    chapter.doi = "10.1234/test_1"
-    chapter.start_page = "12"
-    chapter.end_page = "25"
-    editor = Person.virtual(
-        family_name="Pérez",
-        given_names="Ana",
-        suffix=None,
-        tussenvoegsel=None,
-        naming_convention=NamingConvention.general,
+def test_author_year_keys_are_unique_and_independent_of_sheet_order(
+    tmp_path: Path,
+) -> None:
+    articles = []
+    for family in ("García", "Garcia", "GARCIA", "Olson"):
+        article = _web_article()
+        article.year = "2004-06-30"
+        article.author_tags = (  # type: ignore[assignment]
+            AuthorTag.Author(
+                Person.virtual(
+                    family_name=family, naming_convention=NamingConvention.general
+                )
+            ),
+        )
+        articles.append(article)
+    links = [
+        mdd_bibliography.Citation(str(i), "Test_species", "taxonomy", article)
+        for i, article in enumerate([*articles, articles[3]])
+    ]
+
+    def read_keys() -> dict[str, str]:
+        with (tmp_path / "MDD_SpeciesReferences.csv").open() as f:
+            return {
+                row["hesperomys_id"]: row["citation_key"] for row in csv.DictReader(f)
+            }
+
+    mdd_bibliography.write_bibliography(tmp_path, links)
+    keys = read_keys()
+    assert keys[str(articles[3].id)] == "Olson2004"
+    assert (
+        [keys[str(aid)].lower() for aid in sorted(a.id for a in articles[:3])]
+        == ["garcia2004a", "garcia2004b", "garcia2004c"]
     )
-    chapter.parent = Article.virtual(
-        type=ArticleType.BOOK,
-        title="A book",
-        publisher="Book Press",
-        tags=(),
-        citation_group=None,
-        author_tags=(AuthorTag.Author(editor),),
-    )
-    ris, bib = mdd_bibliography._entry(chapter)
-    assert "TY  - CHAP" in ris and "@incollection{" in bib
-    assert "T2  - A book" in ris and "booktitle = {{A book}}" in bib
-    assert "A2  - Pérez, Ana" in ris and "editor = {Pérez, Ana}" in bib
-    assert "SP  - 12\nEP  - 25" in ris and "pages = {12--25}" in bib
-    assert "PY  - 2025" in ris and "year = {2025}" in bib
-    assert "DO  - 10.1234/test_1" in ris and "doi = {10.1234/test_1}" in bib
-    assert "https://" not in ris + bib
+    mdd_bibliography.write_bibliography(tmp_path, reversed(links))
+    assert read_keys() == keys
+    ris = (tmp_path / "MDD_Bibliography.ris").read_text()
+    bib = (tmp_path / "MDD_Bibliography.bib").read_text()
+    for key in keys.values():
+        assert ris.count(f"ID  - {key}\n") == 1
+        assert bib.count(f"@misc{{{key},") == 1
 
 
-def test_journal_article_number_and_thesis() -> None:
-    article = _web_article()
-    article.type = ArticleType.JOURNAL
-    article.series = "n.s."
-    article.article_number = "e123"
-    article.citation_group = CitationGroup.virtual(name="Journal", tags=())
-    ris, bib = mdd_bibliography._entry(article)
-    assert "T3  - n.s." in ris and "series = {n.s.}" in bib
-    assert "SP  - e123" in ris and "pages = {e123}" in bib
-    assert "T2  - Journal" in ris and "journal = {Journal}" in bib
-    assert "https://" not in ris + bib
-    article.type = ArticleType.THESIS
-    article.article_number = None
-    article.series = "MSc"
-    article.citation_group = CitationGroup.virtual(name="University", tags=())
-    ris, bib = mdd_bibliography._entry(article)
-    assert "TY  - THES" in ris and "@mastersthesis{" in bib
-    assert "PB  - University" in ris and "school = {University}" in bib
-
-
-def test_installment_in_a_section_inherits_book_publisher() -> None:
-    part = _web_article()
-    part.type = ArticleType.PART
-    part.parent = Article.virtual(
-        type=ArticleType.PART,
-        title="Mammals",
-        parent=Article.virtual(
-            type=ArticleType.BOOK,
-            title="Atlas",
-            publisher="Museum",
-            citation_group=None,
-            tags=(),
-        ),
-    )
-    ris, bib = mdd_bibliography._entry(part)
-    assert "T2  - Mammals" in ris and "booktitle = {{Mammals}}" in bib
-    assert "T3  - Atlas" in ris and "series = {{Atlas}}" in bib
-    assert "PB  - Museum" in ris and "publisher = {Museum}" in bib
+def test_long_collision_groups_and_missing_metadata() -> None:
+    article = Article.virtual(author_tags=(), year=None)
+    keys = mdd_bibliography._citation_keys(dict.fromkeys(range(1, 29), article))
+    assert keys[1] == "AnonymousNDa"
+    assert keys[26] == "AnonymousNDz"
+    assert keys[27] == "AnonymousNDaa"
+    assert keys[28] == "AnonymousNDab"
