@@ -44,8 +44,8 @@ unnecessary uploads after metadata-only changes.
 Signatures are saved only after a successful remote backup. If a source changes during
 the copy, the next run rechecks it instead of treating unbacked-up changes as saved.
 Missing, zero-byte, online-only, or corrupt sources fail visibly. A failed or partial
-restic upload never advances the recorded successful backup. Runs use an exclusive
-local lock, so a slow initial upload cannot overlap another run.
+restic upload never advances the recorded successful backup. Runs use an exclusive local
+lock, so a slow initial upload cannot overlap another run.
 
 `status.json` distinguishes the last check from the last actual backup. An old backup is
 expected when there have been no changes. The scheduler should report nonzero exits;
