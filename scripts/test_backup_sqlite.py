@@ -190,6 +190,92 @@ def test_corrupt_source_preserves_previous_snapshot(tmp_path: Path) -> None:
     assert target.read_bytes() == previous
 
 
+@pytest.mark.parametrize("after_stat", [False, True])
+def test_empty_source_preserves_last_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, after_stat: bool
+) -> None:
+    config = make_config(tmp_path)
+    source = Path(config["databases"][0]["path"])
+    backup.run_backup(config, runner=success)
+    state = tmp_path / "state"
+    paths = [state / "state.json", state / "snapshots/main.db"]
+    before = [p.read_bytes() for p in paths]
+    original = backup.sqlite_snapshot
+
+    def truncate(source: Path, target: Path, timeout: float) -> str:
+        assert after_stat
+        source.write_bytes(b"")
+        return original(source, target, timeout)
+
+    def unexpected(*args: Any) -> str:
+        raise AssertionError("An empty database must not reach restic")
+
+    if after_stat:
+        # Force a rebuild rather than reuse of the unchanged good snapshot.
+        with sqlite3.connect(source) as db:
+            db.execute("insert into records values ('new data')")
+        monkeypatch.setattr(backup, "sqlite_snapshot", truncate)
+    else:
+        source.write_bytes(b"")
+    with pytest.raises(RuntimeError, match="empty database"):
+        backup.run_backup(config, runner=unexpected)
+    assert [p.read_bytes() for p in paths] == before
+    assert backup.read_json(state / "status.json")["status"] == "failed"
+
+
+def test_empty_source_fails_on_first_run(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    Path(config["databases"][0]["path"]).write_bytes(b"")
+
+    def unexpected(*args: Any) -> str:
+        raise AssertionError("An empty database must not reach restic")
+
+    with pytest.raises(RuntimeError, match="empty database"):
+        backup.run_backup(config, runner=unexpected)
+    state = tmp_path / "state"
+    assert not (state / "state.json").exists()
+    assert not (state / "snapshots/main.db").exists()
+    assert backup.read_json(state / "status.json")["status"] == "failed"
+
+
+def test_empty_source_does_not_reuse_old_cache(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    source = Path(config["databases"][0]["path"])
+    source.unlink()
+    with sqlite3.connect(source) as db:
+        db.execute("VACUUM")
+    backup.run_backup(config, runner=success)
+    source.write_bytes(b"")
+    # Simulate a cache recorded by an older version that accepted a zero-byte source.
+    state_path = tmp_path / "state/state.json"
+    state = backup.read_json(state_path)
+    state["databases"]["main.db"]["source_signature"] = {
+        suffix: backup.file_signature(Path(f"{source}{suffix}"))
+        for suffix in ("", "-wal", "-journal")
+    }
+    backup.write_json(state_path, state)
+    before = state_path.read_bytes()
+
+    def unexpected(*args: Any) -> str:
+        raise AssertionError("An empty database must not reach restic")
+
+    with pytest.raises(RuntimeError, match="empty database"):
+        backup.run_backup(config, runner=unexpected)
+    assert state_path.read_bytes() == before
+    assert backup.read_json(state_path.with_name("status.json"))["status"] == "failed"
+
+
+def test_initialized_empty_database_is_allowed(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    source = Path(config["databases"][0]["path"])
+    source.unlink()
+    with sqlite3.connect(source) as db:
+        db.execute("VACUUM")
+        assert db.execute("PRAGMA page_count").fetchone() == (1,)
+    assert source.stat().st_size > 0
+    assert backup.run_backup(config, runner=success)["status"] == "backed_up"
+
+
 def test_retention_policy_change_applies_without_upload(tmp_path: Path) -> None:
     config = make_config(tmp_path)
     config["retention"] = {"hourly": 48, "daily": 30, "monthly": 12}

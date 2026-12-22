@@ -65,8 +65,11 @@ def source_signature(path: Path) -> dict[str, list[int] | None]:
         suffix: file_signature(Path(f"{path}{suffix}"))
         for suffix in ("", "-wal", "-journal")
     }
-    if result[""] is None:
+    main = result[""]
+    if main is None:
         raise FileNotFoundError(path)
+    if main[2] == 0:
+        raise RuntimeError(f"Refusing to back up an empty database: {path}")
     return result
 
 
@@ -80,6 +83,9 @@ def sqlite_snapshot(source: Path, target: Path, timeout: float = 1800) -> str:
     deadline = time.monotonic() + timeout
 
     def progress(status: int, remaining: int, total: int) -> None:
+        # SQLite turns a zero-page source into a valid one-page destination.
+        if status == sqlite3.SQLITE_DONE and total == 0:
+            raise RuntimeError(f"Refusing to back up an empty database: {source}")
         if time.monotonic() >= deadline:
             raise TimeoutError(f"SQLite backup timed out: {source}")
 
