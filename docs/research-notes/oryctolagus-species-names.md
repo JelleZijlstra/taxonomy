@@ -193,6 +193,26 @@ _fodiens_ Gray, 1867, for northern European rabbits, but this name appears to be
 _nomen novum_ for _cuniculus_. Numerous other names are available, though most of the
 older ones are based on domesticated rabbits.
 
+One name older than both _algirus_ and _huxleyi_ is _Lepus magellanicus_, which
+[Gray (1867: 225)](https://www.biodiversitylibrary.org/page/15624182) listed with _L.
+cuniculus_ under “_Cuniculus fodiens_, Klein.” The
+[original description (1826: 96)](https://www.biodiversitylibrary.org/page/4422535)
+gives “Hab. les îles Malouines.” The next sentence refers to a sighting attributed to
+Magellan in 1520 on the shores of the strait, not to the collection of a specimen.
+[Lesson (1827: 169–170)](https://darwin-online.org.uk/converted/pdf/1826-30_Lesson_Zoologie_A768.1.pdf#page=174)
+observed the rabbits in the Falkland Islands, near Anse Chabot and the camp of the
+_Uranie_. He suggested that earlier accounts from the strait might refer to the same
+species.
+
+The
+[Paris catalogue](https://science.mnhn.fr/institution/mnhn/collection/zm/item/mo-1998-2082)
+lists MNHN-ZM-MO-1998-2082 as the holotype of _Lepus magellanicus_ and gives its
+locality as “Détroit de Magellan”, Chile. However, the
+[label on the base of the mount](https://api.gbif.org/v1/image/cache/occurrence/3457470314/media/eb1085f724b230e209765bfb7fe6af46)
+reads “Malouines”, in agreement with the original description. The number 2069 is also
+visible on the base. The 1826 account does not specify how many specimens were examined,
+and the locality alone does not establish whether _magellanicus_ belongs to Oca or Occ.
+
 ## Assessment
 
 - The name _cuniculus_ is conventionally associated with the Occ lineage. While there is
