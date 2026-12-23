@@ -58,12 +58,12 @@ explaining how he traced this specimen there. [Holthuis (1968)](/a/80900), pp. 1
 an inland locality of similar name. Six of Pel’s ten shipments came from Butri and
 Dabocrom. While Pel made a journey into the interior (to Kumasi), he made no zoological
 collections on that journey. None of these sources ties the mouse to a particular
-shipment. Temminck (1853), pp. 24, 50, described forests near Dabocrom as forests of
-the interior and in Fanti country, so Hatt’s wording need not imply a distant inland
-locality. Temminck explicitly gave _Mus trivirgatus_ and _M. sikapusi_ the same
-locality near Dabocrom (pp. 159–160). The intervening _M. erythroleucus_ has a
-different locality, and he gave only the Guinea coast for _M. musculoides_ (pp.
-161–163). These descriptions do not establish Dabocrom as the locality of Pel’s mouse.
+shipment. Temminck (1853), pp. 24, 50, described forests near Dabocrom as forests of the
+interior and in Fanti country, so Hatt’s wording need not imply a distant inland
+locality. Temminck explicitly gave _Mus trivirgatus_ and _M. sikapusi_ the same locality
+near Dabocrom (pp. 159–160). The intervening _M. erythroleucus_ has a different
+locality, and he gave only the Guinea coast for _M. musculoides_ (pp. 161–163). These
+descriptions do not establish Dabocrom as the locality of Pel’s mouse.
 
 ## The Ghanaian samples
 
@@ -94,21 +94,21 @@ A possible surviving comparison specimen is
 [RMNH.MAM.19189](https://www.gbif.org/occurrence/6404132602), a mounted female now
 catalogued as _M. musculoides_, with the collector recorded as “cf. Wahlberg J.A.” and
 no locality. [Jentink (1888)](/a/35137), p. 73, listed a mounted _M. minutoides_ from
-Sundevall with West African provenance. Neither its correspondence to RMNH.MAM.19189
-nor its identification as the specimen Temminck compared with Pel’s mouse has been
+Sundevall with West African provenance. Neither its correspondence to RMNH.MAM.19189 nor
+its identification as the specimen Temminck compared with Pel’s mouse has been
 established. Even if it is that specimen, it would not be the type of _M. minutoides_
 Smith.
 
 Assuming the
 [Paris ligne](https://mwtca.org/wp-content/uploads/2024/12/179-june-2020.pdf#page=29) of
 2.256 mm, Pel’s mouse measured about 102 mm overall (45 lignes), with an ear of 6.8 mm
-and a tarsus of 7.9 mm. [Schlegel (1848)](https://repository.naturalis.nl/pub/504094/BD1848001001002.pdf#page=2),
-pp. 18, 20, explicitly used Paris measure in an ornithological description that
-includes two specimens collected by Pel at Dabocrom. This supports, but does not
-establish, the Paris convention for Temminck’s mammal measurements. Applying an
-English twelfth of an inch instead would give an overall length of 95.25 mm.
-For comparison, these are the means and ranges in mm from
-[Kan Kouassi et al. (2008)](/a/4347), p. 243, table 2.
+and a tarsus of 7.9 mm.
+[Schlegel (1848)](https://repository.naturalis.nl/pub/504094/BD1848001001002.pdf#page=2),
+pp. 18, 20, explicitly used Paris measure in an ornithological description that includes
+two specimens collected by Pel at Dabocrom. This supports, but does not establish, the
+Paris convention for Temminck’s mammal measurements. Applying an English twelfth of an
+inch instead would give an overall length of 95.25 mm. For comparison, these are the
+means and ranges in mm from [Kan Kouassi et al. (2008)](/a/4347), p. 243, table 2.
 
 | Species       | Head and body  | Tail         | Ear         | Hind foot      |
 | ------------- | -------------- | ------------ | ----------- | -------------- |
@@ -125,8 +125,8 @@ posture of the mount and possible shrinkage may explain why the sum falls short 
 Temminck’s total length. An example of the effect of measurement technique comes from
 [Wettstein (1918)](/a/77925), p. 677: for the same alcohol-preserved type of
 _matschiei_, he obtained a head-and-body length of 47 mm with dividers and 52.5 mm with
-a thread over the back. The difference of 5.5 mm shows how measurements of a small
-mouse can depend on the method used; it is not a correction factor for Pel’s mount.
+a thread over the back. The difference of 5.5 mm shows how measurements of a small mouse
+can depend on the method used; it is not a correction factor for Pel’s mount.
 
 [Petter (1969)](/a/3949), pp. 118–121, described _mattheyi_ as ochre-fawn with a dark
 chestnut wash down the middle of the back. His six Accra mice measured 84–97 mm overall
@@ -141,14 +141,14 @@ exceeds one-third of the length of the tooth and bears a transverse accessory cu
 Examination of the skull of the holotype could thus resolve whether _M. musculoides_ is
 referable to _M. mattheyi_.
 
-[Kan Kouassi et al. (2008)](/a/4347), p. 241, also reported that the incisive
-foramina reach the level of cusp t1 on the first upper molar in their _musculoides_,
-but end anterior to it in their _minutoides_. An especially useful comparison would be
-four specimens from the same locality in Kodoko, Guinea, for which Appendix A lists
-both morphological and cytochrome _b_ data: _musculoides_ KD01 (EU603969) and KD29
+[Kan Kouassi et al. (2008)](/a/4347), p. 241, also reported that the incisive foramina
+reach the level of cusp t1 on the first upper molar in their _musculoides_, but end
+anterior to it in their _minutoides_. An especially useful comparison would be four
+specimens from the same locality in Kodoko, Guinea, for which Appendix A lists both
+morphological and cytochrome _b_ data: _musculoides_ KD01 (EU603969) and KD29
 (EU603968), and _minutoides_ KD30 (EU603961) and KD42 (EU603965). The authors did not
-report individual foramen scores for these mice, so the feature is a proposed
-diagnostic rather than a validated means of identifying an individual specimen.
+report individual foramen scores for these mice, so the feature is a proposed diagnostic
+rather than a validated means of identifying an individual specimen.
 
 ## Assessment
 
@@ -157,9 +157,10 @@ its small ears and dark back are compatible with Temminck’s description. But u
 Paris assumption, Temminck’s total length exceeds those of all six of Petter’s mice,
 although the length estimated from the photographs falls within their range. The
 converted ear length falls below all three modern ranges. We do not know whether
-Temminck measured the tarsus like a modern hind foot. Even if he did, the suggestion by [Kan Kouassi et al. (2008)](/a/4347), p.
-246, that _musculoides_ has shorter feet than _minutoides_ finds little support in their
-own table. The means differ by just 0.03 mm in the opposite direction.
+Temminck measured the tarsus like a modern hind foot. Even if he did, the suggestion by
+[Kan Kouassi et al. (2008)](/a/4347), p. 246, that _musculoides_ has shorter feet than
+_minutoides_ finds little support in their own table. The means differ by just 0.03 mm
+in the opposite direction.
 
 A humid southwestern locality would favor _minutoides_, but the precise site and habitat
 remain unknown. A morphological examination of the type, or even extraction of ancient
@@ -206,14 +207,15 @@ called _musculoides_? Candidates include:
   reported the type in Vienna and described the incisive foramen as ending where the
   first upper molar broadens, possibly at t1, as reported for _musculoides_ by
   [Kan Kouassi et al. (2008:241)](/a/4347). However, Wettstein also described a darker
-  dorsal area and a faint white spot at the rear base of the ear, resembling features
-  of _tenellus_ noted by [Roche (1978:147–148)](https://doi.org/10.1080/03749444.1978.10736864).
-  A particularly relevant comparison is the Nuba Mountains series of _Mus bellus
-  delamensis_ [Setzer (1956:528–529)](https://repository.si.edu/server/api/core/bitstreams/be6d3cf1-8cc2-4c31-92f1-96175c1650e4/content#page=82),
+  dorsal area and a faint white spot at the rear base of the ear, resembling features of
+  _tenellus_ noted by
+  [Roche (1978:147–148)](https://doi.org/10.1080/03749444.1978.10736864). A particularly
+  relevant comparison is the Nuba Mountains series of _Mus bellus delamensis_
+  [Setzer (1956:528–529)](https://repository.si.edu/server/api/core/bitstreams/be6d3cf1-8cc2-4c31-92f1-96175c1650e4/content#page=82),
   referred to _tenellus_ by Roche. Its type has a head-and-body length of 51 mm and a
   tail length of 36 mm, compared with 47 or 52.5 mm and 36 mm for the _matschiei_ type.
-  Comparison of the skulls, especially the first upper molar, is needed before
-  inferring the lineage of _matschiei_ from the foramen description alone.
+  Comparison of the skulls, especially the first upper molar, is needed before inferring
+  the lineage of _matschiei_ from the foramen description alone.
 - _Leggada paulina_ [Thomas (1918)](/a/19735), pp. 485–486, is from Bitye in
   southeastern Cameroon. The only Cameroonian records of lineage 26 in
   [Bryja et al. (2014)](/a/27996), Additional file 1, are in the far north.
