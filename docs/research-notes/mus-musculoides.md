@@ -94,10 +94,10 @@ A possible surviving comparison specimen is
 [RMNH.MAM.19189](https://www.gbif.org/occurrence/6404132602), a mounted female now
 catalogued as _M. musculoides_, with the collector recorded as “cf. Wahlberg J.A.” and
 no locality. [Jentink (1888)](/a/35137), p. 73, listed a mounted _M. minutoides_ from
-Sundevall under a West African locality. Neither its correspondence to RMNH.MAM.19189
+Sundevall with West African provenance. Neither its correspondence to RMNH.MAM.19189
 nor its identification as the specimen Temminck compared with Pel’s mouse has been
-established. Even if it is that
-specimen, it would not be the type of _M. minutoides_ Smith.
+established. Even if it is that specimen, it would not be the type of _M. minutoides_
+Smith.
 
 Assuming the
 [Paris ligne](https://mwtca.org/wp-content/uploads/2024/12/179-june-2020.pdf#page=29) of
@@ -153,11 +153,11 @@ diagnostic rather than a validated means of identifying an individual specimen.
 ## Assessment
 
 I would take _mattheyi_ seriously. It occurs alongside both other species in Ghana, and
-its small ears and dark back are compatible with Temminck’s description. But under the Paris assumption,
-Temminck’s total length exceeds those of all six of Petter’s mice, although the
-length estimated from the photographs falls within their range. The converted ear
-length falls below all three modern ranges. We do not know whether Temminck measured the tarsus like a modern
-hind foot. Even if he did, the suggestion by [Kan Kouassi et al. (2008)](/a/4347), p.
+its small ears and dark back are compatible with Temminck’s description. But under the
+Paris assumption, Temminck’s total length exceeds those of all six of Petter’s mice,
+although the length estimated from the photographs falls within their range. The
+converted ear length falls below all three modern ranges. We do not know whether
+Temminck measured the tarsus like a modern hind foot. Even if he did, the suggestion by [Kan Kouassi et al. (2008)](/a/4347), p.
 246, that _musculoides_ has shorter feet than _minutoides_ finds little support in their
 own table. The means differ by just 0.03 mm in the opposite direction.
 
@@ -211,9 +211,9 @@ called _musculoides_? Candidates include:
   A particularly relevant comparison is the Nuba Mountains series of _Mus bellus
   delamensis_ [Setzer (1956:528–529)](https://repository.si.edu/server/api/core/bitstreams/be6d3cf1-8cc2-4c31-92f1-96175c1650e4/content#page=82),
   referred to _tenellus_ by Roche. Its type has a head-and-body length of 51 mm and a
-  tail length of 36 mm, compared with 47 or 52.5 mm and 36 mm for the _matschiei_ type. Comparison of the skulls, especially the first upper
-  molar, is needed before inferring the lineage of _matschiei_ from the foramen
-  description alone.
+  tail length of 36 mm, compared with 47 or 52.5 mm and 36 mm for the _matschiei_ type.
+  Comparison of the skulls, especially the first upper molar, is needed before
+  inferring the lineage of _matschiei_ from the foramen description alone.
 - _Leggada paulina_ [Thomas (1918)](/a/19735), pp. 485–486, is from Bitye in
   southeastern Cameroon. The only Cameroonian records of lineage 26 in
   [Bryja et al. (2014)](/a/27996), Additional file 1, are in the far north.
