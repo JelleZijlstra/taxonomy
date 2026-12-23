@@ -533,15 +533,26 @@ def _check_designation_type_tag(
 
 
 def _can_merge_location_details(
-    left: TypeTag.LocationDetail, right: TypeTag.LocationDetail  # type: ignore[name-defined]
+    left: TypeTag.LocationDetail,  # type: ignore[name-defined]
+    right: TypeTag.LocationDetail,  # type: ignore[name-defined]
+    by_type: TagsByType,
 ) -> bool:
     # Distinct CEs independently supply the same quotation. Only a parent
     # already covers its subspecies in infer_tags_from_mapped_entries.
     a, b = left.classification_entry, right.classification_entry
+    if a is None or b is None:
+        # An unlinked quotation cannot tell us which entry supplied its metadata.
+        entries = {
+            tag.classification_entry
+            for tag in by_type[TypeTag.LocationDetail]
+            if isinstance(tag, TypeTag.LocationDetail)
+            and tag.source == left.source
+            and tag.text == left.text
+            and tag.classification_entry is not None
+        }
+        return len(entries) <= 1
     return (
-        a is None
-        or b is None
-        or a == b
+        a == b
         or (a.rank is Rank.subspecies and a.parent == b)
         or (b.rank is Rank.subspecies and b.parent == a)
     )
@@ -663,7 +674,7 @@ def _check_all_type_tags(
                     and other_tag is not tag
                     and other_tag.source == tag.source
                     and other_tag.text == tag.text
-                    and _can_merge_location_details(tag, other_tag)
+                    and _can_merge_location_details(tag, other_tag, by_type)
                 ):
                     obviating_location_tag = other_tag
                     break
