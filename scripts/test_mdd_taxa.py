@@ -1089,7 +1089,8 @@ def test_included_msw3_species_must_be_named_in_taxonomy_notes() -> None:
     assert "'included'" in issues[0].description
 
 
-def test_included_msw3_species_comment_accepts_mapped_root_name() -> None:
+@pytest.mark.parametrize("mention", ["included", "_included_", "_Former included_"])
+def test_included_msw3_species_comment_accepts_mapped_root_name(mention: str) -> None:
     species = mdd_taxa.MDDSpecies(
         2,
         cast(
@@ -1097,7 +1098,7 @@ def test_included_msw3_species_comment_accepts_mapped_root_name() -> None:
             {
                 "id": "1234",
                 "sciName": "Current_species",
-                "taxonomyNotes": "includes included as a synonym",
+                "taxonomyNotes": f"includes {mention} as a synonym",
                 "MSW3_sciName": "Current_species",
             },
         ),
@@ -1110,6 +1111,19 @@ def test_included_msw3_species_comment_accepts_mapped_root_name() -> None:
         )
         == []
     )
+
+
+def test_included_msw3_species_comment_requires_whole_epithet() -> None:
+    species = _species(2, "Mus_minutoides", "1234")
+    species.row["taxonomyNotes"] = "Includes _orangiaensis_."
+    entry = _msw3_entry("Mus orangiae", "orangiae", mdd_id="1234")
+
+    issues = list(
+        mdd_taxa.lint_msw3_included_species_comments([species], cast(Any, [entry]))
+    )
+
+    assert len(issues) == 1
+    assert "Mus_orangiae" in issues[0].description
 
 
 def test_current_base_name_does_not_require_inclusion_note() -> None:

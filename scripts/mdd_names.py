@@ -274,6 +274,12 @@ def stringify_name_for_mdd(
         parts.append(f" [{hesp_id_to_mdd_id[nam.id]}]")
     elif combined_id in hesp_id_to_mdd_id:
         parts.append(f" [{hesp_id_to_mdd_id[combined_id]}]")
+    elif taxon.rank is Rank.subgenus and (
+        genus_id := hesp_id_to_mdd_id.get(combine_rank_and_id(Rank.genus, nam.id))
+    ):
+        # Keep references to the same name while its nominotypical subgenus
+        # is still awaiting an MDD synonym ID.
+        parts.append(f" [{genus_id}]")
     elif not taxon.is_child_of(_get_mammalia()):
         parts.append(" [nonmammal]")
     elif taxon.age in (AgeClass.holocene, AgeClass.fossil) or taxon.age.is_ichno():
@@ -1023,6 +1029,46 @@ def combine_rank_and_id(rank: Rank, id: int) -> int:
     return int(value)
 
 
+def _higher_id_updates(
+    rows: Sequence[dict[str, str]],
+    hesp_id_to_name: dict[int, tuple[Name, Taxon | None]],
+) -> dict[int, int]:
+    """Map sheet row numbers to corrected rank-qualified Hesp IDs."""
+    # A base name can occur at several ranks. Reserve exact matches across the
+    # whole sheet before pairing any rows, regardless of their order.
+    sheet_ids = {int(row["Hesp_id"]) for row in rows if row.get("Hesp_id")}
+    remaining: defaultdict[int, set[int]] = defaultdict(set)
+    for combined_id, (name, _) in hesp_id_to_name.items():
+        if combined_id not in sheet_ids:
+            remaining[name.id].add(combined_id)
+
+    updates = {}
+    unmatched: defaultdict[int, list[int]] = defaultdict(list)
+    prefixes = {str(rank.value + 100) for rank in Rank if rank >= Rank.subgenus}
+    for row_idx, row in enumerate(rows, start=2):
+        hesp_id = resolve_hesp_id(row.get("Hesp_id", ""))
+        if hesp_id is None or hesp_id in hesp_id_to_name:
+            continue
+        # Legacy sheets used bare Name IDs. Match these by validity first.
+        if hesp_id in remaining:
+            rank = _higher_name_rank(hesp_id, row.get("MDD_validity", ""))
+            if rank is not None:
+                combined_id = combine_rank_and_id(rank, hesp_id)
+                if combined_id in remaining[hesp_id]:
+                    updates[row_idx] = combined_id
+                    remaining[hesp_id].remove(combined_id)
+            continue
+        # combine_rank_and_id prepends a three-digit rank to the Name ID.
+        value = str(hesp_id)
+        if value[:3] in prefixes and value[3:] and not value[3:].startswith("0"):
+            unmatched[int(value[3:])].append(row_idx)
+
+    for name_id, row_indices in unmatched.items():
+        if len(row_indices) == 1 and len(remaining[name_id]) == 1:
+            updates[row_indices[0]] = next(iter(remaining[name_id]))
+    return updates
+
+
 def _warn_duplicate_synonym_ids(rows: Sequence[dict[str, str]]) -> None:
     rows_by_id: defaultdict[int, list[int]] = defaultdict(list)
     for row_number, row in enumerate(rows, start=2):
@@ -1068,9 +1114,6 @@ def run(
     column_to_idx = {heading: i for i, heading in enumerate(headings, start=1)}
     rows = [dict(zip(headings, row, strict=False)) for row in raw_rows[1:]]
     _warn_duplicate_synonym_ids(rows)
-    hesp_id_to_mdd_id = {
-        int(row["Hesp_id"]): row["MDD_syn_ID"] for row in rows if row.get("Hesp_id")
-    }
     print(f"done, {len(rows)} found")
 
     print("backing up MDD names... ")
@@ -1081,6 +1124,7 @@ def run(
     print(f"done, backup at {backup_path}")
 
     taxon = _get_mammalia()
+    higher_id_updates: dict[int, int] = {}
     if higher:
         ages = {AgeClass.extant, AgeClass.recently_extinct}
         hesp_names = [
@@ -1103,6 +1147,7 @@ def run(
                     name,
                     name.taxon,
                 )
+        higher_id_updates = _higher_id_updates(rows, hesp_id_to_name)
     else:
         hesp_names = export.get_names_for_export(
             taxon,
@@ -1111,6 +1156,12 @@ def run(
             min_rank_for_age_filtering=Rank.species,
         )
         hesp_id_to_name = {name.id: (name, None) for name in hesp_names}
+    # Resolve references to reranked names even in earlier rows.
+    hesp_id_to_mdd_id = {
+        higher_id_updates.get(row_idx, int(row["Hesp_id"])): row["MDD_syn_ID"]
+        for row_idx, row in enumerate(rows, start=2)
+        if row.get("Hesp_id")
+    }
     need_initials = mdd_diff.get_need_initials_authors(hesp_names)
     unused_hesp_ids = set(hesp_id_to_name.keys())
     counts: dict[str, int] = Counter()
@@ -1132,12 +1183,7 @@ def run(
         if hesp_id is None:
             missing_in_hesp.append(("missing in H", row_idx, mdd_row))
             continue
-        if hesp_id not in unused_hesp_ids and higher:
-            rank = _higher_name_rank(hesp_id, mdd_row.get("MDD_validity", ""))
-            if rank is not None:
-                combined_id = combine_rank_and_id(rank, hesp_id)
-                if combined_id in unused_hesp_ids:
-                    hesp_id = combined_id
+        hesp_id = higher_id_updates.get(row_idx, hesp_id)
         if hesp_id not in unused_hesp_ids:
             if hesp_id in hesp_id_to_name:
                 message = "already matched"
@@ -1179,11 +1225,17 @@ def run(
             ):
                 fixable_differences.append(diff)
         if mdd_row["Hesp_id"] != str(hesp_id):
+            counts["Hesp_id differences"] += 1
             fixable_differences.append(
                 FixableDifference(
                     row_idx=row_idx,
                     col_idx=column_to_idx["Hesp_id"],
-                    explanation="Hesp id format differs",
+                    explanation=(
+                        "Taxon rank changed"
+                        if row_idx in higher_id_updates
+                        and int(mdd_row["Hesp_id"]) != name.id
+                        else "Hesp id format differs"
+                    ),
                     mdd_column="Hesp_id",
                     hesp_value=str(hesp_id),
                     mdd_value=mdd_row["Hesp_id"],

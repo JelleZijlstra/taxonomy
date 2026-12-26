@@ -850,6 +850,100 @@ def test_higher_validity(monkeypatch: pytest.MonkeyPatch) -> None:
     assert mdd_names._higher_name_rank(123, "unknown") is None
 
 
+@pytest.mark.parametrize(
+    ("sheet_ids", "current_ids", "expected"),
+    [
+        # The family row must stay matched even when it follows the stale row.
+        (["13042", "14042"], [13542, 14042], {2: 13542}),
+        (["14042", "13042"], [13542, 14042], {3: 13542}),
+        (["14042"], [13542, 14042], {}),
+        (["13042"], [13542, 14042], {}),
+        (["13042", "14042"], [13542], {}),
+        (["14042", "14042"], [13542, 14042], {}),
+        (["99942", "130042", "", "13043"], [13542], {}),
+        (["42"], [13542, 14042], {2: 14042}),
+    ],
+)
+def test_higher_id_updates(
+    sheet_ids: list[str], current_ids: list[int], expected: dict[int, int]
+) -> None:
+    name = Mock(spec=Name, id=42)
+    rows = [{"Hesp_id": value, "MDD_validity": "family"} for value in sheet_ids]
+    assert (
+        mdd_names._higher_id_updates(rows, dict.fromkeys(current_ids, (name, None)))
+        == expected
+    )
+
+
+def test_subgenus_reference_uses_existing_genus_until_added() -> None:
+    name = Mock(
+        spec=Name,
+        id=18491,
+        corrected_original_name="Eptesicus",
+        author_tags=(),
+        year="1820",
+        taxon=Taxon.virtual(rank=Rank.subgenus),
+    )
+    ids = {12018491: "6122"}
+    assert stringify_name_for_mdd(name, set(), ids) == "Eptesicus, 1820 [6122]"
+    ids[11518491] = "11974"
+    assert stringify_name_for_mdd(name, set(), ids) == "Eptesicus, 1820 [11974]"
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_higher_reranking_preserves_synonym_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, dry_run: bool
+) -> None:
+    worksheet = Mock()
+    worksheet.get.return_value = [
+        ["MDD_syn_ID", "Hesp_id", "MDD_original_combination", "MDD_validity"],
+        ["6124", "12018496", "Amblyotus", "synonym"],
+    ]
+    client = Mock()
+    client.open.return_value.get_worksheet_by_id.return_value = worksheet
+    monkeypatch.setattr(gspread, "oauth", Mock(return_value=client))
+    monkeypatch.setattr(
+        mdd_names, "get_options", Mock(return_value=Mock(data_path=tmp_path))
+    )
+    monkeypatch.setattr(mdd_names, "_get_mammalia", Taxon.virtual)
+    name = Mock(
+        id=18496,
+        status=Status.synonym,
+        taxon=Taxon.virtual(rank=Rank.subgenus),
+        nomenclature_status=NomenclatureStatus.available,
+    )
+    monkeypatch.setattr(
+        export, "get_names_for_export", Mock(side_effect=[[], [], [name]])
+    )
+    monkeypatch.setattr(mdd_diff, "get_need_initials_authors", Mock(return_value=set()))
+    get_row = Mock(
+        return_value={
+            "Hesp_original_combination": "Amblyotus",
+            "Hesp_validity": "synonym",
+        }
+    )
+    monkeypatch.setattr(mdd_names, "get_hesp_row", get_row)
+    monkeypatch.setattr(getinput, "choose_one_by_name", Mock(return_value="mdd_edit"))
+    yes_no = Mock(return_value=False)
+    monkeypatch.setattr(getinput, "yes_no", yes_no)
+
+    mdd_names.run(higher=True, dry_run=dry_run)
+
+    yes_no.assert_not_called()
+    assert get_row.call_args.args[2][11518496] == "6124"
+    worksheet.append_rows.assert_not_called()
+    worksheet.delete_rows.assert_not_called()
+    if dry_run:
+        worksheet.update_cells.assert_not_called()
+    else:
+        worksheet.update_cells.assert_called_once()
+        cells = worksheet.update_cells.call_args.args[0]
+        assert (
+            [(cell.row, cell.col, cell.value) for cell in cells]
+            == [(2, 2, 11518496)]
+        )
+
+
 @pytest.mark.parametrize("status", [Status.nomen_dubium, Status.species_inquirenda])
 def test_doubtful_subspecies_keeps_valid_species(status: Status) -> None:
     genus = Taxon.virtual(

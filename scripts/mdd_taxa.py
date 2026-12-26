@@ -2725,7 +2725,11 @@ def lint_msw3_included_species_comments(
             # This MSW3 entry supplies the current species epithet through a former
             # combination or spelling rather than naming another included species.
             continue
-        taxonomy_notes = (target.row.get("taxonomyNotes") or "").strip()
+        # MDD uses underscores for italics, but regex word boundaries count
+        # them as word characters, so "_orangiae_" would go undetected.
+        taxonomy_notes = (
+            (target.row.get("taxonomyNotes") or "").replace("_", " ").strip()
+        )
         if taxonomy_notes != "NA" and any(
             re.search(rf"(?i)\b{re.escape(root_name)}\b", taxonomy_notes)
             for root_name in root_names
