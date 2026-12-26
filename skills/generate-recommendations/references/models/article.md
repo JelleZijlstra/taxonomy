@@ -139,6 +139,35 @@ retried. Application installs the backing and updates the launcher and search in
 Record gaps in a separate manual-review row when a scan lacks material that can be
 independently documented.
 
+## Assembling a separately issued part
+
+Use schema-version 2 `assemble_article_part` for a bibliographic PART reconstructed from
+existing Article or ItemFile PDFs. Identify the part by exact Article ID and label or,
+for a new part, by a unique ref and extensionless label. Use an existing root BOOK as
+`fields.parent`. Use the complete typed field set `title`, `author_tags`, `parent`,
+`year`, `start_page`, `end_page`, `pages`, `url`, `doi`, and `tags` inside
+`values.fields`. Put the full contents, including plate labels and uncertainty, in
+`pages`. Leave individual page fields null for a collective extent. Supply `values.path`
+and the ordered `values.sources` and `values.segments` described above, using persisted
+scan IDs, labels and hashes. Document the collation and the identity of each component.
+
+Use `taxonomy.applicator.article_assembly.snapshot(part)` as `match.part` (null for
+creation). Populate `match.components` with `article_assembly.component(source)` for
+each reviewed single-plate PART to redirect, or an empty list. Each must have the same
+`pl. ` locator in both page fields, be a part or a separately filed electronic copy and
+have no DOI or active children. Never include a bound volume or a citation spanning more
+than the destination part. The component guard covers its fields, primary file, bound
+selection, aliases, direct Names and CEs.
+
+The operation verifies the parent, byline, part title, folder, sources, ranges and
+launcher destination. It installs the reading selection with a history receipt,
+redirects the components and their incoming aliases directly, retains separately owned
+files as secondaries and refreshes the launcher and index. The old IDs retain their
+metadata and file records. Ordinary references remain on the redirects for normal
+reference lint. Do not combine with other mutations of these Articles. Identical retries
+check the bindings and redirects and can finish launcher and index work. Review the
+entire proposal with snapshot simulation before handoff.
+
 ## Filing an existing chapter against its parent's PDF
 
 Use the schema-version-2 `file_article_part` action for an existing, unfiled `physical`

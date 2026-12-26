@@ -149,6 +149,17 @@ def selection(
         raise generic.RecommendationError(
             "expected an existing reference Article without its own PDF"
         )
+    return resolve_segments(row, article.id, check_pages=check_pages)
+
+
+def resolve_segments(
+    row: generic.Recommendation,
+    article_id: int | None,
+    *,
+    check_pages: bool,
+    retained: frozenset[int] = frozenset(),
+) -> MultiPDFReference:
+    assert row.values is not None
     files: dict[str, FileRef] = {}
     page_counts: dict[str, int] = {}
     for key, source in row.values["sources"].items():
@@ -157,9 +168,19 @@ def selection(
             obj = model.get(model.id == source["id"])
         except model.DoesNotExist as exc:
             raise generic.RecommendationError(f"missing PDF source {key!r}") from exc
-        if isinstance(obj, Article) and obj.id == article.id:
+        if isinstance(obj, Article) and obj.id == article_id:
             raise generic.RecommendationError("an Article cannot be its own PDF source")
-        if obj.is_invalid() or getattr(obj, obj.label_field) != source["label"]:
+        # A retried assembly can read the retained primary of its own component.
+        own_redirect = (
+            isinstance(obj, Article)
+            and obj.id in retained
+            and obj.kind is ArticleKind.redirect
+            and obj.parent is not None
+            and obj.parent.id == article_id
+        )
+        if (obj.is_invalid() and not own_redirect) or getattr(
+            obj, obj.label_field
+        ) != source["label"]:
             raise generic.RecommendationError(f"PDF source {key!r} changed")
         file = integration.primary(obj)
         if (

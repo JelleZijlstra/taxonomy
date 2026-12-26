@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from taxonomy import adt
 from taxonomy.applicator import (
+    article_assembly,
     article_media_type,
     article_part,
     article_pdf_backing,
@@ -29,6 +30,7 @@ from taxonomy.db.models import BaseModel
 from taxonomy.db.models.base import ADTField
 from taxonomy.db.models.name.page import parse_page_text
 from taxonomy.db.models.person import AuthorTag, normalize_orcid
+from taxonomy.library import integration as library_integration
 
 SCHEMA_VERSION = 1
 SCHEMA_VERSION_2 = 2
@@ -53,6 +55,7 @@ ATTACH_ARTICLE_PDF_BACKING = "attach_article_pdf_backing"
 FILE_ARTICLE_PART = "file_article_part"
 CORRECT_ARTICLE_PDF_MEDIA_TYPE = "correct_article_pdf_media_type"
 ALLOWED_ACTIONS = {
+    "assemble_article_part",
     CORRECT_ARTICLE_PDF_MEDIA_TYPE,
     CREATE_OBJECT,
     UPDATE_OBJECT,
@@ -292,6 +295,24 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
     reason = _required_str(data, "reason", line_number)
     evidence = _parse_evidence(data.get("evidence"), line_number)
     object_spec = _parse_object(data.get("object"), line_number)
+    if action == article_assembly.ACTION:
+        if version != SCHEMA_VERSION_2 or object_spec.model != "Article":
+            raise RecommendationError(
+                "assemble_article_part requires schema 2 and Article"
+            )
+        match, values = article_assembly.parse(data, object_spec)
+        return Recommendation(
+            line_number,
+            action,
+            confidence,
+            reason,
+            evidence,
+            object_spec,
+            None,
+            match=match,
+            values=values,
+            schema_version=version,
+        )
     pdf_parsers = {
         SET_ARTICLE_AUXILIARY_RANGES: article_pdf_ranges.parse,
         ATTACH_ARTICLE_PDF_BACKING: article_pdf_backing.parse,
@@ -1155,12 +1176,19 @@ def _iter_refs(value: Any) -> Iterable[str]:
             yield from _iter_refs(nested)
 
 
+def _produces_ref(row: Recommendation) -> bool:
+    return (
+        row.action in (CREATE_OBJECT, article_assembly.ACTION)
+        and row.object.ref is not None
+    )
+
+
 def _order_by_dependencies(
     rows: Sequence[Recommendation], *, available_refs: set[str]
 ) -> list[Recommendation]:
     producers: dict[str, Recommendation] = {}
     for row in rows:
-        if row.action != CREATE_OBJECT:
+        if not _produces_ref(row):
             continue
         assert row.object.ref is not None
         if row.object.ref in available_refs or row.object.ref in producers:
@@ -1177,10 +1205,10 @@ def _order_by_dependencies(
             row.target,
             row.object_updates,
         ]
-        if row.action != CREATE_OBJECT and row.object.ref is not None:
+        if not _produces_ref(row) and row.object.ref is not None:
             values.append({"model": row.object.model, "ref": row.object.ref})
         refs = {ref for value in values for ref in _iter_refs(value)}
-        if row.action == CREATE_OBJECT:
+        if _produces_ref(row):
             refs.discard(row.object.ref)
         missing = refs - available_refs - producers.keys()
         if missing:
@@ -1202,7 +1230,7 @@ def _order_by_dependencies(
         for row in ready:
             pending.remove(row)
             ordered.append(row)
-            if row.action == CREATE_OBJECT:
+            if _produces_ref(row):
                 assert row.object.ref is not None
                 resolved.add(row.object.ref)
     return ordered
@@ -1457,6 +1485,7 @@ def build_plan(
     article_pdf_ranges.validate_rows(original_rows)
     article_pdf_backing.validate_rows(original_rows)
     article_part.validate_rows(original_rows)
+    article_assembly.validate_rows(original_rows)
     person_references_refreshed = False
     try:
         rows = _order_by_dependencies(
@@ -1534,6 +1563,12 @@ def build_plan(
                 if row.object.object_id is not None
                 else f"ref:{row.object.ref}"
             )
+            if row.action == article_assembly.ACTION:
+                assembly = article_assembly.plan(row)
+                if row.object.ref is not None:
+                    references[row.object.ref] = assembly.object
+                actions.append(assembly)
+                continue
             if row.action == CREATE_OBJECT:
                 assert row.object.ref is not None
                 assert row.values is not None
@@ -2785,7 +2820,10 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
         model = registry.get(row.object.model)
         visible_changes = row.changes
         visible_values: dict[str, Any] = {}
-        if row.action == CREATE_OBJECT:
+        if row.action == article_assembly.ACTION:
+            assert row.values is not None and row.match is not None
+            change = f"{'create' if row.object.ref else 'update'} part, {len(row.values['segments'])} segments, redirect {len(row.match['components'])} components"
+        elif row.action == CREATE_OBJECT:
             assert row.values is not None
             visible_values = {
                 field_name: value
@@ -2903,8 +2941,24 @@ def print_review_table(recommendations: Iterable[Recommendation]) -> None:
                 _print_review_detail(
                     "change", _format_update_change(row, guarded_change, registry)
                 )
-        elif row.action == ATTACH_ARTICLE_PDF_BACKING:
+        elif row.action in (ATTACH_ARTICLE_PDF_BACKING, article_assembly.ACTION):
             assert row.values is not None
+            if row.action == article_assembly.ACTION:
+                assert row.match is not None
+                _print_review_detail("folder", row.values["path"])
+                if part := row.match["part"]:
+                    _print_review_detail("previous part", repr(part))
+                for name, value in row.values["fields"].items():
+                    _print_review_detail("field", f"{name}={value!r}")
+                for item in row.match["components"]:
+                    _print_review_detail(
+                        "redirect",
+                        f"Article {item['id']} {item['fields']['name']} and aliases {item['aliases']}, "
+                        f"Names {item['names']}, CEs {item['ces']}, "
+                        f"retain file {item['file']!r}, selection {item['selection']!r}",
+                    )
+                for evidence in row.evidence:
+                    _print_review_detail(f"evidence ({evidence.kind})", evidence.text)
             for segment in row.values["segments"]:
                 source = row.values["sources"][segment["source"]]
                 _print_review_detail(
@@ -2975,6 +3029,9 @@ def add_virtual_models(plan: RecommendationPlan, builder: ProposalBuilder) -> No
         row = planned.recommendation
         if row.action == article_media_type.ACTION:
             article_media_type.add_virtual(planned, builder)
+            continue
+        if row.action == article_assembly.ACTION:
+            article_assembly.add_virtual(planned, builder)
             continue
         if row.action == RELOCATE_ARTICLE:
             article_placement.add_virtual(planned, builder)
@@ -3226,6 +3283,14 @@ def add_virtual_models(plan: RecommendationPlan, builder: ProposalBuilder) -> No
                         planned.object,
                         context=f"generic manifest line {row.line_number}",
                     )
+                # Explicit PDF selections live outside the copied model fields.
+                if (
+                    isinstance(proposal, models.Article)
+                    and proposal.kind is constants.ArticleKind.part
+                ):
+                    proposal._virtual_pdf_backing = library_integration.backing(
+                        planned.object
+                    )
             for operation, field_name, old_value, new_value in planned.changes:
                 replacements = {
                     id(value): builder.replacement(value)
@@ -3345,6 +3410,17 @@ def execute_plan(
     replacements: dict[int, BaseModel] = dict(initial_replacements or {})
     for planned in plan.actions:
         row = planned.recommendation
+        if row.action == article_assembly.ACTION:
+            result = article_assembly.execute(planned, apply=apply)
+            if result is not None:
+                replacements[id(planned.object)] = result
+            if planned.already_applied:
+                already_applied += 1
+            elif planned.object.is_virtual:
+                created += 1
+            else:
+                applied += 1
+            continue
         if row.action == article_media_type.ACTION:
             article_media_type.execute(planned, apply=apply)
             if planned.already_applied:

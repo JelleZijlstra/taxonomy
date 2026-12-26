@@ -67,7 +67,7 @@ from clirm import readonly
 
 from taxonomy import getinput
 from taxonomy.applicator import article as article_recommendations
-from taxonomy.applicator import article_pdf_backing
+from taxonomy.applicator import article_assembly, article_pdf_backing
 from taxonomy.applicator import coverage as coverage_recommendations
 from taxonomy.applicator import generic as generic_recommendations
 from taxonomy.applicator import item_file as item_file_recommendations
@@ -310,6 +310,8 @@ def _declared_affected_objects(
             yield generic_recommendations._replace_created_models(
                 generic_action.object, replacements
             )
+            if generic_action.recommendation.action == article_assembly.ACTION:
+                yield from generic_action.new_value["components"]
             if generic_action.recommendation.action in {
                 generic_recommendations.MERGE_PERSON,
                 generic_recommendations.MERGE_ARTICLE,
@@ -2098,6 +2100,13 @@ def build_plans(
             if model == "Article"
         }
         for part_row in recommendations.generic_rows:
+            if part_row.action == article_assembly.ACTION:
+                pdf_backing_ids.update(article_assembly.protected_ids(part_row))
+                if any(
+                    r.name == part_row.object.label
+                    for r in recommendations.article_rows
+                ):
+                    raise RecommendationError("Article intake overlaps assembled part")
             if part_row.action == generic_recommendations.FILE_ARTICLE_PART:
                 assert part_row.match is not None
                 pdf_backing_ids.update(
