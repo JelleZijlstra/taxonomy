@@ -2,9 +2,16 @@ from unittest.mock import patch
 
 import pytest
 
-from taxonomy.db.constants import AgeClass, Group, NomenclatureStatus, Status
-from taxonomy.db.models import Name, Person, Taxon
+from taxonomy.db.constants import (
+    AgeClass,
+    ArticleKind,
+    Group,
+    NomenclatureStatus,
+    Status,
+)
+from taxonomy.db.models import Article, Name, Person, Taxon, TypeTag
 from taxonomy.db.models.person import AuthorTag
+from taxonomy.db.models.taxon.taxon import OriginalCitationInventory
 
 
 @pytest.fixture
@@ -14,6 +21,10 @@ def taxon() -> Taxon:
 
 @pytest.fixture
 def name(taxon: Taxon) -> Name:
+    return make_name(taxon)
+
+
+def make_name(taxon: Taxon, *tags: TypeTag) -> Name:
     return Name.virtual(
         group=Group.high,
         root_name="Example",
@@ -21,8 +32,43 @@ def name(taxon: Taxon) -> Name:
         nomenclature_status=NomenclatureStatus.available,
         taxon=taxon,
         author_tags=(),
-        type_tags=(),
+        type_tags=tags,
     )
+
+
+def test_stats_original_citations(
+    taxon: Taxon, capsys: pytest.CaptureFixture[str]
+) -> None:
+    page = TypeTag.AuthorityPageLink(
+        url="https://example.org/p", confirmed=True, page="1"
+    )
+    url = TypeTag.StructuredVerbatimCitation(url="https://example.org/work")
+    metadata = TypeTag.StructuredVerbatimCitation(volume="2")
+    search = TypeTag.OriginalCitationSearch(date="2025-01-01", comment="No copy found")
+    cited = make_name(taxon, page, search)
+    cited.original_citation = Article.virtual(kind=ArticleKind.no_copy)
+    outstanding = make_name(taxon, metadata)
+    outstanding.nomenclature_status = NomenclatureStatus.informal
+    names = [
+        cited,
+        make_name(taxon, page, url, search),
+        make_name(taxon, url, search),
+        make_name(taxon, metadata, search),
+        outstanding,
+        make_name(taxon),
+    ]
+    with patch.object(Taxon, "all_names", return_value=names) as all_names:
+        result = taxon.stats()
+
+    all_names.assert_called_once()
+    assert result["original_citation"] == (20.0, 1, 5)
+    assert (
+        "Original citations: 1 cited, 1 with page link, 1 with structured verbatim URL,"
+        " 1 with unsuccessful search, 2 remaining"
+    ) in capsys.readouterr().out
+    inventory = OriginalCitationInventory.from_names(names)
+    assert inventory.total_names == 6
+    assert inventory.remaining_names == [outstanding, names[-1]]
 
 
 @pytest.mark.parametrize("has_authors", [False, True])

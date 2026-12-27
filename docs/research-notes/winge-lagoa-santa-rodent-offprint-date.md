@@ -36,7 +36,7 @@ appeared on [1 June 1888](https://www.biodiversitylibrary.org/page/31826250). Th
 Zoological Society received Thomas’s manuscript on 10 February and heard the paper on 21
 February. A [report in _Nature_](https://dbc.wroc.pl/Content/16564/PDF/18539.pdf) on 8
 March confirms that Thomas discussed the relationship between Old and New World rodents
-at the meeting. The report gives no details of his references, so it is unclear whether
+at the meeting. The report gives no details of his references, so it is not certain that
 the passage on Winge was already in the manuscript in February.
 
 [Carus (1888:298)](https://www.zobodat.at/pdf/ZoologischerAnzeiger_11_0293-0309.pdf#page=6)

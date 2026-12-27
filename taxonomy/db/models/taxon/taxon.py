@@ -4,6 +4,8 @@ import sqlite3
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Container, Iterable, Sequence
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from functools import lru_cache
 from pathlib import Path
 from typing import IO, Any, ClassVar, Self, assert_never, cast
@@ -1511,7 +1513,11 @@ class Taxon(BaseModel):
         exclude: Container[Taxon] = frozenset(),
         min_year: int | None = None,
     ) -> dict[str, int | tuple[float, int, int]]:
-        """Report desired fields as (percentage, filled, required), plus total names."""
+        """Show citation coverage and return desired field stats and total names.
+
+        Field stats are (percentage, filled, required). Citation coverage counts
+        all names in scope and does not affect the score.
+        """
         names = self.all_names(age=age, min_year=min_year, exclude=exclude)
         counts: dict[str, int] = defaultdict(int)
         required_counts: dict[str, int] = defaultdict(int)
@@ -1533,6 +1539,14 @@ class Taxon(BaseModel):
                 f"{v.name}: {counts_by_group[v]}" for v in reversed(Group)
             )
             print(f"Total names: {total} ({by_group})")
+            inventory = OriginalCitationInventory.from_names(names)
+            print(
+                f"Original citations: {inventory.with_original_citation} cited,"
+                f" {inventory.with_authority_page_link} with page link,"
+                f" {inventory.with_structured_verbatim_citation_url} with structured verbatim URL,"
+                f" {inventory.with_original_citation_search} with unsuccessful search,"
+                f" {inventory.remaining} remaining"
+            )
 
         def get_percentage(num: int, total: int) -> float:
             if total in (0, num):
@@ -1679,6 +1693,49 @@ class Taxon(BaseModel):
         result = {name.original_name for name in names}
         result |= {name.root_name for name in names}
         return [name for name in result if name is not None and " " not in name]
+
+
+@dataclass
+class OriginalCitationInventory:
+    total_names: int
+    with_original_citation: int
+    with_authority_page_link: int
+    with_structured_verbatim_citation_url: int
+    with_original_citation_search: int
+    remaining: int
+    remaining_names: list[models.Name] = dataclass_field(repr=False)
+
+    @classmethod
+    def from_names(cls, names: Iterable[models.Name]) -> Self:
+        """Count each name once, using the strongest available citation evidence."""
+        total = cited = page_links = structured_urls = searches = 0
+        remaining_names = []
+        for name in names:
+            total += 1
+            if name.original_citation is not None:
+                cited += 1
+            elif name.has_type_tag(models.TypeTag.AuthorityPageLink):
+                page_links += 1
+            elif any(
+                tag.url
+                for tag in name.get_tags(
+                    name.type_tags, models.TypeTag.StructuredVerbatimCitation
+                )
+            ):
+                structured_urls += 1
+            elif name.has_type_tag(models.TypeTag.OriginalCitationSearch):
+                searches += 1
+            else:
+                remaining_names.append(name)
+        return cls(
+            total_names=total,
+            with_original_citation=cited,
+            with_authority_page_link=page_links,
+            with_structured_verbatim_citation_url=structured_urls,
+            with_original_citation_search=searches,
+            remaining=len(remaining_names),
+            remaining_names=remaining_names,
+        )
 
 
 @lru_cache(maxsize=2048)

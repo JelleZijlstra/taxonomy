@@ -86,6 +86,7 @@ from .db.models.lint_types import LintIssue
 from .db.models.name import citation_match, required_fields
 from .db.models.name.required_fields import is_desired
 from .db.models.person import PersonLevel
+from .db.models.taxon.taxon import OriginalCitationInventory
 
 T = TypeVar("T")
 
@@ -3660,64 +3661,27 @@ def _species_ces_of_article(art: Article, rank: Rank) -> Iterable[Classification
         yield from _species_ces_of_article(child, rank)
 
 
-@dataclass
-class OriginalCitationInventory:
-    total_names: int
-    with_original_citation: int
-    with_authority_page_link: int
-    with_structured_verbatim_citation_url: int
-    with_original_citation_search: int
-    remaining: int
-    remaining_names: list[Name] = dataclass_field(repr=False)
-
-
 @command
 def original_citation_inventory() -> OriginalCitationInventory | None:
     taxon = Taxon.getter(None).get_one()
     if taxon is None:
         return None
-    total_names = 0
-    with_original_citation = 0
-    with_authority_page_link = 0
-    with_structured_verbatim_citation_url = 0
-    with_original_citation_search = 0
-    remaining = 0
-    remaining_names = []
-    for nam in taxon.all_names():
-        total_names += 1
-        if nam.original_citation is not None:
-            with_original_citation += 1
-        elif nam.has_type_tag(TypeTag.AuthorityPageLink):
-            with_authority_page_link += 1
-        else:
-            tag = nam.get_type_tag(TypeTag.StructuredVerbatimCitation)
-            if tag is not None and tag.url is not None:
-                with_structured_verbatim_citation_url += 1
-            elif nam.has_type_tag(TypeTag.OriginalCitationSearch):
-                with_original_citation_search += 1
-            else:
-                remaining += 1
-                remaining_names.append(nam)
-    print("Total names:", total_names)
-    if with_original_citation > 0:
-        print("With original citation:", with_original_citation)
-    if with_authority_page_link > 0:
-        print("With page link:", with_authority_page_link)
-    if with_structured_verbatim_citation_url > 0:
-        print("With structured verbatim URL:", with_structured_verbatim_citation_url)
-    if with_original_citation_search > 0:
-        print("With OriginalCitationSearch:", with_original_citation_search)
-    if remaining > 0:
-        print("Remaining:", remaining)
-    return OriginalCitationInventory(
-        total_names=total_names,
-        with_original_citation=with_original_citation,
-        with_authority_page_link=with_authority_page_link,
-        with_structured_verbatim_citation_url=with_structured_verbatim_citation_url,
-        with_original_citation_search=with_original_citation_search,
-        remaining=remaining,
-        remaining_names=remaining_names,
-    )
+    inventory = OriginalCitationInventory.from_names(taxon.all_names())
+    print("Total names:", inventory.total_names)
+    if inventory.with_original_citation:
+        print("With original citation:", inventory.with_original_citation)
+    if inventory.with_authority_page_link:
+        print("With page link:", inventory.with_authority_page_link)
+    if inventory.with_structured_verbatim_citation_url:
+        print(
+            "With structured verbatim URL:",
+            inventory.with_structured_verbatim_citation_url,
+        )
+    if inventory.with_original_citation_search:
+        print("With OriginalCitationSearch:", inventory.with_original_citation_search)
+    if inventory.remaining:
+        print("Remaining:", inventory.remaining)
+    return inventory
 
 
 @command
