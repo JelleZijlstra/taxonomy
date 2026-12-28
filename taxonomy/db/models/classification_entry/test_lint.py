@@ -31,12 +31,14 @@ from taxonomy.db.models.classification_entry.lint import (
     get_candidates_from_names_for_bare_synonym,
     get_filtered_possible_mapped_names,
     get_species_group_mapped_names,
+    infer_data_from_mapped,
     infer_duplicate,
+    infer_mapped_name,
     materialize_classification_entry,
     original_parent_matches,
 )
 from taxonomy.db.models.lint_types import LintIssue
-from taxonomy.db.models.name import Name, NameTag
+from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.name.lint.ce_mapping import infer_tags_from_mapped_entries
 from taxonomy.db.models.person import AuthorTag
 
@@ -512,11 +514,12 @@ def test_mapped_name_consistency_uses_proposed_peers(
     assert second.mapped_name is (first_name if old_same else second_name)
 
 
-def test_infer_duplicate_uses_structured_merge_fix() -> None:
+@pytest.mark.parametrize(("page", "merged"), [("2", "1, 2"), ("1", "1")])
+def test_infer_duplicate_uses_structured_merge_fix(page: str, merged: str) -> None:
     article = object()
     parent = object()
     mapped_name = object()
-    tag = ClassificationEntryTag.PageLink("https://example.com", "2")
+    tag = ClassificationEntryTag.PageLink("https://example.com", page)
     dupe = SimpleNamespace(
         id=1,
         article=article,
@@ -526,6 +529,7 @@ def test_infer_duplicate_uses_structured_merge_fix() -> None:
         rank=Rank.genus,
         authority=None,
         year=None,
+        raw_data=None,
         page="1",
         tags=(),
     )
@@ -538,7 +542,8 @@ def test_infer_duplicate_uses_structured_merge_fix() -> None:
         rank=Rank.genus,
         authority=None,
         year=None,
-        page="2",
+        raw_data=None,
+        page=page,
         tags=(tag,),
         status=ClassificationEntryStatus.valid,
     )
@@ -552,10 +557,34 @@ def test_infer_duplicate_uses_structured_merge_fix() -> None:
     assert isinstance(issue, LintIssue)
     assert issue.fix is not None
     assert issue.fix.apply() is True
-    assert dupe.page == "1, 2"
+    assert dupe.page == merged
     assert dupe.tags == (tag,)
     assert ce.parent is dupe
     assert ce.status is ClassificationEntryStatus.redirect
+
+
+@pytest.mark.parametrize("difference", ["raw_data", "authority", "year"])
+def test_duplicate_preserves_distinct_source_usages(difference: str) -> None:
+    first = _make_ce(parent=None, auxiliary=False)
+    second = _make_ce(parent=None, auxiliary=False)
+    first.status = second.status = ClassificationEntryStatus.valid
+    first.page = second.page = "207"
+    if difference == "raw_data":
+        first.raw_data = '{"treatment":"questioned"}'  # type: ignore[assignment]
+        second.raw_data = '{"treatment":"rejected"}'  # type: ignore[assignment]
+    elif difference == "authority":
+        first.authority = "Linn."
+    else:
+        first.year = "1758"
+    with patch.object(
+        ClassificationEntry, "select_valid", return_value=_FakeQuery([first])
+    ):
+        (issue,) = infer_duplicate(second, LintConfig(autofix=True, interactive=False))
+    assert "possible duplicate" in str(issue)
+    assert issue.fix is None
+    assert first.page == "207"
+    assert second.status is ClassificationEntryStatus.valid
+    assert second.parent is None
 
 
 def test_verbatim_parent_is_valid() -> None:
@@ -752,6 +781,40 @@ def test_inference_respects_consistent_explicit_usage(case: str) -> None:
         )
 
 
+@pytest.mark.parametrize("conflicting", [True, False])
+def test_missing_mapping_checks_all_cited_usages(*, conflicting: bool) -> None:
+    original = _make_name("albus")
+    combination = _make_name("albus", NameTag.NameCombinationOf(original))
+    combination.nomenclature_status = NomenclatureStatus.name_combination
+    other = _make_name("albus") if conflicting else original
+    usages = [
+        ClassificationEntry.virtual(
+            article=_ARTICLE,
+            rank=Rank.species,
+            name="Canis albus",
+            status=ClassificationEntryStatus.valid,
+            mapped_name=name,
+            tags=(),
+        )
+        for name in (original, other)
+    ]
+    ce = ClassificationEntry.virtual(
+        article=_ARTICLE,
+        name="Vulpes alba",
+        rank=Rank.species,
+        tags=tuple(ClassificationEntryTag.ReferencedUsage(u) for u in usages),
+    )
+    with patch(
+        "taxonomy.db.models.classification_entry.lint.get_filtered_possible_mapped_names",
+        return_value=[combination],
+    ):
+        assert infer_mapped_name(ce) is (None if conflicting else combination)
+        (issue,) = check_missing_mapped_name(ce, LintConfig(autofix=False))
+    assert (issue.fix is None) == conflicting
+    if conflicting:
+        assert "conflicts with referenced usage" in str(issue)
+
+
 def test_missing_mapped_name_exposes_structured_fix_and_decorator_code() -> None:
     ce = _make_ce(parent=None, auxiliary=False)
     ce.mapped_name = None
@@ -797,6 +860,92 @@ def test_missing_mapped_name_is_owned_by_materialize() -> None:
         == []
     )
     assert list(check_mapped_name(ce, LintConfig())) == []
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_synonym_epithet_only_fallback_requires_known_genus(*, known: bool) -> None:
+    name = _make_name("alpinus")
+    name.corrected_original_name = "Lepus alpinus"
+    article = Article.virtual(name="source", year="1792")
+    parent = ClassificationEntry.virtual(
+        article=article, rank=Rank.species, mapped_name=name
+    )
+    ce = ClassificationEntry.virtual(
+        article=article,
+        parent=parent,
+        rank=Rank.synonym_species,
+        name="Serratula alpina",
+        tags=(),
+    )
+    with (
+        patch(
+            "taxonomy.db.models.classification_entry.lint.get_filtered_possible_mapped_names",
+            return_value=[name],
+        ),
+        patch.object(
+            Name, "select_valid", return_value=_FakeQuery([name] if known else [])
+        ),
+    ):
+        assert infer_mapped_name(ce) is (name if known else None)
+        (issue,) = check_missing_mapped_name(ce, LintConfig(autofix=False))
+    assert (issue.fix is not None) == known
+    if not known:
+        assert "unrecognized genus" in str(issue)
+
+
+@pytest.mark.parametrize("year", ["1799", "1833"])
+@pytest.mark.parametrize(
+    ("group", "rank", "status"),
+    [
+        (Group.genus, Rank.genus, NomenclatureStatus.available),
+        (Group.high, Rank.unranked, NomenclatureStatus.available),
+        (Group.family, Rank.unranked, NomenclatureStatus.not_based_on_a_generic_name),
+        (Group.species, Rank.synonym_species, NomenclatureStatus.available),
+    ],
+)
+def test_missing_mapping_later_homonym_requires_review(
+    year: str, group: Group, rank: Rank, status: NomenclatureStatus
+) -> None:
+    article = Article.virtual(name="source", year="1804")
+    ce = ClassificationEntry.virtual(
+        article=article, rank=rank, name="Alopecurus", tags=()
+    )
+    name = Name.virtual(
+        group=group,
+        root_name="Alopecurus",
+        taxon=Taxon.virtual(rank=Rank.genus, valid_name="Alopecurus"),
+        status=Status.valid,
+        author_tags=(),
+        year=year,
+        nomenclature_status=status,
+        tags=(),
+    )
+    with patch(
+        "taxonomy.db.models.classification_entry.lint.get_filtered_possible_mapped_names",
+        return_value=[name],
+    ):
+        assert infer_mapped_name(ce) is (name if year == "1799" else None)
+        (issue,) = check_missing_mapped_name(ce, LintConfig(autofix=False))
+    assert (issue.fix is not None) == (year == "1799")
+
+
+@pytest.mark.parametrize("base_year", ["1760", "1910"])
+def test_mapping_later_combination_checks_nominal_date(base_year: str) -> None:
+    ce = ClassificationEntry.virtual(
+        article=Article.virtual(name="source", year="1774"),
+        rank=Rank.species,
+        name="Mus ponticus",
+        tags=(),
+    )
+    base = _make_name("ponticus")
+    base.year = base_year
+    combination = _make_name("ponticus", NameTag.NameCombinationOf(base))
+    combination.year = "1920"
+    with patch(
+        "taxonomy.db.models.classification_entry.lint.get_filtered_possible_mapped_names",
+        return_value=[combination],
+    ):
+        assert infer_mapped_name(ce) is (combination if base_year == "1760" else None)
 
 
 def test_materialize_accepted_entry_creates_taxon_and_base_name() -> None:
@@ -1296,6 +1445,40 @@ def test_check_tags_counts_parameterless_tags() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("text", "review"),
+    [
+        ("[Based on a specimen in Munich.]", True),
+        ("The account lists two specimens.", True),
+        ("das Exemplar aus [dem] Museum", False),
+        ("[Mexico] @", False),
+    ],
+)
+def test_review_inferred_quotes_from_mapped_name(text: str, *, review: bool) -> None:
+    name = _make_name("bicolor")
+    name.type_tags = (  # type: ignore[assignment]
+        TypeTag.LocationDetail(text, _ARTICLE),
+        TypeTag.SpecimenDetail(text, _ARTICLE),
+    )
+    ce = ClassificationEntry.virtual(
+        article=_ARTICLE,
+        name="Phyllostoma bicolor",
+        rank=Rank.species,
+        mapped_name=name,
+    )
+    with (
+        patch.object(Name, "get_mapped_classification_entry", return_value=ce),
+        patch.object(Name, "resolve_variant", return_value=name),
+        patch.object(Article, "__repr__", return_value="source"),
+    ):
+        issues = list(infer_data_from_mapped.linter(ce, LintConfig()))
+    assert len(issues) == 2
+    if review:
+        assert all(isinstance(issue, str) and "verify" in issue for issue in issues)
+    else:
+        assert all(isinstance(issue, LintIssue) and issue.fix for issue in issues)
+
+
 def test_etymology_detail_is_transferred_to_mapped_name() -> None:
     taxon = Taxon.virtual(valid_name="Endodonta", rank=Rank.genus, age=AgeClass.extant)
     name = Name.virtual(
@@ -1352,6 +1535,49 @@ def test_needs_auxiliary_name_finds_misspelled_sibling() -> None:
 
     assert len(messages) == 1
     assert "convert to AuxiliaryName under sibling CE" in str(messages[0])
+
+
+def test_needs_auxiliary_name_preserves_distinct_attributions() -> None:
+    parent = _make_ce(parent=None, auxiliary=False)
+    original = _make_name("macrotus")
+    sibling = _make_ce(parent=parent, auxiliary=False)
+    sibling.mapped_name = original
+    sibling.authority = "Poeppig"
+    ce = _make_ce(parent=parent, auxiliary=False)
+    ce.mapped_name = _make_name(
+        "macrotis", NameTag.IncorrectSubsequentSpellingOf(original)
+    )
+    ce.authority = "Gay"
+    with patch(
+        "taxonomy.db.models.classification_entry.lint._get_same_level_ces",
+        return_value=[ce, sibling],
+    ):
+        (issue,) = check_needs_auxiliary_name(ce, LintConfig(autofix=True))
+    assert "different attributions" in str(issue)
+    assert issue.fix is None
+    assert ce.parent is parent
+    assert not ce.has_tag(ClassificationEntryTag.AuxiliaryName)
+
+
+def test_needs_auxiliary_name_preserves_original_emendation() -> None:
+    parent = _make_ce(parent=None, auxiliary=False)
+    original = _make_name("guy")
+    emendation = _make_name("guyi", NameTag.UnjustifiedEmendationOf(original))
+    emendation.nomenclature_status = NomenclatureStatus.unjustified_emendation
+    sibling = _make_ce(parent=parent, auxiliary=False)
+    sibling.mapped_name = original
+    ce = _make_ce(parent=parent, auxiliary=False)
+    ce.mapped_name = emendation
+    ce.tags = (ClassificationEntryTag.OriginalCitation,)  # type: ignore[assignment]
+    with patch(
+        "taxonomy.db.models.classification_entry.lint._get_same_level_ces",
+        return_value=[ce, sibling],
+    ):
+        (issue,) = check_needs_auxiliary_name(ce, LintConfig(autofix=True))
+    assert "original emendation" in str(issue)
+    assert issue.fix is None
+    assert ce.parent is parent
+    assert not ce.has_tag(ClassificationEntryTag.AuxiliaryName)
 
 
 def test_needs_auxiliary_name_skips_sibling_query_for_non_misspelling() -> None:

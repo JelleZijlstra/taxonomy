@@ -141,6 +141,44 @@ def _check_same_citation_tag(
     return tag
 
 
+def _check_variant_chain(
+    tag: NameTag, nam: Name, cfg: LintConfig
+) -> Generator[str, None, NameTag]:
+    # Follow only repetitions of the same relationship. A usage can refer
+    # to a particular reranking or combination, and successive emendations
+    # can be distinct nomenclatural acts.
+    if not isinstance(
+        tag,
+        (
+            NameTag.RerankingOf,
+            NameTag.NameCombinationOf,
+            NameTag.SubsequentUsageOf,
+            NameTag.IncorrectSubsequentSpellingOf,
+            NameTag.VariantOf,
+        ),
+    ):
+        return tag
+    kind = type(tag)
+    target = tag.name
+    seen = {nam}
+    while True:
+        if target in seen:
+            yield f"cycle in {kind.__name__} chain at {target}"
+            return tag
+        if target.nomenclature_status is not TAG_TO_STATUS[kind]:
+            break
+        seen.add(target)
+        targets = set(target.get_tag_targets(kind))
+        if len(targets) != 1:
+            yield f"expected one {kind.__name__} target for {target}, found {len(targets)}"
+            return tag
+        (target,) = targets
+    if target != tag.name:
+        yield f"{kind.__name__} should point directly to {target} instead of {tag.name}"
+        return adt.replace(tag, name=target)
+    return tag
+
+
 def _check_variant_tag(
     tag: NameTag, nam: Name, cfg: LintConfig
 ) -> Generator[LintResult, None, NameTag | None]:
@@ -225,7 +263,7 @@ def _check_variant_tag(
     ):
         yield f"{nam} has the same root name as {tag.name}, but is marked as {type(tag).__name__}"
     if (
-        not isinstance(tag, NameTag.SubsequentUsageOf)
+        not isinstance(tag, (NameTag.SubsequentUsageOf, NameTag.NameCombinationOf))
         and tag.name.nomenclature_status is NomenclatureStatus.name_combination
     ):
         message = f"{nam} is marked as a {type(tag).__name__} of a name combination"
@@ -283,12 +321,7 @@ def _check_all_tags(
                     return NameTag.IncorrectSubsequentSpellingOf(
                         tag.name, comment=tag.comment
                     )
-            if tag.name.nomenclature_status is NomenclatureStatus.name_combination:
-                yield f"{nam} is marked as a name combination of {tag.name}, but that name is already a name combination"
-                new_target = tag.name.get_tag_target(NameTag.NameCombinationOf)
-                if new_target is not None:
-                    return NameTag.NameCombinationOf(new_target, comment=tag.comment)
-            elif (
+            if (
                 tag.name.nomenclature_status
                 is NomenclatureStatus.incorrect_subsequent_spelling
             ):
@@ -333,20 +366,6 @@ def _check_all_tags(
                 # should be specified to unjustified emendation or incorrect subsequent spelling
                 yield f"{nam} is marked as a variant, but has an original citation"
         case NameTag.IncorrectSubsequentSpellingOf():
-            if (
-                tag.name.nomenclature_status
-                is NomenclatureStatus.incorrect_subsequent_spelling
-            ):
-                message = f"{nam} is marked as an incorrect subsequent spelling of an incorrect subsequent spelling"
-                new_target = tag.name.get_tag_target(
-                    NameTag.IncorrectSubsequentSpellingOf
-                )
-                if new_target is not None:
-                    message += f" of {new_target}"
-                    tag = NameTag.IncorrectSubsequentSpellingOf(
-                        new_target, comment=tag.comment
-                    )
-                yield message
             if nam.corrected_original_name is not None:
                 if (
                     nam.corrected_original_name.split()[-1]
@@ -521,6 +540,7 @@ type TagChecker = Callable[
 ]
 
 TAG_CHECKERS: list[TagChecker] = [
+    _check_variant_chain,
     _check_same_citation_tag,
     _check_preoccupation_tag,
     _check_variant_tag,

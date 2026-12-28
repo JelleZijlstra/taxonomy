@@ -1341,6 +1341,11 @@ class Article(BaseModel):
                 (tag.start_page, tag.end_page)
                 for tag in self.get_tags(self.tags, ArticleTag.AuxiliaryPageRange)
             )
+            # A proposed Article can refer to an already catalogued ItemFile.
+            if file := library_integration.primary(tag.item_file):
+                return library_integration.source(
+                    PDFReference(file, tag.start_page, tag.end_page, tuple(extra))
+                )
             return PDFSource(
                 tag.item_file.get_path(), tag.start_page, tag.end_page, tuple(extra)
             )

@@ -77,6 +77,7 @@ from taxonomy.applicator import proposals as virtual_proposals
 from taxonomy.applicator import staged_file as staged_file_recommendations
 from taxonomy.applicator import taxon as taxon_recommendations
 from taxonomy.applicator import type_locality as type_recommendations
+from taxonomy.db.constants import NomenclatureStatus
 from taxonomy.db.models import (
     Article,
     CitationGroup,
@@ -172,6 +173,8 @@ class AppliedObjectRecorder:
         self._callback = self._record
         self.event_count = 0
         self._last_events: dict[tuple[type[BaseModel], object], int] = {}
+        self._variant_events: dict[str, int] = {}
+        self._name_redirects: dict[tuple[type[BaseModel], object], int] = {}
 
     @staticmethod
     def _all_model_classes() -> tuple[type[BaseModel], ...]:
@@ -191,6 +194,17 @@ class AppliedObjectRecorder:
         identity: object = object_id if object_id is not None else id(obj)
         key = (type(obj), identity)
         self._last_events[key] = self.event_count
+        if isinstance(obj, Name) and obj.get_redirect_target() is not None:
+            self._name_redirects[key] = self.event_count
+        if (
+            isinstance(obj, Name)
+            and obj.nomenclature_status in (
+                NomenclatureStatus.name_combination,
+                NomenclatureStatus.incorrect_subsequent_spelling,
+            )
+            and obj.corrected_original_name
+        ):
+            self._variant_events[obj.corrected_original_name] = self.event_count
         if key in self._seen:
             return
         self._seen.add(key)
@@ -218,8 +232,30 @@ class AppliedObjectRecorder:
     def objects(self) -> tuple[BaseModel, ...]:
         return tuple(self._objects)
 
+    def objects_since(self, offset: int) -> tuple[BaseModel, ...]:
+        """Return only newly discovered identities in first-save order."""
+        return tuple(self._objects[offset:])
+
     def last_event(self, obj: BaseModel) -> int:
-        return self._last_events.get(_persistent_identity(obj), 0)
+        """Latest save requiring another cleanup pass for this object."""
+        last = self._last_events.get(_persistent_identity(obj), 0)
+        # Duplicate variant cleanup can redirect a Name after its entries
+        # were checked. Retry those entries even if they weren't saved.
+        if isinstance(obj, ClassificationEntry) and obj.mapped_name is not None:
+            key = _persistent_identity(obj.mapped_name)
+            last = max(last, self._name_redirects.get(key, 0))
+            # Name lint can create a combination after several entries have
+            # already been checked against the original Name. It remaps only
+            # one entry. Let CE lint check the others against the new spelling.
+            if (
+                self._variant_events
+                and obj.rank is not None
+                and not obj.rank.is_synonym
+            ):
+                spelling = obj.get_corrected_name()
+                if spelling and spelling != obj.mapped_name.corrected_original_name:
+                    last = max(last, self._variant_events.get(spelling, 0))
+        return last
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,8 +458,15 @@ def cleanup_applied_objects(
     # recording during cleanup and append those models in deterministic event order.
     with AppliedObjectRecorder() as recorder:
 
+        # Only scan each recorded object once. Repeated saves of the same
+        # identity still trigger retries through last_event below.
+        collected = 0
+
         def collect_discovered(extra: Iterable[BaseModel] = ()) -> None:
-            for discovered in _deduplicate_objects((*recorder.objects, *extra)):
+            nonlocal collected
+            new_objects = recorder.objects_since(collected)
+            collected += len(new_objects)
+            for discovered in _deduplicate_objects((*new_objects, *extra)):
                 key = _persistent_identity(discovered)
                 if key not in seen:
                     seen.add(key)
@@ -435,7 +478,7 @@ def cleanup_applied_objects(
             failed: set[int] = set()
             retry = set(range(batch_start, len(objects)))
             latest_messages: dict[int, list[LintResult]] = {}
-            # Retry only objects with fixes or saves during the previous pass.
+            # Retry fixes, saves and entries whose mapped Name was redirected.
             # Keep unchanged objects' findings for the interactive phase.
             for pass_index in range(MAX_POST_APPLY_LINT_PASSES + 1):
                 final_check = pass_index == MAX_POST_APPLY_LINT_PASSES
@@ -2285,8 +2328,16 @@ def build_plans(
             type_recommendations.add_virtual_models(type_plan, builder)
             location_recommendations.add_virtual_models(location_plan, builder)
             generic_recommendations.add_virtual_models(generic_plan, builder)
+            # The generic plan includes the initial refs and guarded label
+            # transitions. A plain dict loses those transitions on retry,
+            # even when the only covered objects are persisted IDs.
             coverage_plan = coverage_recommendations.build_plan(
-                recommendations.coverage_rows, references=references
+                recommendations.coverage_rows,
+                references=(
+                    generic_plan.references
+                    if generic_plan.references is not None
+                    else references
+                ),
             )
             proposals = builder.build()
             _validate_proposed_location_name_uniqueness(proposals)

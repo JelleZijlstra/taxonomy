@@ -243,27 +243,49 @@ def _infer_name_variants_of_status(
             and is_root_name_form
         ):
             continue
-        existing = [
-            nam
-            for nam in Name.select_valid().filter(
+        same_spelling = [
+            candidate
+            for candidate in Name.select_valid().filter(
                 Name.corrected_original_name == corrected_name,
                 Name.group == Group.species,
                 Name.taxon == nam.taxon,
-                Name.nomenclature_status == nomenclature_status,
             )
-            if nam.resolve_variant() == expected_base
+            if candidate.resolve_variant() == expected_base
+        ]
+        existing = [
+            candidate
+            for candidate in same_spelling
+            if candidate.nomenclature_status is nomenclature_status
         ]
         match len(existing):
             case 0:
+                # A combination of a misspelling can share its root with the
+                # CE even though the nominal name does not. Creating another
+                # combination here would immediately be undone by variant lint.
+                if (
+                    nomenclature_status is NomenclatureStatus.name_combination
+                    and ce_root_name not in expected_base.get_root_name_forms()
+                    and any(
+                        candidate.nomenclature_status
+                        is NomenclatureStatus.incorrect_subsequent_spelling
+                        for candidate in same_spelling
+                    )
+                ):
+                    yield f"review mapping of {ce} to the existing incorrect spelling {corrected_name}"
+                    continue
                 yield from _maybe_add_name_variant(nam, nomenclature_status, ce)
             case 1:
                 (existing_name,) = existing
-                if (
-                    existing_name.original_citation != ce.article
-                    and _name_variant_article_sort_key(ce.article)
-                    < name_combination_name_sort_key(existing_name)
-                ):
+                if existing_name.original_citation == ce.article:
+                    continue
+                # Article IDs stabilize the ordering of candidates. They
+                # provide no evidence of priority for changing a citation.
+                proposed = _name_variant_article_sort_key(ce.article)[:2]
+                current = name_combination_name_sort_key(existing_name)[:2]
+                if proposed < current:
                     yield from maybe_take_over_name(existing_name, ce, cfg)
+                elif proposed == current and existing_name.original_citation:
+                    yield f"review priority of equally dated sources for {existing_name}: {ce.article} and {existing_name.original_citation}"
             case _:
                 # multiple; remove the newest
                 existing.sort(

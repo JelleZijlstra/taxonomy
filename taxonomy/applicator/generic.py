@@ -1608,6 +1608,15 @@ def build_plan(
                         references=references,
                         require_label=False,
                     )
+                    # A stale guard can pass on the first run and silently
+                    # create a second record on every retry.
+                    for field_name, expected in decoded_match.items():
+                        if field_name in values and not _values_equal(
+                            values[field_name], expected
+                        ):
+                            raise RecommendationError(
+                                f"match.{field_name} conflicts with values.{field_name}"
+                            )
                     matches = find_objects_by_match(model, decoded_match)
                 if len(matches) > 1:
                     raise RecommendationError(

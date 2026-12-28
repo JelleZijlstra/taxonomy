@@ -119,6 +119,27 @@ def make_article(
     return Article.virtual(**values)
 
 
+def test_virtual_article_with_catalogued_item(
+    library: ItemFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reference = library.get_pdf_source().indexed_reference()
+    assert isinstance(reference, PDFReference)
+    library._virtual_source_path = None
+    monkeypatch.setattr(
+        library_integration,
+        "primary",
+        lambda obj: reference.file if obj is library else None,
+    )
+    art = make_article(
+        library,
+        tags=(ArticleTag.ItemFile(library, 2, 3), ArticleTag.AuxiliaryPageRange(1, 1)),
+    )
+    assert art.has_pdf()
+    assert art.get_pdf_source() == library_integration.source(
+        PDFReference(reference.file, 2, 3, ((1, 1),))
+    )
+
+
 def test_reference_access(
     library: ItemFile,
     monkeypatch: pytest.MonkeyPatch,

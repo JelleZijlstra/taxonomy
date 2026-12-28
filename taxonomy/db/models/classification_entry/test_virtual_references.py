@@ -20,6 +20,7 @@ from taxonomy.db.models.classification_entry.lint import (
     check_needs_auxiliary_name,
     check_parent_rank,
     get_filtered_possible_mapped_names,
+    get_possible_mapped_names,
     infer_page_from_mapped_name,
 )
 from taxonomy.db.models.lint_types import LintIssue
@@ -55,6 +56,30 @@ def test_changed_date_does_not_redirect_name_to_own_origin() -> None:
         patch.object(Name, "resolve_variant", return_value=proposed),
     ):
         assert list(check_duplicate_variants.linter(proposed, LintConfig())) == []
+
+
+@pytest.mark.parametrize(
+    ("rank", "group"), [(Rank.family, Group.family), (Rank.order, Group.high)]
+)
+def test_new_higher_name_competes_with_persisted_homonyms(
+    rank: Rank, group: Group
+) -> None:
+    existing = Name(999990001)
+    proposed = Name.virtual(
+        group=group, corrected_original_name="Aculeata", status=Status.synonym
+    )
+    ce = ClassificationEntry.virtual(
+        name="Aculeata", rank=rank, mapped_name=proposed, tags=()
+    )
+    with patch.object(Name, "select_valid", return_value=_Query([existing])):
+        candidates = list(get_possible_mapped_names(ce))
+        assert candidates.count(proposed) == 1
+        assert existing in candidates
+        proposed.corrected_original_name = "Another"
+        assert proposed not in get_possible_mapped_names(ce)
+        proposed.corrected_original_name = "Aculeata"
+        proposed._clirm_virtual_origin = existing
+        assert proposed not in get_possible_mapped_names(ce)
 
 
 def test_mapping_candidate_resolves_proposed_name() -> None:
@@ -303,9 +328,11 @@ def test_name_original_ce_respects_proposed_evidence(*, removed: bool) -> None:
 
 @pytest.mark.parametrize("authority", [None, "Wagner", "Bechstein", "Dwigubski"])
 def test_missing_mapping_respects_explicit_authority(authority: str | None) -> None:
-    candidate = Name.virtual(root_name="vulgaris")
+    candidate = Name.virtual(root_name="vulgaris", group=Group.species)
     base = Name.virtual(root_name="original")
-    ce = ClassificationEntry.virtual(mapped_name=None, authority=authority, tags=())
+    ce = ClassificationEntry.virtual(
+        mapped_name=None, authority=authority, rank=Rank.species, tags=()
+    )
     with (
         patch(
             "taxonomy.db.models.classification_entry.lint.must_have_mapped_name",

@@ -52,11 +52,43 @@ from .lint.type_tags import (
 )
 from .lint.variants import (
     _create_name_variant_issue,
+    _infer_name_variants_of_status,
     _redirect_name_issue,
     take_over_name_issue,
 )
 from .name import Name, NameTag, TypeTag
 from .required_fields import Requiredness, get_type_tag_requiredness
+
+
+@pytest.mark.parametrize("page", ["106", "108", None])
+def test_original_entry_on_recorded_page_with_repeated_usage(page: str | None) -> None:
+    source = models.Article.virtual(name="source")
+    name = Name.virtual(
+        original_name="Lepus flavigularis",
+        original_citation=source,
+        page_described=page,
+    )
+    original = models.ClassificationEntry.virtual(
+        article=source,
+        name=name.original_name,
+        rank=Rank.synonym_species,
+        page="106",
+        tags=(ClassificationEntryTag.OriginalCitation,),
+    )
+    repeats = [
+        models.ClassificationEntry.virtual(
+            article=source, name=name.original_name, rank=Rank.species, page="107"
+        )
+        for _ in range(2)
+    ]
+    with patch.object(
+        Name,
+        "get_possible_mapped_classification_entries",
+        return_value=[*repeats, original],
+    ):
+        assert name.get_mapped_classification_entry() is (
+            original if page == "106" else None
+        )
 
 
 @pytest.mark.parametrize(
@@ -299,6 +331,90 @@ def test_take_over_name_issue_uses_explicit_fields_and_tag_removal() -> None:
     assert name.author_tags == (author,)
     assert name.year == "1900"
     assert name.type_tags == ()
+
+
+@pytest.mark.parametrize("year", ["1843", "1844", "1845"])
+def test_variant_takeover_requires_earlier_date(year: str) -> None:
+    status = NomenclatureStatus.incorrect_subsequent_spelling
+    source = models.Article.virtual(name="source", year="1844")
+    other = models.Article.virtual(name="candidate", year=year)
+    spelling = Name.virtual(
+        root_name="antisiensis",
+        corrected_original_name="Cervus antisiensis",
+        taxon=models.Taxon.virtual(rank=Rank.species),
+        nomenclature_status=status,
+        original_citation=source,
+        tags=(),
+    )
+    ce = models.ClassificationEntry.virtual(
+        name="Cervus antisiensis", rank=Rank.species, tags=(), article=other
+    )
+    with (
+        patch.object(Name, "select_valid") as query,
+        patch.object(Name, "__str__", return_value=ce.name),
+        patch.object(models.Article, "is_unpublished", return_value=False),
+        patch.object(models.Article, "__str__", return_value="article"),
+        patch(
+            "taxonomy.db.models.name.lint.variants.maybe_take_over_name",
+            return_value=["take over"],
+        ) as takeover,
+    ):
+        query.return_value.filter.return_value = [spelling]
+        issues = list(
+            _infer_name_variants_of_status(
+                spelling, LintConfig(autofix=False), [ce], status
+            )
+        )
+    assert takeover.called == (year == "1843")
+    if year == "1844":
+        assert len(issues) == 1 and "review priority" in str(issues[0])
+        assert isinstance(issues[0], str)
+    elif year == "1845":
+        assert not issues
+
+
+@pytest.mark.parametrize("related", [True, False])
+def test_combination_does_not_recreate_an_existing_misspelling(
+    *, related: bool
+) -> None:
+    base = Name.virtual(root_name="hircus", tags=())
+    spelling = Name.virtual(
+        root_name="capra",
+        corrected_original_name="Aegoceros capra",
+        nomenclature_status=NomenclatureStatus.incorrect_subsequent_spelling,
+        tags=(
+            NameTag.IncorrectSubsequentSpellingOf(
+                base if related else Name.virtual(root_name="other", tags=())
+            ),
+        ),
+    )
+    combination = Name.virtual(
+        root_name="capra",
+        corrected_original_name="Aegocerus capra",
+        taxon=models.Taxon.virtual(rank=Rank.species),
+        nomenclature_status=NomenclatureStatus.name_combination,
+        tags=(NameTag.NameCombinationOf(base),),
+    )
+    ce = models.ClassificationEntry.virtual(
+        name="Aegoceros Capra", rank=Rank.species, tags=(), mapped_name=combination
+    )
+    with (
+        patch.object(Name, "select_valid") as query,
+        patch.object(models.ClassificationEntry, "__str__", return_value=ce.name),
+    ):
+        query.return_value.filter.return_value = [spelling]
+        (issue,) = _infer_name_variants_of_status(
+            combination,
+            LintConfig(autofix=False),
+            [ce],
+            NomenclatureStatus.name_combination,
+        )
+    if related:
+        assert "existing incorrect spelling" in str(issue)
+        assert isinstance(issue, str)
+    else:
+        assert not isinstance(issue, str)
+        assert issue.fix is not None
 
 
 def test_create_name_variant_issue_creates_without_interactive_cleanup() -> None:

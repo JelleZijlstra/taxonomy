@@ -2407,6 +2407,20 @@ class Name(BaseModel):
         candidates = [ce for ce in candidates if ce.name == self.original_name]
         if len(candidates) == 1:
             return candidates[0]
+        # A later discussion in the same publication can repeat the name as
+        # an accepted species even when the original act was in synonymy.
+        # Require agreement with the recorded locus before using this marker.
+        originals = [
+            ce
+            for ce in candidates
+            if ce.has_tag(ClassificationEntryTag.OriginalCitation)
+        ]
+        if (
+            len(originals) == 1
+            and self.page_described
+            and originals[0].page == self.page_described
+        ):
+            return originals[0]
         candidates = [ce for ce in candidates if not ce.rank.is_synonym]
         if len(candidates) == 1:
             return candidates[0]

@@ -17,12 +17,13 @@ from scripts import apply_recommendations
 from taxonomy import events as model_events
 from taxonomy import getinput
 from taxonomy.applicator import article as article_recommendations
+from taxonomy.applicator import coverage as coverage_recommendations
 from taxonomy.applicator import generic as generic_recommendations
 from taxonomy.applicator import item_file as item_file_recommendations
 from taxonomy.applicator import location as location_recommendations
 from taxonomy.applicator import type_locality as type_recommendations
 from taxonomy.applicator.proposals import ProposedModel
-from taxonomy.db.constants import ArticleType, Rank, RegionKind
+from taxonomy.db.constants import ArticleType, NomenclatureStatus, Rank, RegionKind
 from taxonomy.db.models import (
     Article,
     CitationGroup,
@@ -666,6 +667,67 @@ def test_dispatcher_allows_edit_of_location_merge_target() -> None:
     )
 
     apply_recommendations._validate_location_rows([merge, target_edit])
+
+
+@pytest.mark.parametrize("label", ["Felis Uncia", "Unrelated"])
+def test_coverage_retry_uses_only_guarded_label_changes(
+    monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    entry = ClassificationEntry.virtual(name="Felis Vncia", page="pl. 100")
+    common = {
+        "schema_version": 2,
+        "confidence": "high",
+        "reason": "Preserve the printed spelling.",
+        "evidence": [{"kind": "source", "text": "Plate 100."}],
+    }
+    obj = {"model": "ClassificationEntry", "id": 1, "label": "Felis Uncia"}
+    rename = generic_recommendations.parse_recommendation(
+        {
+            **common,
+            "action": "update_object",
+            "object": obj,
+            "changes": [{
+                "operation": "set",
+                "field": "name",
+                "old_value": "Felis Uncia",
+                "new_value": "Felis Vncia",
+            }],
+        },
+        1,
+    )
+    coverage = coverage_recommendations.parse_recommendation(
+        {
+            **common,
+            "action": "check_coverage",
+            "scope": {"model": "ClassificationEntry", "where": {"page": "pl. 100"}},
+            "covered_objects": [{**obj, "label": label}],
+            "completeness": "complete",
+            "unexpected": "error",
+        },
+        2,
+    )
+    monkeypatch.setattr(generic_recommendations, "_get_object", lambda *_: entry)
+    monkeypatch.setattr(
+        generic_recommendations,
+        "build_plan",
+        partial(generic_recommendations.build_plan, get_object=lambda *_: entry),
+    )
+    monkeypatch.setattr(
+        coverage_recommendations,
+        "build_plan",
+        partial(coverage_recommendations.build_plan, query=lambda *_: [entry]),
+    )
+    rows = apply_recommendations.Recommendations(
+        (), (rename,), (), (), coverage_rows=(coverage,)
+    )
+    if label == "Unrelated":
+        with pytest.raises(apply_recommendations.RecommendationError, match="changed"):
+            apply_recommendations.build_plans(rows)
+    else:
+        plan = apply_recommendations.build_plans(rows)
+        assert isinstance(plan, apply_recommendations.UnifiedRecommendationPlan)
+        assert plan.generic.actions[0].already_applied
+        assert not plan.coverage.actions[0].unexpected
 
 
 def test_build_plans_passes_separately_planned_target_name(
@@ -2322,9 +2384,8 @@ def test_cleanup_lints_and_edits_entries_in_page_order(
         def __exit__(self, *_args: object) -> None:
             pass
 
-        @property
-        def objects(self) -> tuple[ClassificationEntry, ...]:
-            return tuple(discovered)
+        def objects_since(self, offset: int) -> tuple[ClassificationEntry, ...]:
+            return tuple(discovered[offset:])
 
     def lint(self: ClassificationEntry, cfg: LintConfig) -> list[str]:
         calls.append(("automatic" if cfg.autofix else "final", self.name))
@@ -2438,9 +2499,8 @@ def test_cleanup_includes_objects_created_by_autofix(
         def __exit__(self, *_args: object) -> None:
             active_recorder.clear()
 
-        @property
-        def objects(self) -> tuple[Any, ...]:
-            return tuple(self._objects)
+        def objects_since(self, offset: int) -> tuple[Any, ...]:
+            return tuple(self._objects[offset:])
 
         def last_event(self, obj: Any) -> int:
             return 0
@@ -2542,6 +2602,125 @@ def test_cleanup_repeats_lint_until_stable_or_limit(
         fix_count >= 10
     )
     assert not CleanupObject.save_event.handlers
+
+
+def test_recorder_distinguishes_discovery_from_repeated_saves() -> None:
+    recorder = apply_recommendations.AppliedObjectRecorder()
+    first = ClassificationEntry.virtual(name="first")
+    second = ClassificationEntry.virtual(name="second")
+    recorder._record(first)
+    assert recorder.objects_since(0) == (first,)
+    recorder._record(second)
+    recorder._record(first)
+    assert recorder.objects_since(1) == (second,)
+    assert recorder.objects_since(2) == ()
+    assert recorder.last_event(first) == 3
+    assert recorder.objects == (first, second)
+
+
+def test_cleanup_rechecks_other_entries_after_combination_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = Name.virtual(corrected_original_name="Colobus guereza")
+    combo = Name.virtual(
+        corrected_original_name="Semnopithecus guereza",
+        nomenclature_status=NomenclatureStatus.name_combination,
+    )
+    article = Article.virtual(name="List")
+    entry = ClassificationEntry.virtual(
+        name="Semnopithecus Guereza",
+        rank=Rank.species,
+        article=article,
+        page="5",
+        mapped_name=base,
+    )
+    other = ClassificationEntry.virtual(
+        name="Colobus guereza",
+        rank=Rank.species,
+        article=article,
+        page="6",
+        mapped_name=base,
+    )
+    recorder = apply_recommendations.AppliedObjectRecorder()
+    checked = []
+    created = False
+
+    def name_lint(self: Name, cfg: Any) -> list[str]:
+        nonlocal created
+        if self is base and not created and cfg.autofix:
+            created = True
+            recorder._record(combo)
+        return []
+
+    def entry_lint(self: ClassificationEntry, cfg: Any) -> list[str]:
+        if cfg.autofix:
+            checked.append(self)
+            if self is entry and created and self.mapped_name is base:
+                self.mapped_name = combo
+                recorder._record(self)
+        return []
+
+    monkeypatch.setattr(
+        apply_recommendations, "AppliedObjectRecorder", lambda: recorder
+    )
+    monkeypatch.setattr(Name, "general_lint", name_lint)
+    monkeypatch.setattr(ClassificationEntry, "general_lint", entry_lint)
+    for model in (Name, ClassificationEntry):
+        monkeypatch.setattr(model, "reload", lambda _: None)
+    result = apply_recommendations.cleanup_applied_objects(
+        apply_recommendations.ExecutionResult((entry, other, base)), interactive=False
+    )
+    assert not result.failures
+    assert entry.mapped_name is combo
+    assert other.mapped_name is base
+    assert checked == [entry, other, entry, entry]
+
+
+def test_cleanup_rechecks_entries_after_a_later_name_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    earlier = Name.virtual(original_name="Dysopes norfolcensis")
+    later = Name.virtual(original_name="Dysopes norfolcensis")
+    article = Article.virtual(name="Index")
+    entry = ClassificationEntry.virtual(
+        name="Dysopes norfolcensis", article=article, page="xxv", mapped_name=later
+    )
+    unrelated = ClassificationEntry.virtual(
+        name="Other", article=article, page="xxvi", mapped_name=earlier
+    )
+    checked: list[ClassificationEntry] = []
+    recorder = apply_recommendations.AppliedObjectRecorder()
+
+    def name_lint(self: Name, cfg: Any) -> list[str]:
+        if self is later and self.target is None:
+            self.target = earlier
+            recorder._record(self)
+        return []
+
+    def entry_lint(self: ClassificationEntry, cfg: Any) -> list[str]:
+        if not cfg.autofix:
+            assert self.mapped_name is earlier
+            return []
+        checked.append(self)
+        if self.mapped_name is later and later.target is not None:
+            self.mapped_name = later.target
+            recorder._record(self)
+        return []
+
+    monkeypatch.setattr(
+        apply_recommendations, "AppliedObjectRecorder", lambda: recorder
+    )
+    monkeypatch.setattr(Name, "general_lint", name_lint)
+    monkeypatch.setattr(ClassificationEntry, "general_lint", entry_lint)
+    for model in (Name, ClassificationEntry):
+        monkeypatch.setattr(model, "reload", lambda _: None)
+    result = apply_recommendations.cleanup_applied_objects(
+        apply_recommendations.ExecutionResult((entry, unrelated, later, earlier)),
+        interactive=False,
+    )
+    assert not result.failures
+    assert entry.mapped_name is earlier
+    assert checked == [entry, unrelated, entry, entry]
 
 
 @pytest.mark.parametrize("include_name", [False, True])

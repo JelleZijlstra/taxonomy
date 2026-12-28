@@ -347,6 +347,17 @@ def check_needs_auxiliary_name(
         return
 
     correct_ce = correct_ces[0]
+    if ce.authority and correct_ce.authority and ce.authority != correct_ce.authority:
+        yield f"review different attributions before treating this as an auxiliary spelling of {correct_ce}"
+        return
+    if ce.has_tag(
+        ClassificationEntryTag.OriginalCitation
+    ) and ce.mapped_name.nomenclature_status in {
+        NomenclatureStatus.justified_emendation,
+        NomenclatureStatus.unjustified_emendation,
+    }:
+        yield f"review original emendation of sibling CE {correct_ce} before treating it as an auxiliary spelling"
+        return
     children = list(ce.get_children())
     conflicting_children = [
         child
@@ -412,8 +423,8 @@ def check_missing_mapped_name(
     candidates = list(get_filtered_possible_mapped_names(ce))
     if len(candidates) == 1:
         inferred = candidates[0]
-        if not _candidate_matches_stated_authority(ce, inferred):
-            yield f"candidate {inferred} does not match stated authority {ce.authority!r}; leaving mapping unresolved"
+        if reason := _mapping_needs_review(ce, inferred):
+            yield f"candidate {inferred} {reason}; leaving mapping unresolved"
             return
         message = f"inferred mapped_name: {inferred}"
         yield field_issue(message, ce, "mapped_name", inferred)
@@ -1149,18 +1160,66 @@ def _postdates_available_version(
 
 def infer_mapped_name(ce: ClassificationEntry) -> Name | None:
     nams = list(get_filtered_possible_mapped_names(ce))
-    if len(nams) == 1 and _candidate_matches_stated_authority(ce, nams[0]):
+    if len(nams) == 1 and _mapping_needs_review(ce, nams[0]) is None:
         return nams[0]
     return None
 
 
-def _candidate_matches_stated_authority(ce: ClassificationEntry, nam: Name) -> bool:
+def _mapping_needs_review(ce: ClassificationEntry, nam: Name) -> str | None:
+    # A lone candidate may be only an epithet match. Do not apply a mapping
+    # that would immediately conflict with an explicit citation in tag lint.
+    for usage in ce.get_tags(ce.tags, ClassificationEntryTag.ReferencedUsage):
+        cited = usage.ce.mapped_name
+        if (
+            cited is not None
+            and not usage.ce.is_invalid()
+            and cited.resolve_variant(misidentification=True)
+            != nam.resolve_variant(misidentification=True)
+        ):
+            return f"conflicts with referenced usage {usage.ce}"
     # A sole spelling match is not sufficient to overwrite an explicit conflicting
     # attribution. Include the original nominal author for ordinary combinations.
-    return ce.authority is None or ce.authority.replace(" and ", " & ") in {
+    if ce.authority is not None and ce.authority.replace(" and ", " & ") not in {
         nam.taxonomic_authority(),
         nam.resolve_variant().taxonomic_authority(),
-    }
+    }:
+        return f"does not match stated authority {ce.authority!r}"
+    # A sole homonym can win without ever being scored, even when only
+    # the epithet matches. A later combination can document an earlier
+    # name, but not if the underlying nominal name is also later.
+    if (
+        nam.year
+        and ce.article.year
+        and nam.original_citation != ce.article
+        and nam.numeric_year() > ce.article.numeric_year() > 0
+    ):
+        nominal = nam.resolve_variant(unavailable_version=False)
+        if (
+            nominal.year
+            and nominal.original_citation != ce.article
+            and nominal.numeric_year() > ce.article.numeric_year()
+        ):
+            return "was published after the source and has no earlier nominal basis"
+    # The fallback to names of the enclosing taxon can match just an epithet,
+    # e.g. a food plant listed in a mammal account. Keep the candidate visible
+    # but require evidence for an otherwise unknown generic combination.
+    if (
+        ce.rank is Rank.synonym_species
+        and ce.authority is None
+        and ce.year is None
+        and ce.parent is not None
+        and ce.parent.mapped_name is not None
+        and (corrected := ce.get_corrected_name())
+        and " " in corrected
+    ):
+        genus = corrected.split()[0]
+        if not (nam.corrected_original_name or "").startswith(genus + " ") and not any(
+            Name.select_valid().filter(
+                Name.group == Group.genus, Name.root_name == genus
+            )
+        ):
+            return f"matches an epithet under unrecognized genus {genus!r}"
+    return None
 
 
 def _matches_species_root_name(nam: Name, root_name: str) -> bool:
@@ -1496,6 +1555,18 @@ def get_possible_mapped_names(
     corrected_name = ce.get_corrected_name()
     if corrected_name is None:
         return
+    # SQL cannot return newly proposed Names. Score an explicit higher-group
+    # or family-group match alongside persisted homonyms, as for species below.
+    if (
+        group in (Group.high, Group.family)
+        and (mapped := ce.mapped_name) is not None
+        and mapped.is_virtual
+        and mapped.virtual_origin is None
+        and mapped.group is group
+        and not mapped.is_invalid()
+        and mapped.corrected_original_name == corrected_name
+    ):
+        yield mapped
     if group is Group.high:
         yield from Name.select_valid().filter(
             Name.group == Group.high, Name.corrected_original_name == corrected_name
@@ -2342,6 +2413,16 @@ def infer_lsid_from_mapped(
             yield add_tag_issue(message, ce, new_tag)
 
 
+def _needs_quote_review(text: str) -> bool:
+    # Older Name records include entire editorial summaries in brackets.
+    # A bracketed passage might be original, but don't infer a quotation
+    # without review. Allow inline glosses and source-original markings.
+    return (
+        re.fullmatch(r"\[[^\[\]]+\]", text.strip()) is not None
+        or detail_lint.paraphrase_signal(text) is not None
+    )
+
+
 @LINT.add("from_mapped")
 def infer_data_from_mapped(
     ce: ClassificationEntry, cfg: LintConfig
@@ -2380,8 +2461,11 @@ def infer_data_from_mapped(
         ]
         if len(tags) == 1:
             tag = tags[0]
-            message = f"inferred type locality from mapped name: {tag}"
-            yield field_issue(message, ce, "type_locality", tag.text)
+            if _needs_quote_review(tag.text):
+                yield f"verify locality quotation before copying from mapped name: {tag.text!r}"
+            else:
+                message = f"inferred type locality from mapped name: {tag}"
+                yield field_issue(message, ce, "type_locality", tag.text)
         elif tags:
             message = f"multiple possible type localities from mapped name: {', '.join(f'"{tag.text}"' for tag in tags)}"
             yield message
@@ -2399,6 +2483,9 @@ def infer_data_from_mapped(
                 == detail_lint.normalized_text(detail)
             ]
             if not matching:
+                if _needs_quote_review(detail.text):
+                    yield f"verify {ce_tag_type.__name__} quotation before copying from mapped name: {detail.text!r}"
+                    continue
                 new_tag = ce_tag_type(
                     text=detail_lint.normalized_text(detail),
                     **{
@@ -2465,11 +2552,20 @@ def infer_duplicate(ce: ClassificationEntry, cfg: LintConfig) -> Iterable[LintRe
     if len(possible_dupes) != 1:
         return
     dupe = possible_dupes[0]
+    # A redirect copies tags, but it cannot preserve two independent source
+    # records or distinguish cited usages. Report the pair for review instead.
+    if (
+        ce.raw_data != dupe.raw_data
+        or ce.authority != dupe.authority
+        or ce.year != dupe.year
+    ):
+        yield f"possible duplicate of {dupe} with different source data or attribution"
+        return
     message = f"merge into {dupe}"
     parts = []
     if dupe.page is not None:
         parts.append(dupe.page)
-    if ce.page is not None:
+    if ce.page is not None and ce.page != dupe.page:
         parts.append(ce.page)
     yield fixes_issue(
         message,

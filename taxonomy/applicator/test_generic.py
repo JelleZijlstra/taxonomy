@@ -93,6 +93,40 @@ def test_classification_entry_create_allows_source_page_locators(page: str) -> N
     )
 
 
+def test_create_rejects_stale_source_guard_before_initial_creation() -> None:
+    row = recommendations.parse_recommendation(
+        {
+            "schema_version": 2,
+            "action": "create_object",
+            "object": {
+                "model": "ClassificationEntry",
+                "ref": "species",
+                "label": "Phascologale unicolor",
+            },
+            "match": {"raw_data": "heading"},
+            "values": {
+                "article": {"model": "Article", "ref": "volume"},
+                "name": "Phascologale unicolor",
+                "rank": "species",
+                "page": "796",
+                "raw_data": "heading and contents entry",
+            },
+            "confidence": "high",
+            "reason": "Consolidate two references to one account.",
+            "evidence": [{"kind": "source", "text": "Contents p. xiii."}],
+        },
+        1,
+    )
+    with pytest.raises(
+        recommendations.RecommendationError, match=r"match\.raw_data conflicts"
+    ):
+        recommendations.build_plan(
+            [row],
+            initial_references={"volume": Article.virtual(name="Volume")},
+            find_objects_by_match=lambda _model, _match: [],
+        )
+
+
 def test_classification_entry_create_preserves_raw_page() -> None:
     article = Article.virtual(name="Bilderbuch.pdf")
     page = "@no. 58 unnumbered p. 1"
