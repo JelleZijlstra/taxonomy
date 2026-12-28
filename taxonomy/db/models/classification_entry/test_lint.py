@@ -510,6 +510,7 @@ def test_mapped_name_consistency_uses_proposed_peers(
     assert len(messages) == (0 if new_same else 1)
     if messages:
         assert "other names are mapped differently" in str(messages[0])
+        assert messages[0].hint and "homonyms" in messages[0].hint
     assert first.mapped_name is first_name
     assert second.mapped_name is (first_name if old_same else second_name)
 
@@ -581,6 +582,7 @@ def test_duplicate_preserves_distinct_source_usages(difference: str) -> None:
     ):
         (issue,) = infer_duplicate(second, LintConfig(autofix=True, interactive=False))
     assert "possible duplicate" in str(issue)
+    assert issue.hint and "separate substantive usages" in issue.hint
     assert issue.fix is None
     assert first.page == "207"
     assert second.status is ClassificationEntryStatus.valid
@@ -813,6 +815,9 @@ def test_missing_mapping_checks_all_cited_usages(*, conflicting: bool) -> None:
     assert (issue.fix is None) == conflicting
     if conflicting:
         assert "conflicts with referenced usage" in str(issue)
+        assert issue.hint and "leave the mapping open" in issue.hint
+    else:
+        assert issue.hint is None
 
 
 def test_missing_mapped_name_exposes_structured_fix_and_decorator_code() -> None:

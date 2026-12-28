@@ -13,7 +13,7 @@ from taxonomy.db.models.classification_entry.ce import (
     ClassificationEntryTag,
 )
 from taxonomy.db.models.lint import add_tag_issue, field_issue, replace_tag_issue
-from taxonomy.db.models.lint_types import LintResult
+from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name.name import (
     DETAIL_TAG_TO_CE_TAG,
     SOURCE_ABSENCE_TAG_TO_CE_TAG,
@@ -355,7 +355,15 @@ def check_must_have_ce(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
                 yield field_issue(message, ce, "mapped_name", nam)
         if not has_classification(nam.original_citation):
             return
-        yield f"must have classification entries for {nam.original_citation}"
+        yield LintIssue(
+            f"must have classification entries for {nam.original_citation}",
+            hint=(
+                "Look for an existing entry under the source spelling and check its "
+                "mapping. If the source was only partly entered, verify the intended "
+                "scope before marking the Article PartialClassification. Otherwise "
+                "add the missing entry from the source."
+            ),
+        )
 
 
 def can_transform(input: T, output: T, transforms: Sequence[Callable[[T], T]]) -> bool:

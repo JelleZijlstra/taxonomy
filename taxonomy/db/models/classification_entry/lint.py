@@ -39,9 +39,11 @@ from taxonomy.db.models.lint import (
     remove_tag_issue,
     replace_tag_fix,
 )
-from taxonomy.db.models.lint_types import LintResult
+from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.name.lint.page_link import (
+    BHL_ITEM_MISMATCH_HINT,
+    BHL_MISSING_URL_HINT,
     infer_bhl_page_id,
     maybe_infer_page_from_other_name,
 )
@@ -424,7 +426,12 @@ def check_missing_mapped_name(
     if len(candidates) == 1:
         inferred = candidates[0]
         if reason := _mapping_needs_review(ce, inferred):
-            yield f"candidate {inferred} {reason}; leaving mapping unresolved"
+            yield LintIssue(
+                f"candidate {inferred} {reason}; leaving mapping unresolved",
+                hint=(
+                    "Check the cited authority and date. If the same animal is meant, accept the mapping."
+                ),
+            )
             return
         message = f"inferred mapped_name: {inferred}"
         yield field_issue(message, ce, "mapped_name", inferred)
@@ -971,7 +978,12 @@ def check_mapped_name_inference(
         # availability distinctions, and never equate taxonomic synonyms here.
         return
     if candidates and ce.mapped_name not in candidates:
-        yield f"mapped_name {ce.mapped_name} not in inferred candidates {candidates}"
+        yield LintIssue(
+            f"mapped_name {ce.mapped_name} not in inferred candidates {candidates}",
+            hint=(
+                "Double-check that the current mapped_name is correct. If it is, add an IgnoreLint tag."
+            ),
+        )
         if ce.rank.is_synonym and not LINT.is_ignoring_lint(
             ce, "mapped_name_inference"
         ):
@@ -998,7 +1010,7 @@ def get_allowed_family_group_names(nam: Name) -> Container[str]:
 @LINT.add("predates_mapped_name", required_resources={LintResource.SLOW})
 def check_predates_mapped_name(
     ce: ClassificationEntry, cfg: LintConfig
-) -> Iterable[str]:
+) -> Iterable[LintResult]:
     if ce.mapped_name is None:
         return
     if ce.rank.is_synonym:
@@ -1015,7 +1027,15 @@ def check_predates_mapped_name(
         ),
         ce.mapped_name.get_date_object(),
     ) and ce.article.get_date_object() < ce.mapped_name.get_date_object():
-        yield f"predates mapped name {ce.mapped_name}"
+        yield LintIssue(
+            f"predates mapped name {ce.mapped_name}",
+            hint=(
+                "Verify the nomenclature and dates. If this entry really predates the mapped name, "
+                "is available, and refers to the same name, update the authorship of the linked name. "
+                "Ensure there is also a ClassificationEntry for the previously attributed author, so the "
+                "link remains preserved."
+            ),
+        )
 
 
 @LINT.add("mapped_name")
@@ -1128,7 +1148,16 @@ def check_mapped_name(ce: ClassificationEntry, cfg: LintConfig) -> Iterable[Lint
         # the derived absence as an unresolved issue.
         return
     elif must_have_mapped_name(ce):
-        yield "missing mapped_name"
+        yield LintIssue(
+            "missing mapped_name",
+            hint=(
+                "Determine whether the source uses a scientific name or a "
+                "descriptive phrase. Use informal rank or the Informal tag for "
+                "such an informal usage. An incidental name outside database "
+                "coverage can warrant a documented IgnoreLint. Otherwise, consider creating "
+                "a new Name."
+            ),
+        )
 
 
 def _emendation_postdates_source(ce: ClassificationEntry, nam: Name) -> bool:
@@ -1876,7 +1905,7 @@ def check_must_have_page_link(
 
 
 @LINT.add("check_bhl_page", requires_network=True)
-def check_bhl_page(ce: ClassificationEntry, cfg: LintConfig) -> Iterable[str]:
+def check_bhl_page(ce: ClassificationEntry, cfg: LintConfig) -> Iterable[LintResult]:
     wrong_bhl_pages = ce.article.has_tag(ArticleTag.BHLWrongPageNumbers)
     for tag in ce.get_tags(ce.tags, ClassificationEntryTag.PageLink):
         parsed = urlparse.parse_url(tag.url)
@@ -1892,7 +1921,10 @@ def check_bhl_page(ce: ClassificationEntry, cfg: LintConfig) -> Iterable[str]:
                 if page_number == tag.page:
                     yield f"page number {tag.page} matches BHL data for {tag.url}, but {ce.article} is marked as having wrong page numbers"
         if ce.article.url is None:
-            yield f"name has BHL page, but original citation has no URL: {ce.article}"
+            yield LintIssue(
+                f"name has BHL page, but original citation has no URL: {ce.article}",
+                hint=BHL_MISSING_URL_HINT,
+            )
             continue
         parsed_url = urlparse.parse_url(ce.article.url)
         if not isinstance(parsed_url, urlparse.BhlUrl):
@@ -1905,7 +1937,7 @@ def check_bhl_page(ce: ClassificationEntry, cfg: LintConfig) -> Iterable[str]:
 def _check_bhl_item_matches(
     ce: ClassificationEntry,
     tag: ClassificationEntryTag.PageLink,  # type: ignore[name-defined]
-) -> Iterable[str]:
+) -> Iterable[LintResult]:
     item_id = bhl.get_bhl_item_from_url(tag.url)
     if item_id is None:
         yield f"cannot find BHL item for {tag.url}"
@@ -1916,8 +1948,9 @@ def _check_bhl_item_matches(
     if not citation_item_ids:
         return
     if item_id not in citation_item_ids:
-        yield (
-            f"BHL item mismatch: {item_id} (name) not in {citation_item_ids} (citation)"
+        yield LintIssue(
+            f"BHL item mismatch: {item_id} (name) not in {citation_item_ids} (citation)",
+            hint=BHL_ITEM_MISMATCH_HINT,
         )
 
 
@@ -2320,7 +2353,12 @@ def check_mapped_name_matches_other_ces(
         and _get_ce_key(other_ce) == ce_key
     ]
     if others:
-        yield f"mapped to {ce.mapped_name}, but other names are mapped differently:\n{'\n'.join(f' - {other!r}' for other in others)}"
+        yield LintIssue(
+            f"mapped to {ce.mapped_name}, but other names are mapped differently:\n{'\n'.join(f' - {other!r}' for other in others)}",
+            hint=(
+                "Double-check that the mapped name is correct for this usage. If it is, add an IgnoreLint tag."
+            ),
+        )
     if group != ce.mapped_name.group:
         possibilities = [
             nam
@@ -2345,10 +2383,17 @@ def get_applicable_nomenclature_statuses(
     )
 
 
+UNAVAILABLE_NAME_HINT = (
+    "Check whether the reason for unavailability applies to this particular usage. "
+    "Add CECondition only when supported here. A later usage may need a different "
+    "Name."
+)
+
+
 @LINT.add("maps_to_unavailable")
 def check_maps_to_unavailable(
     ce: ClassificationEntry, cfg: LintConfig
-) -> Iterable[str]:
+) -> Iterable[LintResult]:
     if ce.mapped_name is None or ce.rank.is_synonym:
         return
     mapped = ce.mapped_name.resolve_variant()
@@ -2366,7 +2411,10 @@ def check_maps_to_unavailable(
         return
     applicable_statuses = set(get_applicable_nomenclature_statuses(ce))
     if not applicable_statuses:
-        yield f"mapped to unavailable name {mapped} (via {ce.mapped_name}), but lacks CECondition tag"
+        yield LintIssue(
+            f"mapped to unavailable name {mapped} (via {ce.mapped_name}), but lacks CECondition tag",
+            hint=UNAVAILABLE_NAME_HINT,
+        )
         return
     most_serious = min(
         applicable_statuses, key=models.name.lint.tags.nomenclature_status_priority
@@ -2374,7 +2422,10 @@ def check_maps_to_unavailable(
     if models.name.lint.tags.nomenclature_status_priority(
         most_serious
     ) > models.name.lint.tags.nomenclature_status_priority(status):
-        yield f"mapped to unavailable name {mapped} (via {ce.mapped_name}) of status {status}, but has less serious CECondition tag for status {most_serious}"
+        yield LintIssue(
+            f"mapped to unavailable name {mapped} (via {ce.mapped_name}) of status {status}, but has less serious CECondition tag for status {most_serious}",
+            hint=UNAVAILABLE_NAME_HINT,
+        )
 
 
 @LINT.add("condition_from_mapped")
@@ -2559,7 +2610,16 @@ def infer_duplicate(ce: ClassificationEntry, cfg: LintConfig) -> Iterable[LintRe
         or ce.authority != dupe.authority
         or ce.year != dupe.year
     ):
-        yield f"possible duplicate of {dupe} with different source data or attribution"
+        yield LintIssue(
+            f"possible duplicate of {dupe} with different source data or attribution",
+            hint=(
+                "Compare the two passages, including attribution and how the author "
+                "treats each usage. If they are separate substantive usages, keep "
+                "both and use IgnoreLint with a comment identifying the distinction. "
+                "Differences in transcription alone do not establish separate "
+                "usages."
+            ),
+        )
         return
     message = f"merge into {dupe}"
     parts = []

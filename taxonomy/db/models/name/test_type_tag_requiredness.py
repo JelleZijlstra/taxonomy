@@ -861,3 +861,27 @@ def test_recent_original_does_not_require_later_genus_type_fixation() -> None:
         get_requiredness(nam, "genus_type_kind")[0]
         is Requiredness.pending_required_high_coverage
     )
+
+
+def test_missing_person_hint_is_specific_to_person_tags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from . import required_fields
+    from .lint.other import check_type_tags_presence
+
+    missing = required_fields.FieldStatus(
+        Requiredness.required, message=None, is_nonempty=False, value=None
+    )
+    monkeypatch.setattr(
+        required_fields,
+        "iter_type_tag_statuses",
+        lambda nam, cfg: [
+            (TypeTag.NamedAfter, missing),
+            (TypeTag.CollectedBy, missing),
+            (TypeTag.Organ, missing),
+        ],
+    )
+    named_after, collected_by, organ = check_type_tags_presence(make_name(), CFG)
+    assert named_after.hint and "identity and role" in named_after.hint
+    assert collected_by.hint == named_after.hint
+    assert organ.hint is None

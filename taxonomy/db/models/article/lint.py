@@ -1374,14 +1374,20 @@ def _get_bhl_page_ids_from_names(art: Article) -> set[int]:
     return bhl_page_ids
 
 
+MISSING_BHL_LINK_HINT = "Check the actual volume and issue in BHL. If the article cannot be found, add an IgnoreLint tag."
+
+
 @LINT.add("must_have_bhl_from_names", requires_network=True)
-def must_have_bhl_url_from_names(art: Article, cfg: LintConfig) -> Iterable[str]:
+def must_have_bhl_url_from_names(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     if not should_look_for_bhl_url(art):
         return
     bhl_page_ids = _get_bhl_page_ids_from_names(art)
     if not bhl_page_ids:
         return
-    yield f"has new names with BHL page IDs {bhl_page_ids} but no BHL URL"
+    yield LintIssue(
+        f"has new names with BHL page IDs {bhl_page_ids} but no BHL URL",
+        hint=MISSING_BHL_LINK_HINT,
+    )
 
 
 @LINT.add("bhl_page_from_names", requires_network=True)
@@ -1561,10 +1567,7 @@ def must_have_bhl_link(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
         return
     if not should_require_bhl_link(art):
         return
-    yield LintIssue(
-        "should have BHL link",
-        hint="Look for the relevant volume in BHL. If it cannot readily be found, add an IgnoreLint tag.",
-    )
+    yield LintIssue("should have BHL link", hint=MISSING_BHL_LINK_HINT)
 
 
 @LINT.add("bhl_page", requires_network=True)
@@ -4717,12 +4720,19 @@ def _clear_italics_caches() -> None:
 
 
 @LINT.add("must_have_italics", clear_caches=_clear_italics_caches)
-def must_have_italics(art: Article, cfg: LintConfig) -> Iterable[str]:
+def must_have_italics(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     if art.title is None:
         return
     already_replaced: set[str] = set()
     for snippet in get_snippets_needing_italics(art.title):
-        message = f"snippet {snippet!r} should probably be italicized"
+        message = LintIssue(
+            f"snippet {snippet!r} should probably be italicized",
+            hint=(
+                "Check whether the title uses the word as a scientific name. If not, "
+                "retain roman type and document that reading with "
+                "IgnoreLint."
+            ),
+        )
         if (
             cfg.interactive
             and art.title.count(snippet) == 1

@@ -11,13 +11,27 @@ from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.classification_entry.ce import ClassificationEntryTag
 from taxonomy.db.models.item_file import ItemFile
 from taxonomy.db.models.lint import add_tag_issue, replace_tag_issue
-from taxonomy.db.models.lint_types import LintResult
+from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name.citation_match import article_may_contain_pages
 from taxonomy.db.models.name.name import ExperimentalLintCondition as Exp
 from taxonomy.db.models.name.name import Name, TypeTag
 from taxonomy.db.models.name.page import get_unique_page_text
 
 from .base import LINT
+
+BHL_ITEM_MISMATCH_HINT = (
+    "Verify the work, edition, part and printed page in both scans. If both scans "
+    "contain the same article, consider adding its verified second URL as an Article "
+    "AlternativeURL. If the links refer to different parts, check which part "
+    "contains the cited page before changing either link."
+)
+
+
+BHL_MISSING_URL_HINT = (
+    "Check the cited Article and its part boundaries. Use the linked page to locate "
+    "the work in BHL and add the verified article link. The name may appear well "
+    "after the article's first page."
+)
 
 
 def _autoset_original_citation_url(nam: Name) -> None:
@@ -66,7 +80,10 @@ def check_bhl_page(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
                 if page_number == tag.page:
                     yield f"page number {tag.page} matches BHL data for {tag.url}, but {nam.original_citation} is marked as having wrong page numbers"
         if nam.original_citation.url is None:
-            yield f"name has BHL page, but original citation has no URL: {nam.original_citation}"
+            yield LintIssue(
+                f"name has BHL page, but original citation has no URL: {nam.original_citation}",
+                hint=BHL_MISSING_URL_HINT,
+            )
             if cfg.interactive:
                 nam.original_citation.format(quiet=True)
                 if nam.original_citation.url is None:
@@ -212,8 +229,9 @@ def _check_bhl_item_matches(
     if not citation_item_ids:
         return
     if item_id not in citation_item_ids:
-        yield (
-            f"BHL item mismatch: {item_id} (name) not in {citation_item_ids} (citation)"
+        yield LintIssue(
+            f"BHL item mismatch: {item_id} (name) not in {citation_item_ids} (citation)",
+            hint=BHL_ITEM_MISMATCH_HINT,
         )
         replacement = [
             page

@@ -13,7 +13,7 @@ from taxonomy.db.models.classification_entry.ce import (
     ClassificationEntryTag,
 )
 from taxonomy.db.models.lint import add_tag_issue, field_issue
-from taxonomy.db.models.lint_types import LintResult
+from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name.name import (
     PREOCCUPIED_TAGS,
     STATUS_TO_TAG,
@@ -364,7 +364,14 @@ def _check_all_tags(
         case NameTag.VariantOf():
             if nam.original_citation is not None:
                 # should be specified to unjustified emendation or incorrect subsequent spelling
-                yield f"{nam} is marked as a variant, but has an original citation"
+                yield LintIssue(
+                    f"{nam} is marked as a variant, but has an original citation",
+                    hint=(
+                        "If the original_citation is set, variants must be identified as either an unjustified emendation or an incorrect subsequent spelling. "
+                        "Look for evidence of an intentional change (indicating an unjustified emendation). "
+                        "If no intentional change is evident, set to an incorrect subsequent spelling."
+                    ),
+                )
         case NameTag.IncorrectSubsequentSpellingOf():
             if nam.corrected_original_name is not None:
                 if (

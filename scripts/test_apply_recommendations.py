@@ -2792,9 +2792,10 @@ def test_cleanup_keeps_unchanged_entry_findings_after_mapped_name_autofix(
     # Exercise the cleanup scheduler on isolated virtual objects, including the
     # real CE check and Name fix, without opening or changing the live database.
     monkeypatch.setattr(apply_recommendations, "_deduplicate_objects", tuple)
-    assert entry_lint(entry, LintConfig(autofix=False)) == [
-        "predates mapped name Eligmodontia callosa (1902-04-01)"
-    ]
+    (issue,) = entry_lint(entry, LintConfig(autofix=False))
+    assert isinstance(issue, LintIssue)
+    assert issue.message == "predates mapped name Eligmodontia callosa (1902-04-01)"
+    assert issue.hint and "Verify the dates" in issue.hint
     calls.clear()
     objects = (entry, name) if include_name else (entry,)
     assert apply_recommendations.edit_applied_objects(

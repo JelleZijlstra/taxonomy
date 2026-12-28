@@ -210,11 +210,14 @@ def test_openstreetmap_parent_containment_reports_outside_child(
         coordinate_lint, "get_region_boundary", Mock(return_value=parent_boundary)
     )
 
-    assert list(
-        region_lint.check_openstreetmap_parent_containment.linter(child, LintConfig())
-    ) == [
+    (issue,) = region_lint.check_openstreetmap_parent_containment.linter(
+        child, LintConfig()
+    )
+    assert isinstance(issue, LintIssue)
+    assert issue.message == (
         "OpenStreetMap polygon extends more than 0.5 km outside linked ancestor Region 'Parent'"
-    ]
+    )
+    assert issue.hint and "small boundary discrepancy" in issue.hint
 
 
 def test_openstreetmap_parent_containment_accepts_contained_child(

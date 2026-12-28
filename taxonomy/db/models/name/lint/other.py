@@ -37,7 +37,7 @@ from taxonomy.db.models.lint import (
     field_issue,
     fields_issue,
 )
-from taxonomy.db.models.lint_types import LintResult
+from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.name import required_fields
 from taxonomy.db.models.name.name import ExperimentalLintCondition as Exp
 from taxonomy.db.models.name.name import (
@@ -233,7 +233,7 @@ def check_year_matches(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
                 nam.original_citation.year,
             )
         else:
-            yield (
+            yield LintIssue(
                 f"year mismatch: {nam.year} (name) vs."
                 f" {nam.original_citation.year} (article)"
             )
@@ -724,8 +724,12 @@ def enforce_must_have(nam: Name, cfg: LintConfig) -> Iterable[str]:
 
 
 def _lint_requiredness_status(
-    nam: Name, label: str, status: required_fields.FieldStatus
-) -> Iterable[str]:
+    nam: Name,
+    label: str,
+    status: required_fields.FieldStatus,
+    *,
+    missing_hint: str | None = None,
+) -> Iterable[LintResult]:
     extra = f" ({status.message})" if status.message else ""
     match status.requiredness:
         case required_fields.Requiredness.disallowed:
@@ -739,10 +743,10 @@ def _lint_requiredness_status(
             pass
         case required_fields.Requiredness.required:
             if not status.is_nonempty:
-                yield f"missing required {label}{extra}"
+                yield LintIssue(f"missing required {label}{extra}", hint=missing_hint)
         case required_fields.Requiredness.required_high_coverage:
             if nam.taxon.is_high_coverage() and not status.is_nonempty:
-                yield f"missing required {label}{extra}"
+                yield LintIssue(f"missing required {label}{extra}", hint=missing_hint)
         case _:
             assert_never(status.requiredness)
 
@@ -765,7 +769,7 @@ required_fields_linters = {
 
 
 @LINT.add("type_tags_presence")
-def check_type_tags_presence(nam: Name, cfg: LintConfig) -> Iterable[str]:
+def check_type_tags_presence(nam: Name, cfg: LintConfig) -> Iterable[LintResult]:
     for tag_cls, status in required_fields.iter_type_tag_statuses(nam, cfg=cfg):
         yield from _lint_requiredness_status(
             nam,

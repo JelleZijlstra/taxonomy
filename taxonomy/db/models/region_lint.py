@@ -12,7 +12,7 @@ from taxonomy.db import coordinate_lint, helpers
 from taxonomy.db.constants import RegionKind
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.lint import IgnoreLint, Lint, add_tag_issue
-from taxonomy.db.models.lint_types import LintResult
+from taxonomy.db.models.lint_types import LintIssue, LintResult
 from taxonomy.db.models.region import Region, RegionTag
 
 _ADMINISTRATIVE_REGION_KINDS = frozenset({
@@ -872,7 +872,7 @@ def validate_openstreetmap(region: Region, cfg: LintConfig) -> Iterable[LintResu
 )
 def check_openstreetmap_parent_containment(
     region: Region, cfg: LintConfig
-) -> Iterable[str]:
+) -> Iterable[LintResult]:
     if region.parent is None:
         return
     child_boundary = coordinate_lint.get_direct_region_boundary(
@@ -893,10 +893,15 @@ def check_openstreetmap_parent_containment(
         tolerance_km=coordinate_lint.REGION_BOUNDARY_TOLERANCE_KM,
     ):
         return
-    yield (
+    yield LintIssue(
         f"OpenStreetMap polygon extends more than "
         f"{coordinate_lint.REGION_BOUNDARY_TOLERANCE_KM:g} km outside linked "
-        f"ancestor Region {parent_boundary.region.name!r}"
+        f"ancestor Region {parent_boundary.region.name!r}",
+        hint=(
+            "Check both OSM relations and the region hierarchy. If they are correct "
+            "and the overhang is a small boundary discrepancy, an IgnoreLint comment "
+            "can document the affected border and extent."
+        ),
     )
 
 
