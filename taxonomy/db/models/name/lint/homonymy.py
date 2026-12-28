@@ -239,10 +239,13 @@ def _check_homonym_list(
     fuzzy: bool = False,
     cfg: LintConfig,
 ) -> Iterable[str]:
+    # The genus cache can still contain the persisted version of a proposed
+    # rank or date change. It cannot have priority over itself.
+    origin = nam.virtual_origin
     relevant_names = [
         other_nam
         for other_nam in possible_homonyms
-        if nam != other_nam and other_nam.can_preoccupy()
+        if other_nam not in (nam, origin) and other_nam.can_preoccupy()
         # TODO: not nam.has_priority_over(other_nam)
         and other_nam.has_priority_over(nam)
     ]

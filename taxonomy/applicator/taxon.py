@@ -41,6 +41,7 @@ class Recommendation:
     age: AgeClass
     parent: Mapping[str, Any]
     name_values: Mapping[str, Any]
+    distinct_from_base_name_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +108,11 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
             f"line {line_number}: taxon and base_name must be objects"
         )
     parent = _required(taxon, "parent", line_number)
+    distinct = taxon.get("distinct_from_base_name_id")
+    if distinct is not None and (type(distinct) is not int or distinct <= 0):
+        raise RecommendationError(
+            f"line {line_number}: distinct_from_base_name_id must be a positive integer"
+        )
     if not isinstance(parent, dict):
         raise RecommendationError(f"line {line_number}: taxon.parent must be an object")
     name_values = base_name.get("values", {})
@@ -143,6 +149,7 @@ def parse_recommendation(data: dict[str, Any], line_number: int) -> Recommendati
         age=_enum(taxon, "age", AgeClass, line_number),
         parent=parent,
         name_values=name_values,
+        distinct_from_base_name_id=distinct,
     )
 
 
@@ -200,6 +207,16 @@ def build_plan(
     references: dict[str, BaseModel] = dict(initial_references or {})
     actions: list[PlannedAction] = []
     errors: list[str] = []
+    guarded_names = {
+        row.valid_name for row in rows if row.distinct_from_base_name_id is not None
+    }
+    if any(
+        count > 1
+        for count in Counter(
+            row.valid_name for row in rows if row.valid_name in guarded_names
+        ).values()
+    ):
+        raise RecommendationError("duplicate guarded create_taxon name")
     try:
         ordered = _order_rows(rows, references)
     except RecommendationError as exc:
@@ -214,6 +231,17 @@ def build_plan(
             )
             assert isinstance(parent, Taxon)
             matches = find_taxa(row.valid_name)
+            other_base: Name | None = None
+            if (distinct := row.distinct_from_base_name_id) is not None:
+                # A doubtful species retains its original binomen even when a
+                # different animal elsewhere in the tree has the same spelling.
+                other = [t for t in matches if t.base_name.id == distinct]
+                if len(other) != 1 or other[0].parent == parent:
+                    raise RecommendationError(
+                        f"expected a distinct Taxon with base Name {distinct} under another parent"
+                    )
+                other_base = other[0].base_name
+                matches = [t for t in matches if t.base_name.id != distinct]
             if len(matches) > 1:
                 raise RecommendationError(f"multiple Taxa are named {row.valid_name!r}")
             if matches:
@@ -300,6 +328,17 @@ def build_plan(
                 name = Name.virtual(**name_values)
                 taxon.base_name = name
                 already_applied = False
+            if other_base is not None and (
+                row.rank is not Rank.species
+                or name.status is not Status.species_inquirenda
+                or supplied.get("nomenclature_status")
+                is not NomenclatureStatus.nomen_nudum
+                or supplied.get("original_citation") is None
+                or supplied["original_citation"] == other_base.original_citation
+            ):
+                raise RecommendationError(
+                    "a distinct base Name requires a separately cited species_inquirenda nomen nudum"
+                )
             references[row.taxon_ref] = taxon
             references[row.name_ref] = name
             actions.append(PlannedAction(row, taxon, name, parent, already_applied))
@@ -332,6 +371,11 @@ def print_review_table(rows: Iterable[Recommendation]) -> None:
         generic._print_review_detail("taxon field", f"valid_name={row.valid_name!r}")
         generic._print_review_detail("taxon field", f"rank={row.rank.name}")
         generic._print_review_detail("taxon field", f"age={row.age.name}")
+        if row.distinct_from_base_name_id is not None:
+            generic._print_review_detail(
+                "taxon field",
+                f"distinct_from_base_name_id={row.distinct_from_base_name_id}",
+            )
         generic._print_review_detail(
             "taxon field", f"parent={generic._format_manifest_value(row.parent)}"
         )

@@ -26,6 +26,7 @@ from taxonomy.db.models.classification_entry.lint import (
 from taxonomy.db.models.lint_types import LintIssue
 from taxonomy.db.models.name import Name, NameTag, TypeTag
 from taxonomy.db.models.name.lint.ce_mapping import infer_tags_from_mapped_entries
+from taxonomy.db.models.name.lint.homonymy import _check_homonym_list
 from taxonomy.db.models.name.lint.variants import (
     check_duplicate_variants,
     mark_incorrect_subsequent_spelling_as_name_combination,
@@ -35,6 +36,31 @@ from taxonomy.db.models.name.lint.variants import (
 class _Query[T](list[T]):
     def filter(self, *args: object, **kwargs: object) -> _Query[T]:
         return self
+
+
+def test_changed_rank_does_not_create_a_self_homonym() -> None:
+    def make_name(rank: Rank) -> Name:
+        return Name.virtual(
+            group=Group.species,
+            root_name="example",
+            original_rank=rank,
+            nomenclature_status=NomenclatureStatus.available,
+            year="1844",
+            tags=(),
+        )
+
+    original = make_name(Rank.species)
+    proposed = make_name(Rank.variety)
+    proposed._clirm_virtual_origin = original
+    separate = make_name(Rank.species)
+    assert original.has_priority_over(proposed)
+    with patch.object(Name, "__str__", lambda n: f"Name({n.id})"):
+        issues = list(
+            _check_homonym_list(
+                proposed, [original, separate], cfg=LintConfig(interactive=False)
+            )
+        )
+        assert issues == [f"preoccupied by {separate}"]
 
 
 def test_changed_date_does_not_redirect_name_to_own_origin() -> None:

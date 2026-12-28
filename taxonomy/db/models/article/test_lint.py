@@ -1,9 +1,11 @@
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock
 
 import pytest
 
+from taxonomy import config
 from taxonomy.apis import orcid, zoobank
 from taxonomy.db import models
 from taxonomy.db.constants import (
@@ -25,6 +27,143 @@ from taxonomy.db.models.article.publication_date import PublicationDateEvidence
 from taxonomy.db.models.base import LintConfig, LintResource
 from taxonomy.db.models.lint_types import LintIssue
 from taxonomy.db.models.person import AuthorTag, Person, VirtualPerson
+from taxonomy.library.references import DownloadPolicy, document_download_policy
+
+RESEARCHGATE_COVER = (
+    "See discussions, stats, and author proﬁles for this publication at:\n"
+    "http://www.researchgate.net/publication/235806050\n\n"
+    "Paleogene sea snakes from the Eastern part of Tethys"
+)
+
+
+def test_researchgate_alternative_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    primary = "https://example.org/paper"
+    other = ArticleTag.AlternativeURL("https://example.org/preprint")
+    art = Article.virtual(
+        name="Sea snakes.pdf", url=primary, doi="10.1234/test", tags=(other,)
+    )
+    monkeypatch.setattr(lint, "_researchgate_cover_id", lambda art: "235806050")
+    cfg = LintConfig(autofix=False, interactive=False)
+    (issue,) = lint.infer_researchgate_url.linter(art, cfg)
+    assert isinstance(issue, LintIssue) and issue.fix is not None
+    assert art.tags == (other,)
+    assert issue.fix.apply()
+    assert set(art.tags) == {
+        other,
+        ArticleTag.AlternativeURL("https://www.researchgate.net/publication/235806050"),
+    }
+    assert art.url == primary and art.doi == "10.1234/test"
+    assert not list(lint.infer_researchgate_url.linter(art, cfg))
+
+
+@pytest.mark.parametrize("primary", [True, False])
+def test_researchgate_existing_link(
+    monkeypatch: pytest.MonkeyPatch, *, primary: bool
+) -> None:
+    url = "http://researchgate.net/publication/235806050_Paleogene_sea_snakes"
+    art = Article.virtual(
+        name="Sea snakes.pdf",
+        url=url if primary else None,
+        tags=() if primary else (ArticleTag.AlternativeURL(url),),
+    )
+    monkeypatch.setattr(lint, "_researchgate_cover_id", lambda art: "235806050")
+    assert not list(lint.infer_researchgate_url.linter(art, LintConfig()))
+
+
+@pytest.mark.parametrize(
+    ("article_id", "publication_id"),
+    [(62605, "273408187"), (32503, "286585088"), (31791, "286956534")],
+)
+def test_researchgate_wrong_cover(article_id: int, publication_id: str) -> None:
+    cover = RESEARCHGATE_COVER.replace("235806050", publication_id)
+    assert lint._researchgate_id(cover, article_id) is None
+    assert lint._researchgate_id(cover, 42) == publication_id
+    assert lint._researchgate_id(RESEARCHGATE_COVER, article_id) == "235806050"
+
+
+def test_researchgate_cover_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        config, "get_options", lambda: SimpleNamespace(pdf_text_path=tmp_path)
+    )
+    origin = Mock(spec=Article, id=42)
+    origin.get_pdf_reference.return_value.cache_key.return_value = "current"
+    art = Mock(
+        spec=Article,
+        is_virtual=True,
+        virtual_origin=origin,
+        title="Paleogene sea snakes from the Eastern part of Tethys",
+    )
+    path = tmp_path / "42.txt"
+    path.write_text("References\n" + RESEARCHGATE_COVER)
+    assert lint._researchgate_cover_id(art) is None
+    path.write_text("First page\f" + RESEARCHGATE_COVER)
+    assert lint._researchgate_cover_id(art) is None
+    path.write_text(RESEARCHGATE_COVER)
+    assert lint._researchgate_cover_id(art) == "235806050"
+    art.title = "Unrelated title"
+    path.with_suffix(".source.json").write_text("current")
+    assert lint._researchgate_cover_id(art) == "235806050"
+    origin.getpdfcontent.assert_not_called()
+
+    def local_cover() -> str:
+        assert document_download_policy.get() is DownloadPolicy.LOCAL_ONLY
+        return RESEARCHGATE_COVER.replace("235806050", "123456789")
+
+    origin.getpdfcontent.side_effect = local_cover
+    with document_download_policy.set(DownloadPolicy.ALLOW):
+        path.with_suffix(".source.json").write_text("stale")
+        assert lint._researchgate_cover_id(art) == "123456789"
+        path.with_suffix(".source.json").unlink()
+        assert lint._researchgate_cover_id(art) == "123456789"
+        path.unlink()
+        assert lint._researchgate_cover_id(art) == "123456789"
+        assert document_download_policy.get() is DownloadPolicy.ALLOW
+
+
+def test_researchgate_legacy_heading() -> None:
+    title = (
+        "New specimens of fossil rodents from the western mountains of North America"
+    )
+    full_title = title + " with descriptions of three new species"
+    art = Article.virtual(title=full_title)
+    author = Person.virtual(family_name="Santos")
+    art.author_tags = (AuthorTag.Author(author),)
+    details = "\nArticle · May 1996\n2 authors, including:\nMaria Santos\n"
+    match = lint._researchgate_legacy_match
+
+    assert match(art, title + "…" + details, "")
+    assert not match(art, title + details, "")
+    assert match(art, title + details, full_title)
+    assert not match(art, title + "…" + details.replace("Santos", "Jones"), "")
+    assert not match(art, "New specimens..." + details, "")
+    # A mismatched upload can have the correct author and even the correct
+    # article text following a cover belonging to an entirely different paper.
+    assert not match(art, "New data on marine reptiles" + details, full_title)
+    assert not match(art, "Some corrections to " + full_title + details, "")
+    assert not match(art, "Another work" + details + full_title, "")
+
+
+def test_researchgate_legacy_typo_and_installment() -> None:
+    title = "The fossil mammals of the lower Miocene of southern Africa, part II"
+    art = Article.virtual(title=title)
+    art.author_tags = (AuthorTag.Author(Person.virtual(family_name="Smith")),)
+    details = "\nArticle in Journal of Mammals\n1 author:\nA. Smith\n"
+    match = lint._researchgate_legacy_match
+    assert match(art, title.replace("mammals", "mamals") + details, "")
+    assert not match(art, title.replace("II", "III") + details, "")
+    assert not match(art, title.replace("II", "I") + details, "")
+    art.title = title.replace("II", "1")
+    assert not match(art, title.replace("II", "2") + details, "")
+    assert not match(art, title.replace("II", "10") + details, "")
+
+
+def test_researchgate_legacy_doi() -> None:
+    art = Article.virtual(title="Original title", doi="10.1234/paper")
+    body = "Translated title\nArticle in Journal\nDOI: 10.1234/PAPER · Source: PubMed"
+    assert lint._researchgate_legacy_match(art, body, "")
+    assert not lint._researchgate_legacy_match(art, body.replace("PAPER", "PAPERS"), "")
 
 
 def test_date_order_hint(monkeypatch: pytest.MonkeyPatch) -> None:

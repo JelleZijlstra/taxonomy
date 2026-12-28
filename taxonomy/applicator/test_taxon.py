@@ -2,7 +2,7 @@ import pytest
 
 from taxonomy.applicator import taxon as recommendations
 from taxonomy.db.constants import AgeClass, Rank, Status
-from taxonomy.db.models import Name, Taxon
+from taxonomy.db.models import Article, Name, Taxon
 
 
 def _row(ref: str, name: str, rank: str, parent_ref: str) -> dict[str, object]:
@@ -138,3 +138,70 @@ def test_create_taxon_rejects_synonym_base_name() -> None:
         recommendations.build_plan(
             [row], initial_references={"ancestor": ancestor}, find_taxa=lambda _name: []
         )
+
+
+def test_distinct_index_name_requires_known_homonym_and_retries(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    parent = Taxon.virtual(valid_name="Muridae", rank=Rank.family)
+    other = Taxon.virtual(
+        valid_name="Mus longipes",
+        age=AgeClass.extant,
+        rank=Rank.species,
+        parent=Taxon.virtual(valid_name="Dipodidae"),
+    )
+    other.base_name = Name.virtual(original_citation=Article.virtual(name="Earlier"))
+    other.base_name._clirm_virtual_values["id"] = 10
+    source = Article.virtual(name="Index")
+    refs = {"parent": parent, "source": source}
+    data = _row("index", "Mus longipes", "species", "parent")
+    taxon = data["taxon"]
+    base = data["base_name"]
+    assert isinstance(taxon, dict) and isinstance(base, dict)
+    values: dict[str, object] = {
+        "status": "species_inquirenda",
+        "nomenclature_status": "nomen_nudum",
+        "original_citation": {"model": "Article", "ref": "source"},
+    }
+    base["values"] = values
+
+    def plan(matches: list[Taxon]) -> recommendations.RecommendationPlan:
+        row = recommendations.parse_recommendation(data, 1)
+        return recommendations.build_plan(
+            [row], initial_references=refs, find_taxa=lambda _: matches
+        )
+
+    with pytest.raises(recommendations.RecommendationError, match="conflicts"):
+        plan([other])
+    taxon["distinct_from_base_name_id"] = True
+    with pytest.raises(recommendations.RecommendationError, match="positive integer"):
+        plan([other])
+    taxon["distinct_from_base_name_id"] = 10
+    with pytest.raises(recommendations.RecommendationError, match="distinct Taxon"):
+        plan([])
+    row = recommendations.parse_recommendation(data, 1)
+    recommendations.print_review_table([row])
+    assert "distinct_from_base_name_id=10" in capsys.readouterr().out
+    with pytest.raises(recommendations.RecommendationError, match="duplicate guarded"):
+        recommendations.build_plan([row, row])
+    first = plan([other])
+    assert not first.actions[0].already_applied
+    recommendations.execute_plan(first, apply=False)
+    created = first.actions[0].taxon
+    assert plan([created, other]).actions[0].already_applied
+    with pytest.raises(recommendations.RecommendationError, match="multiple Taxa"):
+        plan([created, other, created])
+    values["status"] = "valid"
+    with pytest.raises(recommendations.RecommendationError, match="separately cited"):
+        plan([other])
+    values["status"] = "species_inquirenda"
+    citation = values.pop("original_citation")
+    with pytest.raises(recommendations.RecommendationError, match="separately cited"):
+        plan([other])
+    values["original_citation"] = citation
+    other.base_name.original_citation = source
+    with pytest.raises(recommendations.RecommendationError, match="separately cited"):
+        plan([other])
+    other.parent = parent
+    with pytest.raises(recommendations.RecommendationError, match="another parent"):
+        plan([other])

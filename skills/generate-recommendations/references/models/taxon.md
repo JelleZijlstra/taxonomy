@@ -1,5 +1,17 @@
 # Taxon recommendations
 
+## Distinct doubtful species sharing a binomen
+
+For a verified bare name with no defensible identification, use `create_taxon` with
+`base_name.values.status` set to `species_inquirenda` and `nomenclature_status` set to
+`nomen_nudum`. Cite the original publication and document the provisional parent. When
+another Taxon under a different parent already has exactly the same binomen,
+`taxon.distinct_from_base_name_id` can identify its existing base Name by positive
+integer ID. Confirm both citations and explain why they refer to different animals. This
+optional guard requires species rank and a separate original citation. The applicator
+checks the known homonym on every run and verifies any remaining match against the
+requested Taxon and base Name. Omit the guard in ordinary cases.
+
 ## Synonymize existing taxa
 
 Use **`synonymize_taxon`**, schema version 2, to merge an existing Taxon into another.

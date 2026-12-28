@@ -16,8 +16,9 @@ from typing import Any
 
 import Levenshtein
 import requests
+from unidecode import unidecode
 
-from taxonomy import getinput, urlparse
+from taxonomy import config, getinput, urlparse
 from taxonomy.apis import bhl, google_books, orcid, zoobank
 from taxonomy.apis.hdl import is_hdl_valid as api_is_hdl_valid
 from taxonomy.apis.zoobank import clean_lsid, get_zoobank_data_for_act, is_valid_lsid
@@ -71,7 +72,12 @@ from taxonomy.db.models.person.name_matching import (
 )
 from taxonomy.library.integration import backing as library_backing
 from taxonomy.library.integration import source as library_source
-from taxonomy.library.references import NotAvailableOffline, PDFReference
+from taxonomy.library.references import (
+    DownloadPolicy,
+    NotAvailableOffline,
+    PDFReference,
+    document_download_policy,
+)
 
 from . import date_bounds, folder_validator, jstor_db
 from .article import Article, ArticleComment, ArticleTag, PresenceStatus
@@ -2137,6 +2143,159 @@ def verify_jstor(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
             tag = ArticleTag.PublicationDate(DateSource.jstor, pub_date)
             msg = f"adding PublicationDate {pub_date} from JSTOR"
             yield add_tag_issue(msg, art, tag, subcode="publication_date")
+
+
+_RESEARCHGATE_PUBLICATION = re.compile(
+    r"https?://(?:www\.)?researchgate\.net/publication/([0-9]+)(?=[_/?#\s]|$)",
+    re.IGNORECASE,
+)
+_RESEARCHGATE_HEADER = re.compile(
+    r"\s*See discussions, stats, and author profiles for this publication at:\s*",
+    re.IGNORECASE,
+)
+
+
+# These sheets describe different works from the papers that follow them.
+# A current text cache verifies the file, but cannot verify the upload metadata.
+_MISMATCHED_RESEARCHGATE_COVERS = {
+    (62605, "273408187"),  # Xenodontomys / Paramyocastor
+    (32503, "286585088"),  # Galton 1985 / 2001
+    (31791, "286956534"),  # Galton & Walker 1996 / Bromsgroveia
+}
+
+
+def _researchgate_id(first_page: str, article_id: int) -> str | None:
+    text = " ".join(unicodedata.normalize("NFKC", first_page).split())
+    header = _RESEARCHGATE_HEADER.match(text)
+    if not header:
+        return None
+    match = _RESEARCHGATE_PUBLICATION.match(text, header.end())
+    if not match or (article_id, match[1]) in _MISMATCHED_RESEARCHGATE_COVERS:
+        return None
+    return match[1]
+
+
+def _researchgate_title_key(text: str) -> str:
+    # Preserve leading numbers, which can distinguish installments.
+    return " ".join(re.findall(r"[a-z0-9]+", unidecode(text).casefold()))
+
+
+def _researchgate_legacy_match(art: Article, body: str, opening: str) -> bool:
+    """Check a cover against the Article when the extract lacks a source hash."""
+    body = unicodedata.normalize("NFKC", body).strip()
+    doi = re.search(r"(?im)^doi:\s*(10\.\S+)", body)
+    if doi and art.doi and doi[1].casefold() == art.doi.casefold():
+        return True
+    if not art.title:
+        return False
+
+    # Compare just the heading, excluding author profiles and related projects.
+    metadata = re.search(
+        r"(?im)^(?:article|chapter|conference paper|book|preprint|thesis|citations)\b",
+        body,
+    )
+    end = metadata.start() if metadata else len(body)
+    heading = body[:end].strip()
+    details = body[end:]
+    title = _researchgate_title_key(art.title)
+    cover = _researchgate_title_key(heading)
+    if title and title.replace(" ", "") == cover.replace(" ", ""):
+        return True
+    # Corrections can quote the entire original title. Consecutive installments
+    # can differ by a single character. Both often share the same authors.
+    markers = r"\b(?:corrections?|(?:corrigend|errat)(?:a|um)|[ivx]+|part \w+)\b"
+    if re.findall(markers, title) != re.findall(markers, cover):
+        return False
+    # Some headings include a citation or a translation alongside the title.
+    if len(title) >= 24 and f" {title} " in f" {cover} ":
+        return True
+    if doi and art.doi:
+        return False
+    title = title.replace(" ", "")
+    cover = cover.replace(" ", "")
+    if min(len(title), len(cover)) < 45:
+        return False
+    # Only shorten the comparison for explicit truncation or when the paper
+    # itself supplies the full title immediately after the cover.
+    printed = title in _researchgate_title_key(opening).replace(" ", "")
+    if len(cover) >= 60 and (
+        heading.endswith("...") or (printed and title.startswith(cover))
+    ):
+        title = title[: len(cover)]
+    if re.findall(r"\d+", title) != re.findall(r"\d+", cover):
+        return False
+    if Levenshtein.ratio(title, cover) < (0.90 if printed else 0.95):
+        return False
+    authors = re.search(r"(?im)^\d+ authors?.*:\s*", details)
+    if not authors:
+        return False
+    names = details[authors.end() :].split("PUBLICATIONS", 1)[0]
+    names = helpers.simplify_string(names, clean_words=False, keep_whitespace=True)
+    for author in art.get_authors():
+        surname = helpers.simplify_string(
+            author.family_name, clean_words=False, keep_whitespace=True
+        )
+        if len(surname) >= 2 and re.search(rf"\b{re.escape(surname)}\b", names):
+            return True
+    return False
+
+
+def _researchgate_cover_id(art: Article) -> str | None:
+    origin = art.virtual_origin if art.is_virtual else art
+    if not isinstance(origin, Article):
+        return None
+    path = config.get_options().pdf_text_path / f"{origin.id}.txt"
+    try:
+        # Avoid loading entire volumes or re-extracting text for every Article.
+        with path.open() as f:
+            page, _, opening = f.read(4096).partition("\f")
+        if not (publication_id := _researchgate_id(page, origin.id)):
+            return None
+        reference = origin.get_pdf_reference()
+        if reference is None:
+            return None
+        metadata = path.with_suffix(".source.json")
+        if metadata.exists():
+            if metadata.read_text() == reference.cache_key():
+                return publication_id
+        elif _researchgate_legacy_match(
+            art, page.partition(publication_id)[2], opening[:1200]
+        ):
+            return publication_id
+    except FileNotFoundError:
+        pass
+    # A new or changed PDF may not have a current extract. Never download it.
+    with document_download_policy.set(DownloadPolicy.LOCAL_ONLY):
+        if origin.has_pdf():
+            return _researchgate_id(origin.getpdfcontent(), origin.id)
+    return None
+
+
+@LINT.add("infer_researchgate_url", required_resources={LintResource.SLOW})
+def infer_researchgate_url(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
+    try:
+        publication_id = _researchgate_cover_id(art)
+    except OSError, ValueError, subprocess.CalledProcessError, NotAvailableOffline:
+        return
+    if not publication_id:
+        return
+    urls = [
+        art.url,
+        *(tag.url for tag in art.get_tags(art.tags, ArticleTag.AlternativeURL)),
+    ]
+    for url in urls:
+        if (
+            url
+            and (match := _RESEARCHGATE_PUBLICATION.match(url))
+            and match[1] == publication_id
+        ):
+            return
+    tag = ArticleTag.AlternativeURL(
+        f"https://www.researchgate.net/publication/{publication_id}"
+    )
+    yield add_tag_issue(
+        f"adding ResearchGate URL from PDF cover sheet: {tag.url}", art, tag
+    )
 
 
 @LINT.add("find_jstor", required_resources={LintResource.SLOW})

@@ -429,7 +429,8 @@ def check_missing_mapped_name(
             yield LintIssue(
                 f"candidate {inferred} {reason}; leaving mapping unresolved",
                 hint=(
-                    "Check the cited authority and date. If the same animal is meant, accept the mapping."
+                    "Check the cited authority and date. If the same animal is meant, accept the mapping. "
+                    "If the cited usages still conflict, leave the mapping open."
                 ),
             )
             return
@@ -2356,7 +2357,8 @@ def check_mapped_name_matches_other_ces(
         yield LintIssue(
             f"mapped to {ce.mapped_name}, but other names are mapped differently:\n{'\n'.join(f' - {other!r}' for other in others)}",
             hint=(
-                "Double-check that the mapped name is correct for this usage. If it is, add an IgnoreLint tag."
+                "Compare the authorities and taxa to check for homonyms. "
+                "If the different mapping is correct for this usage, add an IgnoreLint tag explaining why."
             ),
         )
     if group != ce.mapped_name.group:
