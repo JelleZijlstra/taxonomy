@@ -133,12 +133,15 @@ def test_repeated_fixes_end_with_check_without_autofix() -> None:
     assert json.loads(output.getvalue())["issues"][0]["message"] == "still unstable"
 
 
-def test_report_preserves_lint_subcode() -> None:
-    issue = LintIssue("title differs", code="data_from_doi", subcode="title")
+def test_report_preserves_lint_subcode_and_hint() -> None:
+    issue = LintIssue(
+        "title differs", code="data_from_doi", subcode="title", hint="Check the PDF."
+    )
     assert lint_all_models.issue_data(issue) == {
         "code": "data_from_doi",
         "subcode": "title",
         "message": "title differs",
+        "hint": "Check the PDF.",
     }
 
 

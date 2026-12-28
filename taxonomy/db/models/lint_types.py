@@ -11,12 +11,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class LintIssue:
-    """A lint message with optional stable codes and a deterministic fix."""
+    """A lint message with optional codes, resolution guidance, and a deterministic fix."""
 
     message: str
     code: str | None = None
     fix: LintFix | None = None
     subcode: str | None = None
+    hint: str | None = None
 
     def __post_init__(self) -> None:
         if self.subcode is not None and (not self.subcode or ":" in self.subcode):
@@ -29,6 +30,8 @@ class LintIssue:
         return self.code
 
     def __str__(self) -> str:
+        if self.hint:
+            return f"{self.message}\n    Hint: {self.hint}"
         return self.message
 
     def with_code(self, code: str) -> LintIssue:

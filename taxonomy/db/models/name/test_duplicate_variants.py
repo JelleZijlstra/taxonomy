@@ -16,6 +16,7 @@ from taxonomy.db.models import (
 from taxonomy.db.models.base import LintConfig
 from taxonomy.db.models.name.lint.variants import (
     check_duplicate_variants,
+    mark_incorrect_subsequent_spelling_as_name_combination,
     remove_redundant_name,
 )
 
@@ -23,6 +24,46 @@ from taxonomy.db.models.name.lint.variants import (
 class _Query(list[Name]):
     def filter(self, *args: object, **kwargs: object) -> _Query:
         return self
+
+
+@pytest.mark.parametrize("year", ["1841", "1900"])
+def test_virtual_misspelling_compared_with_persisted_usages(year: str) -> None:
+    taxon = Taxon.virtual(valid_name="Genus lalandi")
+    base = Name.virtual(root_name="lalandi", tags=())
+
+    def spelling(genus: str, date: str) -> Name:
+        return Name.virtual(
+            root_name="lalandii",
+            group=Group.species,
+            taxon=taxon,
+            status=Status.synonym,
+            nomenclature_status=NomenclatureStatus.incorrect_subsequent_spelling,
+            original_rank=Rank.species,
+            corrected_original_name=f"{genus} lalandii",
+            year=date,
+            tags=(NameTag.IncorrectSubsequentSpellingOf(base),),
+        )
+
+    first = spelling("First", "1865")
+    later = spelling("Later", "1869")
+    later.tags = (*later.tags, NameTag.NameCombinationOf(first))  # type: ignore[assignment]
+    proposal = spelling("Proposed", year)
+    with (
+        patch.object(Name, "select_valid", return_value=_Query([first, later])),
+        patch.object(Name, "__str__", lambda n: f"Name({n.id})"),
+    ):
+        issues = list(
+            mark_incorrect_subsequent_spelling_as_name_combination(
+                proposal, LintConfig(autofix=False, interactive=False)
+            )
+        )
+        if year == "1841":
+            assert issues == []
+        else:
+            assert len(issues) == 1
+            assert issues[0].fix is not None
+            assert issues[0].fix.apply()
+            assert NameTag.NameCombinationOf(first) in proposal.tags
 
 
 @pytest.mark.parametrize(

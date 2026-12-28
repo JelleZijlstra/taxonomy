@@ -243,15 +243,23 @@ def _infer_name_variants_of_status(
             and is_root_name_form
         ):
             continue
-        same_spelling = [
-            candidate
-            for candidate in Name.select_valid().filter(
-                Name.corrected_original_name == corrected_name,
-                Name.group == Group.species,
-                Name.taxon == nam.taxon,
-            )
-            if candidate.resolve_variant() == expected_base
-        ]
+        same_spelling = []
+        for candidate in Name.select_valid().filter(
+            Name.corrected_original_name == corrected_name,
+            Name.group == Group.species,
+            Name.taxon == nam.taxon,
+        ):
+            if nam.is_virtual and not candidate.is_virtual:
+                candidate = Name.resolve_reference(candidate.id)
+                if (
+                    candidate.is_invalid()
+                    or candidate.corrected_original_name != corrected_name
+                    or candidate.group != Group.species
+                    or candidate.taxon != nam.taxon
+                ):
+                    continue
+            if candidate.resolve_variant() == expected_base:
+                same_spelling.append(candidate)
         existing = [
             candidate
             for candidate in same_spelling
@@ -622,6 +630,10 @@ def mark_incorrect_subsequent_spelling_as_name_combination(
         and candidate.get_tag_target(NameTag.IncorrectSubsequentSpellingOf) == target
         and candidate.root_name == original_root_name
     ]
+    # A new proposal has no persisted row. Include it in the chronology so
+    # an earlier spelling cannot become a combination of a later one.
+    if nam.is_virtual and nam.root_name == original_root_name and nam not in existing:
+        existing.append(nam)
     if not existing:
         return
     existing = sorted(
@@ -629,7 +641,7 @@ def mark_incorrect_subsequent_spelling_as_name_combination(
         key=lambda nam: (
             nam.get_date_object(),
             -nam.original_rank.value if nam.original_rank is not None else 0,
-            nam.id,
+            _name_record_order(nam),
         ),
     )
     earliest, *rest = existing

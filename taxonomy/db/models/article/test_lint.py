@@ -27,6 +27,32 @@ from taxonomy.db.models.lint_types import LintIssue
 from taxonomy.db.models.person import AuthorTag, Person, VirtualPerson
 
 
+def test_date_order_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = models.CitationGroup.virtual(type=ArticleType.JOURNAL)
+    article = Article.virtual(name="First", year="1898", citation_group=journal)
+    following = Article.virtual(name="Second", year="1896", citation_group=journal)
+    monkeypatch.setattr(
+        lint, "get_next_article_with_earlier_date", lambda art: following
+    )
+    monkeypatch.setattr(
+        models.citation_group.ordering, "clear_cache_for_cg", lambda cg: None
+    )
+    monkeypatch.setattr(Article, "display", lambda art: None)
+
+    (issue,) = lint.check_date_ordering(article, LintConfig())
+    assert isinstance(issue, LintIssue)
+    assert issue.code == "date_order"
+    assert (
+        issue.message
+        == f"date 1898 is after next article 1896 for {following!r} [date_order]"
+    )
+    assert issue.hint == (
+        "This lint aims to flag suspicious dates. If papers were genuinely "
+        "published out of order, it's OK to use IgnoreLint to suppress this lint."
+    )
+    assert str(issue) == f"{issue.message}\n    Hint: {issue.hint}"
+
+
 def test_part_backing_checks_kind_and_range() -> None:
     parent = Article.virtual(kind=ArticleKind.electronic)
     other = Article.virtual(kind=ArticleKind.electronic)

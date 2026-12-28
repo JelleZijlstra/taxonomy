@@ -744,7 +744,7 @@ def get_next_article_with_earlier_date(art: Article) -> Article | None:
 @LINT.add(
     "date_order", clear_caches=lambda: models.citation_group.ordering.clear_all_caches()
 )
-def check_date_ordering(art: Article, cfg: LintConfig) -> Iterable[str]:
+def check_date_ordering(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     if art.citation_group is None:
         return
     if art.citation_group.type is not ArticleType.JOURNAL:
@@ -781,7 +781,13 @@ def check_date_ordering(art: Article, cfg: LintConfig) -> Iterable[str]:
         next.display()
         print("- self: ", end="")
         art.display()
-    yield f"date {art.year} is after next article {next.year} for {next!r}"
+    yield LintIssue(
+        f"date {art.year} is after next article {next.year} for {next!r}",
+        hint=(
+            "This lint aims to flag suspicious dates. If papers were genuinely "
+            "published out of order, it's OK to use IgnoreLint to suppress this lint."
+        ),
+    )
 
 
 @LINT.add("infer_precise_date")
@@ -1550,12 +1556,15 @@ def has_new_names(art: Article) -> bool:
 
 
 @LINT.add("must_have_bhl", requires_network=True)
-def must_have_bhl_link(art: Article, cfg: LintConfig) -> Iterable[str]:
+def must_have_bhl_link(art: Article, cfg: LintConfig) -> Iterable[LintResult]:
     if not should_look_for_bhl_url(art):
         return
     if not should_require_bhl_link(art):
         return
-    yield "should have BHL link"
+    yield LintIssue(
+        "should have BHL link",
+        hint="Look for the relevant volume in BHL. If it cannot readily be found, add an IgnoreLint tag.",
+    )
 
 
 @LINT.add("bhl_page", requires_network=True)

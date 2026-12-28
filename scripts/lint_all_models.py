@@ -69,12 +69,13 @@ def object_ref(obj: BaseModel, model: type[BaseModel] | None = None) -> dict[str
 
 
 def issue_data(issue: LintResult) -> dict[str, str | None]:
-    data = {
-        "code": issue.code if isinstance(issue, LintIssue) else None,
-        "message": str(issue),
-    }
-    if isinstance(issue, LintIssue) and issue.subcode is not None:
+    if isinstance(issue, str):
+        return {"code": None, "message": issue}
+    data = {"code": issue.code, "message": issue.message}
+    if issue.subcode is not None:
         data["subcode"] = issue.subcode
+    if issue.hint is not None:
+        data["hint"] = issue.hint
     return data
 
 

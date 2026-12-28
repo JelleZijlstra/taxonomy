@@ -373,6 +373,50 @@ def test_variant_takeover_requires_earlier_date(year: str) -> None:
         assert not issues
 
 
+def test_infer_combination_uses_projected_status() -> None:
+    source = models.Article.virtual(name="later citation")
+    base = Name.virtual(root_name="hasseltii", tags=())
+    spelling = Name.virtual(
+        root_name="hasselti",
+        corrected_original_name="Trilatitus hasselti",
+        nomenclature_status=NomenclatureStatus.incorrect_subsequent_spelling,
+        tags=(NameTag.IncorrectSubsequentSpellingOf(base),),
+    )
+    combination = Name.virtual(
+        root_name="hasselti",
+        corrected_original_name="Myotis hasselti",
+        taxon=models.Taxon.virtual(rank=Rank.species),
+        group=Group.species,
+        status=Status.synonym,
+        nomenclature_status=NomenclatureStatus.name_combination,
+        tags=(*spelling.tags, NameTag.NameCombinationOf(spelling)),
+        original_citation=source,
+    )
+    ce = models.ClassificationEntry.virtual(
+        name="Myotis hasselti", rank=Rank.species, tags=(), article=source
+    )
+    persisted = Mock(
+        id=1,
+        is_virtual=False,
+        nomenclature_status=NomenclatureStatus.incorrect_subsequent_spelling,
+    )
+    persisted.resolve_variant.return_value = combination.resolve_variant()
+    with (
+        patch.object(Name, "select_valid") as query,
+        patch.object(Name, "resolve_reference", return_value=combination),
+        patch.object(models.ClassificationEntry, "__str__", return_value=ce.name),
+    ):
+        query.return_value.filter.return_value = [persisted]
+        assert not list(
+            _infer_name_variants_of_status(
+                combination,
+                LintConfig(autofix=False),
+                [ce],
+                NomenclatureStatus.name_combination,
+            )
+        )
+
+
 @pytest.mark.parametrize("related", [True, False])
 def test_combination_does_not_recreate_an_existing_misspelling(
     *, related: bool

@@ -212,10 +212,16 @@ def combine_fixes(*fixes: LintFix) -> LintFix:
 
 
 def fixes_issue(
-    message: str, *fixes: LintFix, code: str | None = None, subcode: str | None = None
+    message: str,
+    *fixes: LintFix,
+    code: str | None = None,
+    subcode: str | None = None,
+    hint: str | None = None,
 ) -> LintIssue:
     """Create one issue from independently guarded primitive fixes."""
-    return LintIssue(message, code=code, fix=combine_fixes(*fixes), subcode=subcode)
+    return LintIssue(
+        message, code=code, fix=combine_fixes(*fixes), subcode=subcode, hint=hint
+    )
 
 
 def field_issue(
@@ -226,21 +232,26 @@ def field_issue(
     *,
     code: str | None = None,
     subcode: str | None = None,
+    hint: str | None = None,
 ) -> LintIssue:
     """Create the common one-field autofixable lint issue."""
     return fixes_issue(
-        message, field_fix(target, field, new), code=code, subcode=subcode
+        message, field_fix(target, field, new), code=code, subcode=subcode, hint=hint
     )
 
 
 def fields_issue(
-    message: str, *changes: tuple[BaseModel, str, Any], code: str | None = None
+    message: str,
+    *changes: tuple[BaseModel, str, Any],
+    code: str | None = None,
+    hint: str | None = None,
 ) -> LintIssue:
     """Create one guarded issue that assigns several model fields."""
     return fixes_issue(
         message,
         *(field_fix(target, field, new) for target, field, new in changes),
         code=code,
+        hint=hint,
     )
 
 
@@ -278,10 +289,15 @@ def add_tag_issue(
     field: str = "tags",
     code: str | None = None,
     subcode: str | None = None,
+    hint: str | None = None,
 ) -> LintIssue:
     """Create an issue that adds one tag without snapshotting all tags."""
     return fixes_issue(
-        message, add_tag_fix(target, tag, field=field), code=code, subcode=subcode
+        message,
+        add_tag_fix(target, tag, field=field),
+        code=code,
+        subcode=subcode,
+        hint=hint,
     )
 
 
@@ -293,10 +309,11 @@ def replace_tag_issue(
     *,
     field: str = "tags",
     code: str | None = None,
+    hint: str | None = None,
 ) -> LintIssue:
     """Create an issue that replaces one tag without snapshotting all tags."""
     return fixes_issue(
-        message, replace_tag_fix(target, old, new, field=field), code=code
+        message, replace_tag_fix(target, old, new, field=field), code=code, hint=hint
     )
 
 
@@ -307,9 +324,12 @@ def remove_tag_issue(
     *,
     field: str = "tags",
     code: str | None = None,
+    hint: str | None = None,
 ) -> LintIssue:
     """Create an issue that removes one tag without snapshotting all tags."""
-    return fixes_issue(message, remove_tag_fix(target, tag, field=field), code=code)
+    return fixes_issue(
+        message, remove_tag_fix(target, tag, field=field), code=code, hint=hint
+    )
 
 
 def create_related_object_issue(
@@ -319,10 +339,11 @@ def create_related_object_issue(
     creator: Callable[[], BaseModel],
     *,
     code: str | None = None,
+    hint: str | None = None,
 ) -> LintIssue:
     """Create an issue that creates a model and assigns it to a relationship."""
     return fixes_issue(
-        message, create_related_object_fix(target, field, creator), code=code
+        message, create_related_object_fix(target, field, creator), code=code, hint=hint
     )
 
 
@@ -525,7 +546,7 @@ class LintWrapper(Generic[ModelT]):
             if not blanket:
                 visible.append(issue)
         for issue in visible:
-            formatted = issue.with_message(f"{issue} [{issue.qualified_code}]")
+            formatted = issue.with_message(f"{issue.message} [{issue.qualified_code}]")
             changed, remaining = apply_lint_fix(formatted, cfg)
             if remaining is not None:
                 yield remaining
