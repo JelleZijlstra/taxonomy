@@ -193,6 +193,40 @@ _fodiens_ Gray, 1867, for northern European rabbits, but this name appears to be
 _nomen novum_ for _cuniculus_. Numerous other names are available, though most of the
 older ones are based on domesticated rabbits.
 
+_Lepus magellanicus_ Garnot, 1826, is older than both _algirus_ and _huxleyi_.
+[Garnot (1826: 42)](https://archive.org/download/annalesdesscienc07natr/page/42.jpg)
+reported that rabbits were abundant in the Falkland Islands. He proposed the name for a
+rabbit the expedition brought back and gave a Latin diagnosis in a footnote.
+[Sherborn (1928: 3820)](https://file.iflora.cn/fastdfs/group2/M00/64/FE/wKhno12GwcmADENaAtXZCdPfS-I629.pdf#page=80)
+attributed the name to Garnot.
+[Gray (1867: 225)](https://www.biodiversitylibrary.org/page/15624182) listed it with _L.
+cuniculus_ under “_Cuniculus fodiens_, Klein.”
+
+The
+[reprint in the _Voyage_ (p. 535 n. 1)](https://archive.org/download/voyageautourdumo12dupe/page/535.jpg)
+distinguishes the date Garnot read the paper (11 November 1825) from its publication in
+the _Annales des sciences naturelles_ (January 1826). The _Bulletin des sciences
+naturelles et de géologie_ published a second account in May
+([Dickinson et al., 2015: 158](https://www.aviansystematics.org/uploads/downloads/170/file/Zoological_Bibliography_Volume_3.pdf#page=168)).
+[This account (p. 96)](https://www.biodiversitylibrary.org/page/4422535) gives “Hab. les
+îles Malouines.” The next sentence refers to a sighting attributed to Magellan in 1520
+on the shores of the strait, not to the collection of a specimen.
+[Lesson (1827: 169–170)](https://darwin-online.org.uk/converted/pdf/1826-30_Lesson_Zoologie_A768.1.pdf#page=174)
+observed the rabbits in the Falkland Islands, near Anse Chabot and the camp of the
+_Uranie_. He suggested that earlier accounts from the strait might refer to the same
+species.
+
+The
+[Paris catalogue](https://science.mnhn.fr/institution/mnhn/collection/zm/item/mo-1998-2082)
+lists MNHN-ZM-MO-1998-2082 as the holotype of _Lepus magellanicus_ and gives its
+locality as “Détroit de Magellan”, Chile. However, the
+[label on the base of the mount](https://api.gbif.org/v1/image/cache/occurrence/3457470314/media/eb1085f724b230e209765bfb7fe6af46)
+reads “Malouines”, in agreement with both accounts. The number 2069 is also visible on
+the base. Garnot wrote “Nous en avons rapporté un” (we brought one back). This suggests
+that he based the name on a single specimen, but does not identify the Paris mount as
+that individual. The locality alone does not establish whether _magellanicus_ belongs to
+Oca or Occ.
+
 ## Assessment
 
 - The name _cuniculus_ is conventionally associated with the Occ lineage. While there is
